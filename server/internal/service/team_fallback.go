@@ -110,9 +110,17 @@ func primaryMatches(a db.Agent, rows []teamfallback.Row) bool {
 	return len(rows) > 0 && rows[0] == (teamfallback.Row{RuntimeID: util.UUIDToString(a.RuntimeID), Model: a.Model.String, ThinkingLevel: a.ThinkingLevel.String})
 }
 
+type fallbackSelection int
+
+const (
+	fallbackInitial fallbackSelection = iota
+	fallbackRefresh
+	fallbackAdvance
+)
+
 // Choose only before dispatch. Native claim locks serialize capacity, so a
 // busy runtime keeps its place. An unavailable row can only move forward.
-func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Agent, f *db.TeamTaskFallback, targets []fallbackTarget, live []teamfallback.Row, initial bool) (pgtype.UUID, error) {
+func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Agent, f *db.TeamTaskFallback, targets []fallbackTarget, live []teamfallback.Row, mode fallbackSelection) (pgtype.UUID, error) {
 	if a.ArchivedAt.Valid || !a.OwnerID.Valid || a.OwnerID != f.OwnerID || a.WorkspaceID != f.WorkspaceID {
 		return pgtype.UUID{}, errFallbackDenied
 	}
@@ -125,7 +133,7 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 	}
 	now := time.Now()
 	start := int(f.RowIndex)
-	chosen := -1
+	firstAuthorized, chosen := -1, -1
 	for i := start; i < len(targets); i++ {
 		target := &targets[i]
 		if target.Blocked {
@@ -139,19 +147,24 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return pgtype.UUID{}, err
 		}
-		if initial && err == nil {
+		if mode == fallbackInitial && err == nil {
 			target.Provider = rt.Provider
 			target.RuntimeOwner = util.UUIDToString(rt.OwnerID)
 		}
 		if err != nil || !RuntimeAllowsUser(rt, a.OwnerID) || !slices.Contains(live, target.Row) || target.Provider != rt.Provider || target.RuntimeOwner != util.UUIDToString(rt.OwnerID) {
-			if initial && i > start {
+			if mode == fallbackInitial && i > start {
 				target.Blocked = true
 				continue
 			}
-			if i == start {
+			// Only an advance has already revalidated its selected row.
+			// Its starting index is an unselected candidate, not the owner.
+			if i == start && mode != fallbackAdvance {
 				return pgtype.UUID{}, errFallbackDenied
 			}
 			continue
+		}
+		if firstAuthorized < 0 {
+			firstAuthorized = i
 		}
 		if chosen >= 0 || rt.Status != "online" {
 			continue
@@ -167,11 +180,17 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 			continue
 		}
 		chosen = i
-		if !initial {
+		if mode != fallbackInitial {
 			break
 		}
 	}
+	if firstAuthorized < 0 {
+		return pgtype.UUID{}, errFallbackDenied
+	}
 	f.Waiting = chosen < 0
+	if f.Waiting {
+		chosen = firstAuthorized
+	}
 	if chosen > start {
 		f.RowIndex = int32(chosen)
 		f.Retries = 0
@@ -214,7 +233,7 @@ func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.Age
 		targets[i].Row = row
 	}
 	f := db.TeamTaskFallback{TaskID: t.ID, RootTaskID: t.ID, WorkspaceID: a.WorkspaceID, AgentID: a.ID, OwnerID: a.OwnerID, Version: cfg.Version, Reason: "initial"}
-	id, err := s.chooseFallback(ctx, q, a, &f, targets, rows, true)
+	id, err := s.chooseFallback(ctx, q, a, &f, targets, rows, fallbackInitial)
 	if err != nil {
 		return t, err
 	}
@@ -269,7 +288,7 @@ func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 			}
 			before := f.RowIndex
 			waiting := f.Waiting
-			id, err := s.chooseFallback(ctx, q, a, &f, targets, live, false)
+			id, err := s.chooseFallback(ctx, q, a, &f, targets, live, fallbackRefresh)
 			if err != nil {
 				return err
 			}
@@ -355,7 +374,9 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		return nil, nil
 	}
 	previous := f.RowIndex
+	mode := fallbackRefresh
 	if action == "advance" {
+		mode = fallbackAdvance
 		f.RowIndex++
 		f.Retries = 0
 		if code == string(taskfailure.ReasonAgentProviderQuotaLimit) || code == "provider_quota_limit" {
@@ -381,7 +402,7 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		f.Retries++
 	}
 	f.Reason = code
-	id, err := s.chooseFallback(ctx, q, a, &f, targets, live, false)
+	id, err := s.chooseFallback(ctx, q, a, &f, targets, live, mode)
 	if err != nil {
 		return nil, err
 	}
