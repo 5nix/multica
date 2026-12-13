@@ -343,6 +343,7 @@ import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug } from "../platform/workspace-storage";
 import { parseWithFallback } from "./schema";
+import { parseTeamQuota, parseTeamQuotaUsage } from "../runtimes/team-quota-schema";
 import { getApiRequestObserver } from "./request-observer";
 import {
   RuntimeProfileSchema,
@@ -3285,6 +3286,18 @@ export class ApiClient {
       `/api/workspaces/${workspaceId}/runtime-profiles/${profileId}`,
       { method: "DELETE" },
     );
+  }
+
+  async getTeamQuota(workspaceId: string) {
+    return parseTeamQuota(await this.fetch<unknown>("/api/team/v1/quota", {
+      headers: workspaceHeader({ workspaceId }),
+    }));
+  }
+
+  async getTeamQuotaUsage(workspaceId: string) {
+    return parseTeamQuotaUsage(await this.fetch<unknown>("/api/team/v1/quota/usage", {
+      headers: workspaceHeader({ workspaceId }),
+    }));
   }
 
   async getRuntimeRateLimits(runtimeId: string): Promise<RuntimeRateLimitsResponse> {

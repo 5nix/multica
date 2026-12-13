@@ -1,4 +1,19 @@
 {
+  "web": {
+    "team_quota": {
+      "title": "Cota da equipe",
+      "general": "Geral",
+      "remaining": "Restante {{pct}}%",
+      "unknown": "Desconhecido",
+      "not_started": "Não iniciado",
+      "usage": "Uso de tokens",
+      "initiator": "Iniciado por",
+      "agent": "Agente",
+      "input": "Entrada",
+      "output": "Saída",
+      "unattended": "Sem iniciador"
+    }
+  },
   "page": {
     "title": "Runtimes",
     "scope_mine": "Meus",

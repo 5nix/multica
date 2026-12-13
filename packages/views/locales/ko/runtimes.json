@@ -1,4 +1,19 @@
 {
+  "web": {
+    "team_quota": {
+      "title": "팀 할당량",
+      "general": "공통",
+      "remaining": "잔여량 {{pct}}%",
+      "unknown": "알 수 없음",
+      "not_started": "시작 전",
+      "usage": "토큰 사용량",
+      "initiator": "시작한 사람",
+      "agent": "에이전트",
+      "input": "입력",
+      "output": "출력",
+      "unattended": "시작한 사람 없음"
+    }
+  },
   "page": {
     "title": "런타임",
     "scope_mine": "내 것",

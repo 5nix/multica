@@ -1,4 +1,19 @@
 {
+  "web": {
+    "team_quota": {
+      "title": "Team quota",
+      "general": "General",
+      "remaining": "Remaining {{pct}}%",
+      "unknown": "Unknown",
+      "not_started": "Not started",
+      "usage": "Token usage",
+      "initiator": "Initiator",
+      "agent": "Agent",
+      "input": "Input",
+      "output": "Output",
+      "unattended": "No initiator"
+    }
+  },
   "page": {
     "title": "Runtimes",
     "scope_mine": "Mine",

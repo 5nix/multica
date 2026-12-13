@@ -52,6 +52,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
+	"github.com/multica-ai/multica/server/internal/teamquota"
 	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/internal/util/secretbox"
@@ -514,6 +515,14 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	h.Metrics = opts.BusinessMetrics
 	h.InboxReads.Metrics = opts.InboxReadMetrics
 	h.FeatureFlags = opts.FeatureFlags
+	if raw := os.Getenv("MULTICA_TEAM_QUOTA_BINDINGS"); raw != "" {
+		registry, err := teamquota.NewRegistry([]byte(raw))
+		if err != nil {
+			slog.Error("Invalid team quota bindings, collector disabled")
+		} else {
+			h.TeamQuota = registry
+		}
+	}
 	h.AgentSecrets = opts.AgentSecrets
 	if h.TaskService != nil {
 		h.TaskService.AgentSecrets = opts.AgentSecrets
@@ -1688,6 +1697,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		}
 		return util.UUIDToString(ws.ID), nil
 	})
+	r.Put("/internal/team/v1/quota/batch", h.ReportTeamQuota)
 	r.Get("/ws", func(w http.ResponseWriter, r *http.Request) {
 		realtime.HandleWebSocket(hub, mc, pr, slugResolver, w, r)
 	})
@@ -2860,6 +2870,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/versions/{version}/restore", h.RestoreSkillVersion)
 				})
 			})
+
+			r.Get("/api/team/v1/quota", h.GetTeamQuota)
+			r.Get("/api/team/v1/quota/usage", h.GetTeamQuotaUsage)
 
 			// Dashboard — workspace-wide token + run-time rollups for the
 			// "/{slug}/dashboard" page. Optional ?project_id filter scopes

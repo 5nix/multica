@@ -1,4 +1,19 @@
 {
+  "web": {
+    "team_quota": {
+      "title": "團隊額度",
+      "general": "通用",
+      "remaining": "剩餘 {{pct}}%",
+      "unknown": "未知",
+      "not_started": "尚未開始",
+      "usage": "Token 用量",
+      "initiator": "發起人",
+      "agent": "AI 代理",
+      "input": "輸入",
+      "output": "輸出",
+      "unattended": "無人觸發"
+    }
+  },
   "page": {
     "title": "執行時",
     "scope_mine": "我的",

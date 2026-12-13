@@ -96,6 +96,7 @@ import { RemoteRuntimeDialog } from "./remote-runtime-dialog";
 import { ConnectRemoteDialog } from "./connect-remote-dialog";
 import { ProviderLogo } from "./provider-logo";
 import { RuntimeList, buildWorkloadIndex } from "./runtime-list";
+import { TeamQuota } from "./team-quota";
 import { RuntimesIntro } from "./runtimes-intro";
 import {
   isPendingCustomRuntime,
@@ -115,6 +116,8 @@ import {
 import { useT, useTimeAgo } from "../../i18n";
 
 export interface RuntimesPageProps {
+  /** Only the web route opts into the workspace quota summary. */
+  showTeamQuota?: boolean;
   /** Desktop-only daemon id used to identify this device. */
   localDaemonId?: string | null;
   /** Desktop-only friendly device name for the local daemon. */
@@ -182,6 +185,7 @@ const QODER_DOT: Record<QoderStatus, string> = {
 };
 
 export function RuntimesPage({
+  showTeamQuota,
   localDaemonId,
   localMachineName,
   hasLocalMachine,
@@ -504,6 +508,11 @@ export function RuntimesPage({
         actions={<AddRuntimeMenu {...addMenuProps} />}
       />
 
+      {showIntro && showTeamQuota && (
+        <div className="max-h-[40%] overflow-y-auto empty:hidden">
+          <TeamQuota wsId={wsId} />
+        </div>
+      )}
       {showIntro ? (
         <RuntimesIntro
           action={
@@ -555,6 +564,7 @@ export function RuntimesPage({
               />
             }
           />
+          {showTeamQuota && <TeamQuota wsId={wsId} />}
           <div className="flex flex-col gap-6 px-6 pt-6 pb-16 empty:hidden">
             {!agentsLoading &&
               !chatSessionsLoading &&

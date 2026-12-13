@@ -1,4 +1,19 @@
 {
+  "web": {
+    "team_quota": {
+      "title": "Quota de l’équipe",
+      "general": "Général",
+      "remaining": "Restant {{pct}}%",
+      "unknown": "Inconnu",
+      "not_started": "Non démarré",
+      "usage": "Utilisation des jetons",
+      "initiator": "Lancé par",
+      "agent": "Agent",
+      "input": "Entrée",
+      "output": "Sortie",
+      "unattended": "Sans initiateur"
+    }
+  },
   "page": {
     "title": "Runtimes",
     "scope_mine": "Les miens",
