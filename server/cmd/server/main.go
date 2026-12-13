@@ -725,15 +725,21 @@ func main() {
 		LLMMaxRetries:       llmMaxRetries,
 		LLMDisableThinking:  llmDisableThinking,
 	})
+	fileDir, repoDir := os.Getenv("MULTICA_TEAM_FILES_DIR"), os.Getenv("MULTICA_TEAM_REPO_STATE_DIR")
+	uploads := os.Getenv("LOCAL_UPLOAD_DIR")
 	if raw := os.Getenv("MULTICA_TEAM_REPO_FIXTURES"); raw != "" && os.Getenv("APP_ENV") == "development" && flags.IsEnabled(context.Background(), featureflags.TeamRepos, false) {
-		if err := h.OpenTeamRepos([]byte(raw), os.Getenv("MULTICA_TEAM_REPO_STATE_DIR")); err != nil {
+		if !teamStorageSeparated(repoDir, uploads, fileDir) {
+			slog.Error("Development repository policies require separate private storage")
+		} else if err := h.OpenTeamRepos([]byte(raw), repoDir); err != nil {
 			slog.Error("Development repository catalog or private policy storage unavailable")
 		} else {
 			defer h.TeamRepos.Close()
 		}
 	}
-	if dir := os.Getenv("MULTICA_TEAM_FILES_DIR"); dir != "" && flags.IsEnabled(context.Background(), featureflags.TeamFiles, false) {
-		if err := h.OpenTeamFiles(dir); err != nil {
+	if fileDir != "" && flags.IsEnabled(context.Background(), featureflags.TeamFiles, false) {
+		if !teamStorageSeparated(fileDir, uploads, repoDir) {
+			slog.Error("Team files require separate private storage")
+		} else if err := h.OpenTeamFiles(fileDir); err != nil {
 			slog.Error("Team file storage unavailable")
 		} else {
 			defer h.TeamFiles.Close()
