@@ -307,6 +307,15 @@ describe("runtimeRewriteDestination", () => {
     ).toBeUndefined();
   });
 
+  it("keeps only the team GitHub callback on the web origin", () => {
+    const env = { REMOTE_API_URL: "http://backend:8080" };
+    expect(runtimeRewriteDestination("/auth/team-github", env)).toBeUndefined();
+    expect(runtimeRewriteDestination("/auth/team-github/", env)).toBeUndefined();
+    expect(runtimeRewriteDestination("/auth/team-github/other", env)).toBe(
+      "http://backend:8080/auth/team-github/other",
+    );
+  });
+
   it("maps websocket paths to the runtime API origin", () => {
     expect(
       runtimeRewriteDestination("/ws", {

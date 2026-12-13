@@ -1511,7 +1511,11 @@
   "team_repos": {
     "personal": "Personal repositories",
     "organization": "Organization repositories",
-    "mock": "Local simulation of a GitHub App installation",
+    "github": "Personal GitHub access",
+    "disconnect_failed": "Could not disconnect GitHub. Try again.",
+    "unconfirmed": "GitHub did not confirm revocation. Check your authorized apps on GitHub.",
+    "cancelled": "GitHub authorization cancelled.",
+    "back": "Back to settings",
     "all": "All repositories",
     "search": "Search repositories",
     "include": "Includes current and future repositories owned by this account.",

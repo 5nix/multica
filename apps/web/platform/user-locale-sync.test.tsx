@@ -27,13 +27,14 @@ describe("useUserLocaleSyncEnabled", () => {
     expect(result.current).toBe(true);
   });
 
-  it("also pauses on a callback path with a trailing slash", () => {
-    route.pathname = "/auth/callback/";
-
-    const { result } = renderHook(useUserLocaleSyncEnabled);
-
-    expect(result.current).toBe(false);
-  });
+  it.each(["/auth/callback/", "/auth/team-github", "/auth/team-github/"])(
+    "pauses while processing the single-use callback at %s",
+    (pathname) => {
+      route.pathname = pathname;
+      const { result } = renderHook(useUserLocaleSyncEnabled);
+      expect(result.current).toBe(false);
+    },
+  );
 
   it.each([
     "/zh/changelog",

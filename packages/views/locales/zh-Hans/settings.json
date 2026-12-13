@@ -1500,7 +1500,11 @@
   "team_repos": {
     "personal": "个人仓库",
     "organization": "组织仓库",
-    "mock": "本地模拟安装 GitHub App",
+    "github": "个人 GitHub 仓库授权",
+    "disconnect_failed": "无法断开 GitHub 连接，请重试。",
+    "unconfirmed": "GitHub 未确认撤销授权，请在 GitHub 检查已授权的应用。",
+    "cancelled": "已取消 GitHub 授权。",
+    "back": "返回设置",
     "all": "全部仓库",
     "search": "搜索仓库",
     "include": "包含此账号拥有的现有仓库和以后新建的仓库。",

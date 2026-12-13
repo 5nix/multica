@@ -1500,7 +1500,11 @@
   "team_repos": {
     "personal": "個人のリポジトリ",
     "organization": "組織のリポジトリ",
-    "mock": "GitHub App のインストールをローカルでシミュレートしています",
+    "github": "個人の GitHub アクセス",
+    "disconnect_failed": "GitHub との接続を解除できませんでした。もう一度お試しください。",
+    "unconfirmed": "GitHub で承認の取り消しを確認できませんでした。GitHub で承認済みのアプリを確認してください。",
+    "cancelled": "GitHub の認証をキャンセルしました。",
+    "back": "設定に戻る",
     "all": "すべてのリポジトリ",
     "search": "リポジトリを検索",
     "include": "このアカウントが所有する既存のリポジトリと今後作成されるリポジトリを含みます。",

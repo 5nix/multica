@@ -36,7 +36,7 @@ function CurrentInstallations({ source }: { source: Source }) {
 
 type Scope = { wsId: string; userId: string; source: Source };
 
-function installationKey({ wsId, userId, source }: Scope) {
+export function installationKey({ wsId, userId, source }: Scope) {
   return ["team-repositories", wsId, userId, source] as const;
 }
 
@@ -56,7 +56,6 @@ function Installations(scope: Scope) {
   return (
     <SettingsSection
       title={scope.source === "personal" ? t(($) => $.team_repos.personal) : t(($) => $.team_repos.organization)}
-      description={t(($) => $.team_repos.mock)}
     >
       <SettingsCard>
         {query.isError ? (
@@ -154,7 +153,7 @@ function Picker({ scope, item, close, saving, submit }: RowProps & {
     <>
       <DialogHeader>
         <DialogTitle>{item.account}</DialogTitle>
-        <DialogDescription>{t(($) => $.team_repos.mock)}</DialogDescription>
+        <DialogDescription>{t(($) => $.repositories.description)}</DialogDescription>
       </DialogHeader>
       <label className="flex items-center justify-between gap-3 text-body font-medium">
         {t(($) => $.team_repos.all)}

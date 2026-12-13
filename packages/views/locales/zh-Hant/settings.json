@@ -1500,7 +1500,11 @@
   "team_repos": {
     "personal": "個人儲存庫",
     "organization": "組織儲存庫",
-    "mock": "本機模擬安裝 GitHub App",
+    "github": "個人 GitHub 儲存庫授權",
+    "disconnect_failed": "無法中斷 GitHub 連線，請再試一次。",
+    "unconfirmed": "GitHub 尚未確認撤銷授權，請在 GitHub 檢查已授權的應用程式。",
+    "cancelled": "已取消 GitHub 授權。",
+    "back": "返回設定",
     "all": "所有儲存庫",
     "search": "搜尋儲存庫",
     "include": "包含此帳號擁有的現有及日後新增的儲存庫。",

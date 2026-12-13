@@ -1511,7 +1511,11 @@
   "team_repos": {
     "personal": "Dépôts personnels",
     "organization": "Dépôts de l’organisation",
-    "mock": "Simulation locale d’une installation de GitHub App",
+    "github": "Accès personnel à GitHub",
+    "disconnect_failed": "Impossible de déconnecter GitHub. Réessayez.",
+    "unconfirmed": "GitHub n’a pas confirmé la révocation. Vérifiez vos applications autorisées sur GitHub.",
+    "cancelled": "Autorisation GitHub annulée.",
+    "back": "Retour aux paramètres",
     "all": "Tous les dépôts",
     "search": "Rechercher des dépôts",
     "include": "Inclut les dépôts actuels et futurs de ce compte.",

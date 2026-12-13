@@ -342,6 +342,7 @@ import type {
 import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug } from "../platform/workspace-storage";
+import { parseTeamGitHub, parseTeamGitHubAuthorization, teamGitHubPath } from "./team-github";
 import { parseTeamInstallations, parseTeamRepositories, type TeamRepositoryChange } from "./team-repos";
 import { parseTeamFallback, parseTeamFallbackTrace, type TeamFallback } from "./team-fallback";
 import { TeamFileListSchema, TeamFileSchema, teamFilesPath, type TeamFile, type TeamFileScope } from "./team-files";
@@ -4732,6 +4733,34 @@ export class ApiClient {
       { logs: [], clients: [], has_more: false },
       { endpoint: "GET /api/mcp/logs" },
     ) as ListMcpCallLogsResponse;
+  }
+
+  async listTeamGitHub(workspaceId: string) {
+    return parseTeamGitHub(await this.fetch<unknown>("/api/team/v1/github", {
+      headers: workspaceHeader({ workspaceId }),
+      cache: "no-store",
+    }));
+  }
+
+  async connectTeamGitHub(workspaceId: string, installationId: number) {
+    return parseTeamGitHubAuthorization(await this.fetch<unknown>(teamGitHubPath(installationId, "connect"), {
+      method: "POST", headers: workspaceHeader({ workspaceId }), body: "{}", redirect: "error",
+    }));
+  }
+
+  async completeTeamGitHub(workspaceId: string, installationId: number, state: string, code: string) {
+    await this.fetch<void>(teamGitHubPath(installationId, "complete"), {
+      method: "POST", headers: workspaceHeader({ workspaceId }),
+      // The development recorder retains string bodies for replay, including OAuth codes.
+      body: new TextEncoder().encode(JSON.stringify({ state, code })),
+      redirect: "error", referrerPolicy: "no-referrer",
+    });
+  }
+
+  async disconnectTeamGitHub(workspaceId: string, installationId: number) {
+    await this.fetch<void>(teamGitHubPath(installationId, "disconnect"), {
+      method: "POST", headers: workspaceHeader({ workspaceId }), body: "{}", redirect: "error",
+    });
   }
 
   async listTeamInstallations(workspaceId: string) {
