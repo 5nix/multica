@@ -1,4 +1,4 @@
-// Package teamrepos models repository policy in memory. It holds no credentials.
+// Package teamrepos models repository policy. It holds no credentials.
 package teamrepos
 
 import (
@@ -90,6 +90,8 @@ type Service struct {
 	identity Identity
 	github   GitHub
 	mu       sync.Mutex
+	local    *localStore
+	closed   bool
 	policies map[Principal]Policy
 	changes  map[Principal]*pending
 	writes   map[effect]error
@@ -174,7 +176,15 @@ func (s *Service) Settings(ctx context.Context, scope Scope) (Policy, Installati
 	if err != nil {
 		return Policy{}, Installation{}, err
 	}
-	return s.snapshot(p), i, nil
+	v := s.snapshot(p)
+	// Local settings expose only readable choices, without pruning history.
+	if s.local != nil {
+		v.Selected, err = s.readable(ctx, p, v.Selected, true)
+		if err != nil {
+			return Policy{}, Installation{}, err
+		}
+	}
+	return v, i, nil
 }
 
 // Search is the manager's picker, including candidates not yet selected.
@@ -220,7 +230,7 @@ func (s *Service) Begin(ctx context.Context, scope Scope, version uint64, change
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v := s.policies[p]
-	if version != v.Version {
+	if s.closed || version != v.Version || version == ^uint64(0) {
 		return "", ErrStale
 	}
 	if change != Select && len(ids) != 0 {
@@ -283,18 +293,10 @@ func (s *Service) Finish(ctx context.Context, scope Scope, token string, confirm
 		return ErrExpand
 	}
 	if !v.All {
-		var valid []int64
-		for _, id := range v.Selected {
-			err = s.check(ctx, p, id, Read)
-			if old.All && errors.Is(err, ErrDenied) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			valid = append(valid, id)
+		v.Selected, err = s.readable(ctx, p, v.Selected, old.All)
+		if err != nil {
+			return err
 		}
-		v.Selected = valid
 	}
 	_, current, err := s.principal(ctx, scope, true)
 	if err != nil {
@@ -309,6 +311,26 @@ func (s *Service) Finish(ctx context.Context, scope Scope, token string, confirm
 		return ErrStale
 	}
 	v.Version++
+	if s.local != nil {
+		if err := s.local.save(s.policies, p, v); err != nil {
+			return err
+		}
+	}
 	s.policies[p] = v
 	return nil
+}
+
+func (s *Service) readable(ctx context.Context, p Principal, ids []int64, skipDenied bool) ([]int64, error) {
+	var valid []int64
+	for _, id := range ids {
+		err := s.check(ctx, p, id, Read)
+		if skipDenied && errors.Is(err, ErrDenied) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		valid = append(valid, id)
+	}
+	return valid, nil
 }

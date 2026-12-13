@@ -34,8 +34,9 @@ func TestTeamReposManagement(t *testing.T) {
 	owner := createPlainMember(t, uuid.NewString()+"@multica.test")
 	admin := createWorkspaceAdmin(t, uuid.NewString()+"@multica.test")
 	old := testHandler.TeamRepos
-	t.Cleanup(func() { testHandler.TeamRepos = old })
-	if err := testHandler.OpenTeamRepos(teamRepoCatalog(testWorkspaceID, owner)); err != nil {
+	dir := t.TempDir() + "/policies"
+	t.Cleanup(func() { testHandler.TeamRepos.Close(); testHandler.TeamRepos = old })
+	if err := testHandler.OpenTeamRepos(teamRepoCatalog(testWorkspaceID, owner), dir); err != nil {
 		t.Fatal(err)
 	}
 	const base = "/api/team/v1/repositories"
@@ -105,6 +106,13 @@ func TestTeamReposManagement(t *testing.T) {
 	call(request(owner, "1", "", selectFirst)).Want(204)
 	call(request(owner, "1", "", selectFirst)).Want(409)
 	call(request(owner, "1", "", enable)).Want(204)
+	if err := testHandler.TeamRepos.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := testHandler.OpenTeamRepos(teamRepoCatalog(testWorkspaceID, owner), dir); err != nil {
+		t.Fatal(err)
+	}
+	call(request(owner, "1", "", enable)).Want(409)
 	if s := settings(owner)[0]; !s.All || s.Version != 2 {
 		t.Fatal(s)
 	}

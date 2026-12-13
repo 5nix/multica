@@ -22,16 +22,21 @@ type TeamRepoAdapter struct {
 	service *teamrepos.Service
 }
 
-func (h *Handler) OpenTeamRepos(raw []byte) error {
+func (h *Handler) OpenTeamRepos(raw []byte, dir string) error {
 	catalog, err := teamrepos.NewSynthetic(raw)
 	if err != nil {
 		return err
 	}
 	a := &TeamRepoAdapter{h: h, catalog: catalog}
-	a.service = teamrepos.New(a, catalog)
+	a.service, err = teamrepos.NewLocal(a, catalog, dir)
+	if err != nil {
+		return err
+	}
 	h.TeamRepos = a
 	return nil
 }
+
+func (a *TeamRepoAdapter) Close() error { return a.service.Close() }
 
 type repoSessionKey struct{}
 

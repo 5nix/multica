@@ -726,8 +726,10 @@ func main() {
 		LLMDisableThinking:  llmDisableThinking,
 	})
 	if raw := os.Getenv("MULTICA_TEAM_REPO_FIXTURES"); raw != "" && os.Getenv("APP_ENV") == "development" && flags.IsEnabled(context.Background(), featureflags.TeamRepos, false) {
-		if err := h.OpenTeamRepos([]byte(raw)); err != nil {
-			slog.Error("Invalid development repository catalog")
+		if err := h.OpenTeamRepos([]byte(raw), os.Getenv("MULTICA_TEAM_REPO_STATE_DIR")); err != nil {
+			slog.Error("Development repository catalog or private policy storage unavailable")
+		} else {
+			defer h.TeamRepos.Close()
 		}
 	}
 	if dir := os.Getenv("MULTICA_TEAM_FILES_DIR"); dir != "" && flags.IsEnabled(context.Background(), featureflags.TeamFiles, false) {
