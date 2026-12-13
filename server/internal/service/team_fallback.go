@@ -206,6 +206,13 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		if chosen >= 0 || rt.Status != "online" {
 			continue
 		}
+		expired, err := s.loginExpired(ctx, q, rt)
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		if expired {
+			continue
+		}
 		sample, err := q.GetRuntimeRateLimit(ctx, id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return pgtype.UUID{}, err
@@ -332,7 +339,7 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 		if ctx.Err() != nil {
 			return
 		}
-		if p.Permitted && !s.TeamQuota.Exhausted(p.WorkspaceID, p.RuntimeID, p.Provider, p.Model, p.Snapshot, p.UpdatedAt.Time, time.Now()) {
+		if p.Permitted && !p.LoginExpired && !s.TeamQuota.Exhausted(p.WorkspaceID, p.RuntimeID, p.Provider, p.Model, p.Snapshot, p.UpdatedAt.Time, time.Now()) {
 			continue
 		}
 		var notices inbox.Deferred
@@ -431,8 +438,8 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		return nil, err
 	}
 	code := t.FailureReason.String
-	// No independent login signal in this protocol.
-	if code == "login_expired" {
+	// Only the server can settle a monitored login failure before launch.
+	if code == "login_expired" && !prelaunch {
 		return nil, nil
 	}
 	action := teamfallback.AfterFailure(teamfallback.Failure{Code: code, Retries: int(f.Retries), Stopped: true, WriterReleased: true})
@@ -483,6 +490,12 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	if (code == "offline" || code == string(taskfailure.ReasonRuntimeOffline)) && rt.Status != "offline" {
 		return nil, nil
 	}
+	if code == "login_expired" {
+		expired, err := s.loginExpired(ctx, q, rt)
+		if err != nil || !expired {
+			return nil, err
+		}
+	}
 	previous := f.RowIndex
 	mode := fallbackRefresh
 	if action == "advance" {
@@ -507,7 +520,7 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		if int(f.RowIndex) >= len(targets) {
 			// Only a fenced prelaunch outage can wait on the final row.
 			// A spent transient retry budget must never restart on a poll.
-			if !prelaunch || (code != string(taskfailure.ReasonRuntimeOffline) && code != string(taskfailure.ReasonAgentProviderQuotaLimit)) {
+			if !prelaunch || (code != "login_expired" && code != string(taskfailure.ReasonRuntimeOffline) && code != string(taskfailure.ReasonAgentProviderQuotaLimit)) {
 				return nil, nil
 			}
 			f.RowIndex = previous
@@ -608,17 +621,25 @@ func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentT
 		if err := s.checkFallbackStart(ctx, s.Queries, t); err != nil {
 			return false, err
 		}
-		sample, err := s.Queries.GetRuntimeRateLimit(ctx, rt.ID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		expired, err := s.loginExpired(ctx, s.Queries, rt)
+		if err != nil {
 			return false, err
 		}
-		if sample.WorkspaceID != f.WorkspaceID {
-			sample = db.RuntimeRateLimit{}
+		if expired {
+			reason = "login_expired"
+		} else {
+			sample, err := s.Queries.GetRuntimeRateLimit(ctx, rt.ID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return false, err
+			}
+			if sample.WorkspaceID != f.WorkspaceID {
+				sample = db.RuntimeRateLimit{}
+			}
+			if !s.TeamQuota.Exhausted(f.WorkspaceID, rt.ID, rt.Provider, targets[f.RowIndex].Model, sample.Snapshot, sample.UpdatedAt.Time, time.Now()) {
+				return false, nil
+			}
+			reason = taskfailure.ReasonAgentProviderQuotaLimit
 		}
-		if !s.TeamQuota.Exhausted(f.WorkspaceID, rt.ID, rt.Provider, targets[f.RowIndex].Model, sample.Snapshot, sample.UpdatedAt.Time, time.Now()) {
-			return false, nil
-		}
-		reason = taskfailure.ReasonAgentProviderQuotaLimit
 	}
 	_, err = s.FailClaimedTask(ctx, t, "Selected runtime became unavailable before launch.", reason.String())
 	return err == nil, err

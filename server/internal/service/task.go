@@ -4960,7 +4960,7 @@ func (s *TaskService) StartTask(ctx context.Context, taskID pgtype.UUID, capabil
 		if err != nil {
 			return err
 		}
-		if err := s.checkFallbackStart(ctx, q, task); err != nil {
+		if err := s.checkFallbackLaunch(ctx, q, task); err != nil {
 			return err
 		}
 		change, err = syncQoderIssue(ctx, q, task, false)
@@ -4994,7 +4994,7 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 	var change *qoderIssueChange
 	replay := task.Status == "running"
 	if !replay {
-		if err := s.checkFallbackStart(ctx, qtx, task); err != nil {
+		if err := s.checkFallbackLaunch(ctx, qtx, task); err != nil {
 			return nil, err
 		}
 		var offered TaskStartCapabilities

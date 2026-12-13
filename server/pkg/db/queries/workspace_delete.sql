@@ -827,6 +827,9 @@ WITH
 deleted_runtimes AS (
     DELETE FROM agent_runtime WHERE agent_runtime.workspace_id = $1
 ),
+deleted_team_login AS (
+    DELETE FROM team_runtime_login WHERE team_runtime_login.workspace_id = $1
+),
 deleted_runtime_rate_limits AS (
     DELETE FROM runtime_rate_limit WHERE runtime_rate_limit.workspace_id = $1
 ),

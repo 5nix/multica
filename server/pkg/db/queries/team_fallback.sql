@@ -43,9 +43,11 @@ SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
        COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,
        COALESCE(f.candidates->f.row_index->>'model','')::text AS model,
        team_fallback_permits(q.id,q.agent_id,q.runtime_id)::boolean AS permitted,
+       COALESCE(login.expired,false)::boolean AS login_expired,
        rl.snapshot, rl.updated_at
 FROM agent_task_queue q
 JOIN team_task_fallback f ON q.id=f.task_id AND q.agent_id=f.agent_id
+LEFT JOIN team_runtime_login login ON login.workspace_id=f.workspace_id AND login.runtime_id=q.runtime_id
 LEFT JOIN runtime_rate_limit rl ON rl.runtime_id=q.runtime_id AND rl.workspace_id=f.workspace_id
 WHERE (q.status='queued' OR (q.status='deferred' AND q.fire_at <= now()))
   AND q.context ? 'team_fallback'

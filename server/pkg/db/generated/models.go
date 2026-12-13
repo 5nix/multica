@@ -2294,6 +2294,16 @@ type TeamAgentFallback struct {
 	Rows        []byte      `json:"rows"`
 }
 
+type TeamRuntimeLogin struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	RuntimeID   pgtype.UUID        `json:"runtime_id"`
+	OwnerID     pgtype.UUID        `json:"owner_id"`
+	Provider    string             `json:"provider"`
+	Generation  int64              `json:"generation"`
+	ObservedAt  pgtype.Timestamptz `json:"observed_at"`
+	Expired     bool               `json:"expired"`
+}
+
 type TeamTaskFallback struct {
 	TaskID              pgtype.UUID        `json:"task_id"`
 	WorkspaceID         pgtype.UUID        `json:"workspace_id"`

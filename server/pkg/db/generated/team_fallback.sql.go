@@ -323,9 +323,11 @@ SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
        COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,
        COALESCE(f.candidates->f.row_index->>'model','')::text AS model,
        team_fallback_permits(q.id,q.agent_id,q.runtime_id)::boolean AS permitted,
+       COALESCE(login.expired,false)::boolean AS login_expired,
        rl.snapshot, rl.updated_at
 FROM agent_task_queue q
 JOIN team_task_fallback f ON q.id=f.task_id AND q.agent_id=f.agent_id
+LEFT JOIN team_runtime_login login ON login.workspace_id=f.workspace_id AND login.runtime_id=q.runtime_id
 LEFT JOIN runtime_rate_limit rl ON rl.runtime_id=q.runtime_id AND rl.workspace_id=f.workspace_id
 WHERE (q.status='queued' OR (q.status='deferred' AND q.fire_at <= now()))
   AND q.context ? 'team_fallback'
@@ -342,15 +344,16 @@ type ListTeamFallbackPendingParams struct {
 }
 
 type ListTeamFallbackPendingRow struct {
-	TaskID      pgtype.UUID        `json:"task_id"`
-	AgentID     pgtype.UUID        `json:"agent_id"`
-	WorkspaceID pgtype.UUID        `json:"workspace_id"`
-	RuntimeID   pgtype.UUID        `json:"runtime_id"`
-	Provider    string             `json:"provider"`
-	Model       string             `json:"model"`
-	Permitted   bool               `json:"permitted"`
-	Snapshot    []byte             `json:"snapshot"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	TaskID       pgtype.UUID        `json:"task_id"`
+	AgentID      pgtype.UUID        `json:"agent_id"`
+	WorkspaceID  pgtype.UUID        `json:"workspace_id"`
+	RuntimeID    pgtype.UUID        `json:"runtime_id"`
+	Provider     string             `json:"provider"`
+	Model        string             `json:"model"`
+	Permitted    bool               `json:"permitted"`
+	LoginExpired bool               `json:"login_expired"`
+	Snapshot     []byte             `json:"snapshot"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 // Start with active queue rows. Healthy choices need no agent lock or
@@ -372,6 +375,7 @@ func (q *Queries) ListTeamFallbackPending(ctx context.Context, arg ListTeamFallb
 			&i.Provider,
 			&i.Model,
 			&i.Permitted,
+			&i.LoginExpired,
 			&i.Snapshot,
 			&i.UpdatedAt,
 		); err != nil {

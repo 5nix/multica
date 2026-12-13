@@ -17,6 +17,8 @@ import (
 )
 
 type Binding struct {
+	// Explicitly authorize the collector to report subscription login state.
+	LoginOwnerID pgtype.UUID `json:"login_owner_id"`
 	WorkspaceID  pgtype.UUID `json:"workspace_id"`
 	RuntimeID    pgtype.UUID `json:"runtime_id"`
 	Alias        string      `json:"alias"`
@@ -75,6 +77,9 @@ func NewRegistry(raw []byte) (*Registry, error) {
 		}
 		r.hosts[digest] = true
 		for _, b := range host.Bindings {
+			if b.LoginOwnerID.Valid && (!b.ShareSummary || b.LoginOwnerID.Bytes == [16]byte{}) {
+				return nil, errConfig
+			}
 			key := bindingKey{digest, b.Worker}
 			if _, dup := r.index[key]; dup || !b.WorkspaceID.Valid || !b.RuntimeID.Valid || seen[b.RuntimeID] || b.Generation <= 0 || b.Since.IsZero() || !label.MatchString(b.Worker) || !label.MatchString(b.Alias) || !label.MatchString(b.Provider) || len(b.Groups) > 32 {
 				return nil, errConfig
@@ -149,4 +154,33 @@ func (r *Registry) Snapshot(workspace pgtype.UUID) []Binding {
 		}
 	}
 	return out
+}
+
+// LoginBinding never confers authority through a reported runtime ID.
+func (r *Registry) LoginBinding(host [32]byte, worker string, generation int64) (Binding, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	i, ok := r.index[bindingKey{host, worker}]
+	if !ok {
+		return Binding{}, false
+	}
+	b := r.bindings[i]
+	b.Samples = nil
+	return b, b.Generation == generation && b.LoginOwnerID.Valid
+}
+
+// LoginMonitor is absent for ordinary runtimes and quota-only collectors.
+func (r *Registry) LoginMonitor(ws, id pgtype.UUID, provider string) (Binding, bool) {
+	if r == nil {
+		return Binding{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, b := range r.bindings {
+		if b.WorkspaceID == ws && b.RuntimeID == id && b.Provider == provider && b.LoginOwnerID.Valid {
+			b.Samples = nil
+			return b, true
+		}
+	}
+	return Binding{}, false
 }
