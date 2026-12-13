@@ -45,13 +45,30 @@ beforeEach(() => {
   api.listProjects.mockResolvedValue({ projects: [{ id: "p", title: "Example" }, { id: "old", title: "Old", archived_at: "2025" }] });
   api.listTeamFiles.mockResolvedValue({ files: [file], can_write: true });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("FilesPage", () => {
   it("does not fetch when disabled", () => {
     mocks.enabled.mockReturnValue(false);
     renderFiles();
     expect(mocks.enabled).toHaveBeenCalledWith("team_files", false);
+    expect(api.listTeamFiles).not.toHaveBeenCalled();
+    expect(api.listProjects).not.toHaveBeenCalled();
+  });
+
+  it("does not request personal files for guests", async () => {
+    api.listMembers.mockResolvedValue([{ user_id: "user", role: "guest" }]);
+    const { client } = renderFiles();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(api.listMembers).toHaveBeenCalled();
+    expect(api.listTeamFiles).not.toHaveBeenCalled();
+    expect(api.listProjects).not.toHaveBeenCalled();
+  });
+
+  it("does not offer file management in the desktop shell", () => {
+    vi.stubGlobal("desktopAPI", { pickDirectory: vi.fn() });
+    renderFiles();
+    expect(api.listMembers).not.toHaveBeenCalled();
     expect(api.listTeamFiles).not.toHaveBeenCalled();
     expect(api.listProjects).not.toHaveBeenCalled();
   });

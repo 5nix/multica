@@ -2,9 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useFeatureEnabled } from "@multica/core/config";
+import { useTeamFilesAvailable } from "../../files/use-team-files-available";
 import { Folder } from "@multica/ui/icons";
-import { isDesktopShell } from "../../platform/local-directory";
 import { useAuthStore } from "@multica/core/auth";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { isIssueUuid } from "@multica/core/issues/canonical-id";
@@ -101,7 +100,7 @@ export function WorkPanel() {
   const { pathname, searchParams, openInNewTab } = useNavigation();
   const wsId = useCurrentWorkspace()?.id;
   const userId = useAuthStore((s) => s.user?.id);
-  const showFiles = useFeatureEnabled("team_files", false) && !isDesktopShell();
+  const showFiles = useTeamFilesAvailable(wsId);
   const viewActions = useIssueViewActions();
 
   const { data: projects = EMPTY_PROJECTS } = useQuery({
@@ -252,7 +251,7 @@ export function WorkPanel() {
               <PanelLink
                 href={p.files()}
                 icon={<Folder />}
-                label={t(($) => $.web.files.title)}
+                label={t(($) => $.nav.files)}
                 active={pathname === p.files()}
               />
             </PanelList>

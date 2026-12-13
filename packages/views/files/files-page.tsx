@@ -8,7 +8,7 @@ import { UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { toast } from "sonner";
 import { api, ApiError, type TeamFile, type TeamFileScope } from "@multica/core/api";
 import { useAuthStore } from "@multica/core/auth";
-import { useFeatureEnabled } from "@multica/core/config";
+import { useTeamFilesAvailable } from "./use-team-files-available";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { isProjectArchived } from "@multica/core/projects";
 import { projectListOptions } from "@multica/core/projects/queries";
@@ -45,8 +45,8 @@ function LocationSelect({ items, value, label, onChange }: {
 }
 
 export function FilesPage() {
-  const enabled = useFeatureEnabled("team_files", false);
   const wsId = useWorkspaceId();
+  const enabled = useTeamFilesAvailable(wsId);
   const userId = useAuthStore((s) => s.user?.id);
   const { t } = useT("layout");
   if (!enabled || !userId) return <PageHeader>{t(($) => $.tab.unknown)}</PageHeader>;
@@ -73,7 +73,7 @@ function WorkspaceFiles({ wsId, userId }: Identity) {
   const targets = [personal, ...choices, ...(admin ? [shared] : [])].filter((item) => !item.archived && item.value !== current?.value);
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader><h1 className="text-body font-medium">{t(($) => $.web.files.title)}</h1></PageHeader>
+      <PageHeader><h1 className="text-body font-medium">{t(($) => $.nav.files)}</h1></PageHeader>
       <div className={PAGE_GUTTER + " flex flex-wrap items-center gap-3 border-b py-3"}>
         <SegmentedToggle
           value={kind}

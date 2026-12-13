@@ -1,7 +1,6 @@
 {
   "web": {
     "files": {
-      "title": "文件",
       "personal": "我的文件",
       "project": "项目文件",
       "public": "公共资料",
@@ -18,6 +17,7 @@
     }
   },
   "nav": {
+    "files": "文件",
     "inbox": "收件箱",
     "chat": "聊天",
     "my_issues": "我的任务",

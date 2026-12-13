@@ -1,7 +1,6 @@
 {
   "web": {
     "files": {
-      "title": "Fichiers",
       "personal": "Mes fichiers",
       "project": "Fichiers du projet",
       "public": "Ressources publiques",
@@ -18,6 +17,7 @@
     }
   },
   "nav": {
+    "files": "Fichiers",
     "inbox": "Boîte de réception",
     "chat": "Discussion",
     "my_issues": "Mes tâches",

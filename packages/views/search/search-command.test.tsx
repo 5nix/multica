@@ -187,6 +187,8 @@ vi.mock("@multica/core/auth", async (importOriginal) => {
   };
 });
 
+const files = vi.hoisted(() => ({ available: true }));
+vi.mock("../files/use-team-files-available", () => ({ useTeamFilesAvailable: () => files.available }));
 const composio = vi.hoisted(() => ({ available: true }));
 vi.mock("../common/use-composio-available", () => ({ useComposioAvailable: () => composio.available }));
 
@@ -386,6 +388,7 @@ const rowText = (text: string) =>
 
 describe("SearchCommand", () => {
   beforeEach(() => {
+    files.available = true;
     composio.available = true;
     queryData.clear();
     requestedKeys.clear();
@@ -529,6 +532,14 @@ describe("SearchCommand", () => {
         await user.type(input(), enLayout.nav[page.navKey]);
         await waitFor(() => expect(renderedValues()).toContain(`page:${key}`));
       }
+    });
+
+    it("leaves Files out when unavailable on this client", async () => {
+      files.available = false;
+      const user = userEvent.setup();
+      renderSearch();
+      await user.type(input(), enLayout.nav.files);
+      expect(renderedValues()).not.toContain("page:files");
     });
 
     it("leaves Apps out when the server has no connected apps", async () => {

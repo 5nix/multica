@@ -1,7 +1,6 @@
 {
   "web": {
     "files": {
-      "title": "ファイル",
       "personal": "マイファイル",
       "project": "プロジェクトファイル",
       "public": "公開資料",
@@ -18,6 +17,7 @@
     }
   },
   "nav": {
+    "files": "ファイル",
     "inbox": "インボックス",
     "chat": "チャット",
     "my_issues": "マイタスク",
