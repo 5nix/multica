@@ -2586,6 +2586,7 @@ func (s *TaskService) sendDirectChatMessage(
 	}
 	attrSource, _, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)
 
+	var notices inbox.Deferred
 	var out DirectChatSendResult
 	if err := s.runInTx(ctx, func(qtx *db.Queries) error {
 		// Serialise this send against a concurrent runtime rebind of the same
@@ -2696,7 +2697,7 @@ func (s *TaskService) sendDirectChatMessage(
 				return fmt.Errorf("stamp direct chat input owner: %w", err)
 			}
 			if uploaderType == "member" {
-				task, err = s.routeDirectChat(ctx, qtx, task, carrier, currentSession)
+				task, err = s.routeDirectChat(ctx, qtx, task, carrier, currentSession, &notices)
 				if err != nil {
 					return fmt.Errorf("route direct chat task: %w", err)
 				}
@@ -2811,6 +2812,7 @@ func (s *TaskService) sendDirectChatMessage(
 		return nil, err
 	}
 
+	notices.Flush(s.Bus)
 	if out.Replayed {
 		return &out, nil
 	}
@@ -4135,7 +4137,7 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 // every enqueue (notifyTaskAvailable), so a queued task becomes
 // claimable on the next call rather than waiting for the TTL.
 func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.UUID) (*db.AgentTaskQueue, error) {
-	s.refreshTeamFallback(ctx, []pgtype.UUID{runtimeID})
+	s.RefreshTeamFallback(ctx, []pgtype.UUID{runtimeID})
 	start := time.Now()
 	var (
 		outcome          = "no_task"
@@ -4554,7 +4556,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 		return nil, nil, nil
 	}
 
-	s.refreshTeamFallback(ctx, runtimeIDs)
+	s.RefreshTeamFallback(ctx, runtimeIDs)
 	// Runtimes whose cached empty verdict is bypassed for this call. Keyed by
 	// canonical uuid string so it matches the per-runtime bookkeeping below.
 	forceRecheck := make(map[string]struct{}, len(forceRecheckRuntimeIDs))
@@ -5713,6 +5715,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 	}
 
 	var task db.AgentTaskQueue
+	var notices inbox.Deferred
 	var retried *db.AgentTaskQueue
 	var queuedChat []db.AgentTaskQueue
 	if err := s.runInTx(ctx, func(qtx *db.Queries) error {
@@ -5894,6 +5897,11 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 					}); err != nil {
 						return fmt.Errorf("copy retry channel delivery: %w", err)
 					}
+					if plan != nil && plan.route.Waiting {
+						if err := deliverFallbackWait(ctx, qtx, child, plan.route.WorkspaceID, &notices); err != nil {
+							return fmt.Errorf("notify waiting successor: %w", err)
+						}
+					}
 					retried = &child
 				}
 			case errors.Is(cerr, pgx.ErrNoRows):
@@ -5995,6 +6003,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		return nil, false, fmt.Errorf("fail task: %w", err)
 	}
 
+	notices.Flush(s.Bus)
 	slog.Warn("task failed", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID), "error", errMsg, "failure_reason", failureReason)
 	s.captureTaskFailed(ctx, task)
 	s.publishRequeuedChatTasks(ctx, queuedChat)

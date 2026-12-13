@@ -12,6 +12,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -80,6 +81,7 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 		return db.AgentTaskQueue{}, false, err
 	}
 
+	var notices inbox.Deferred
 	err = s.runInTx(ctx, func(qtx *db.Queries) error {
 		// Agent row first, as on every enqueue path; holding it also
 		// serializes two comments racing to start the same agent's run.
@@ -141,13 +143,14 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 			return fmt.Errorf("agent or workspace is gone")
 		}
 		if err == nil && ordinary && s.fallbackEnabled(ctx) {
-			task, err = s.routeNewFallback(ctx, qtx, task, carrier)
+			task, err = s.routeNewFallback(ctx, qtx, task, carrier, &notices)
 		}
 		return err
 	})
 	if err != nil {
 		return db.AgentTaskQueue{}, false, err
 	}
+	notices.Flush(s.Bus)
 	s.RecordHumanDelegation(ctx, attr)
 	if merged {
 		s.BroadcastTaskCoalesced(ctx, task)

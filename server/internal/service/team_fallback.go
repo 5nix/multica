@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/teamfallback"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -251,7 +252,7 @@ func saveFallbackSelection(ctx context.Context, q *db.Queries, t db.AgentTaskQue
 	return q.SetTeamTaskFallback(ctx, db.SetTeamTaskFallbackParams{TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, RuntimeID: id, RowIndex: f.RowIndex, Waiting: f.Waiting, Retries: f.Retries, Reason: f.Reason, Fresh: fresh})
 }
 
-func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) (db.AgentTaskQueue, error) {
+func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, notices *inbox.Deferred) (db.AgentTaskQueue, error) {
 	if !t.IssueID.Valid || t.ChatSessionID.Valid || t.AutopilotRunID.Valid || t.RuleVersionID.Valid || t.SquadID.Valid || t.ChannelContextRevision.Valid || t.Status != "queued" {
 		return t, nil
 	}
@@ -259,7 +260,7 @@ func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.Age
 	if err != nil {
 		return t, err
 	}
-	return s.routeNewFallback(ctx, q, t, a)
+	return s.routeNewFallback(ctx, q, t, a, notices)
 }
 
 // A direct turn has its own input batch. Do not move project resources or
@@ -271,14 +272,14 @@ func eligibleFallbackChat(t db.AgentTaskQueue, session db.ChatSession) bool {
 		len(t.RuntimeMcpOverlay) == 0 && len(t.RuntimeConnectedApps) == 0
 }
 
-func (s *TaskService) routeDirectChat(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, a db.Agent, session db.ChatSession) (db.AgentTaskQueue, error) {
+func (s *TaskService) routeDirectChat(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, a db.Agent, session db.ChatSession, notices *inbox.Deferred) (db.AgentTaskQueue, error) {
 	if !s.fallbackEnabled(ctx) || session.WorkspaceID != a.WorkspaceID || !eligibleFallbackChat(t, session) || t.ChatInputTaskID != t.ID {
 		return t, nil
 	}
-	return s.routeNewFallback(ctx, q, t, a)
+	return s.routeNewFallback(ctx, q, t, a, notices)
 }
 
-func (s *TaskService) routeNewFallback(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, a db.Agent) (db.AgentTaskQueue, error) {
+func (s *TaskService) routeNewFallback(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, a db.Agent, notices *inbox.Deferred) (db.AgentTaskQueue, error) {
 	cfg, rows, err := fallbackConfig(ctx, q, a)
 	if err == pgx.ErrNoRows {
 		return t, nil
@@ -304,11 +305,17 @@ func (s *TaskService) routeNewFallback(ctx context.Context, q *db.Queries, t db.
 	if err != nil {
 		return t, err
 	}
-	return saveFallbackSelection(ctx, q, t, f, id, true)
+	t, err = saveFallbackSelection(ctx, q, t, f, id, true)
+	if err == nil && f.Waiting {
+		err = deliverFallbackWait(ctx, q, t, f.WorkspaceID, notices)
+	}
+	return t, err
 }
 
-func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID) {
-	if !s.fallbackEnabled(ctx) {
+// RefreshTeamFallback rechecks unstarted routes on runtime changes and claims.
+// Concurrent signals serialize on the agent and re-read the persisted wait.
+func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID) {
+	if len(ids) == 0 || !s.fallbackEnabled(ctx) {
 		return
 	}
 	keys := make([]string, len(ids))
@@ -328,6 +335,7 @@ func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 		if p.Permitted && !s.TeamQuota.Exhausted(p.WorkspaceID, p.RuntimeID, p.Provider, p.Model, p.Snapshot, p.UpdatedAt.Time, time.Now()) {
 			continue
 		}
+		var notices inbox.Deferred
 		var changed db.AgentTaskQueue
 		err = s.runInTx(ctx, func(q *db.Queries) error {
 			a, err := q.GetAgentForClaimUpdate(ctx, p.AgentID)
@@ -358,8 +366,16 @@ func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 			if f.RowIndex == before && f.Waiting == waiting {
 				return nil
 			}
-			changed, err = saveFallbackSelection(ctx, q, t, f, id, false)
-			return err
+			updated, err := saveFallbackSelection(ctx, q, t, f, id, false)
+			if err != nil {
+				return err
+			}
+			if !f.Waiting {
+				changed = updated
+			} else if !waiting {
+				return deliverFallbackWait(ctx, q, updated, f.WorkspaceID, &notices)
+			}
+			return nil
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A skipped lock may also look absent. The cleanup rechecks live
@@ -371,6 +387,7 @@ func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 			slog.Warn("could not refresh task runtime choice", "task_id", util.UUIDToString(p.TaskID), "error", err)
 			continue
 		}
+		notices.Flush(s.Bus)
 		if changed.ID.Valid {
 			s.notifyRuntimeMayHaveWork(changed.RuntimeID, util.UUIDToString(changed.ID))
 		}
@@ -471,7 +488,6 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	if action == "advance" {
 		mode = fallbackAdvance
 		f.RowIndex++
-		f.Retries = 0
 		if code == string(taskfailure.ReasonAgentProviderQuotaLimit) || code == "provider_quota_limit" {
 			// A later model on the same exhausted subscription needs positive
 			// recovery evidence. Keep its identity for history but fence it out.
@@ -489,8 +505,20 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 			f.RowIndex++
 		}
 		if int(f.RowIndex) >= len(targets) {
-			return nil, nil
+			// Only a fenced prelaunch outage can wait on the final row.
+			// A spent transient retry budget must never restart on a poll.
+			if !prelaunch || (code != string(taskfailure.ReasonRuntimeOffline) && code != string(taskfailure.ReasonAgentProviderQuotaLimit)) {
+				return nil, nil
+			}
+			f.RowIndex = previous
+			f.Reason = code
+			id, err := s.chooseFallback(ctx, q, a, &f, targets, live, fallbackRefresh)
+			if err != nil || !f.Waiting {
+				return nil, err
+			}
+			return &fallbackRetry{route: f, runtime: id}, nil
 		}
+		f.Retries = 0
 	} else {
 		f.Retries++
 	}

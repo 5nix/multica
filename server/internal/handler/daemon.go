@@ -803,6 +803,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := make([]AgentRuntimeResponse, 0, len(req.Runtimes))
+	changedRuntimes := make([]pgtype.UUID, 0, len(req.Runtimes)+len(req.FailedProfiles))
 	for _, runtime := range req.Runtimes {
 		provider := normalizeProvider(runtime.Type)
 		if provider == "" {
@@ -1032,6 +1033,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
+		changedRuntimes = append(changedRuntimes, registered.ID)
 		resp = append(resp, runtimeToResponse(registered))
 	}
 	for _, failed := range req.FailedProfiles {
@@ -1114,6 +1116,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				"profile_id", profileID, "error", err)
 			continue
 		}
+		changedRuntimes = append(changedRuntimes, prow.ID)
 		// Keep the failed-profile row consistent with the machine's name so it
 		// doesn't drag the machine title back to the hostname (MUL-4217).
 		h.inheritMachineCustomName(r.Context(), qtx, db.AgentRuntime{
@@ -1133,6 +1136,9 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		fn()
 	}
 
+	if h.TaskService != nil {
+		h.TaskService.RefreshTeamFallback(r.Context(), changedRuntimes)
+	}
 	slog.Info("daemon registered", "workspace_id", req.WorkspaceID, "daemon_id", req.DaemonID, "runtimes_count", len(resp))
 
 	// The event reaches every member of the workspace, so it only asks clients
@@ -1426,6 +1432,7 @@ func (h *Handler) DaemonDeregister(w http.ResponseWriter, r *http.Request) {
 
 	// Track affected workspaces for WS notifications.
 	affectedWorkspaces := make(map[string]bool)
+	var offline []pgtype.UUID
 
 	// Batch the runtime lookups instead of one GetAgentRuntime per id (N+1),
 	// while keeping the MUL-6884 per-source attribution: getAgentRuntimes
@@ -1473,8 +1480,12 @@ func (h *Handler) DaemonDeregister(w http.ResponseWriter, r *http.Request) {
 		))
 
 		affectedWorkspaces[wsID] = true
+		offline = append(offline, rt.ID)
 	}
 
+	if h.TaskService != nil {
+		h.TaskService.RefreshTeamFallback(r.Context(), offline)
+	}
 	// Notify frontend clients so they re-fetch runtime list.
 	for wsID := range affectedWorkspaces {
 		h.publish(protocol.EventDaemonRegister, wsID, "system", "", map[string]any{
@@ -1873,6 +1884,9 @@ func (h *Handler) recordHeartbeatState(
 			return err
 		}
 		if flipped > 0 {
+			if h.TaskService != nil {
+				h.TaskService.RefreshTeamFallback(ctx, []pgtype.UUID{runtimeUUID})
+			}
 			// Reuse daemon:register so web and mobile invalidate both runtime and
 			// agent projections. Ordinary online heartbeats stay silent.
 			if state.WorkspaceID.Valid {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/inbox"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -21,6 +22,7 @@ func (s *TaskService) createIssueTaskWithBlockerRelease(ctx context.Context, ori
 	if origin == OriginNamed && !route {
 		return create(s.Queries)
 	}
+	var notices inbox.Deferred
 	var task db.AgentTaskQueue
 	err := s.runInTx(ctx, func(q *db.Queries) error {
 		var err error
@@ -34,7 +36,7 @@ func (s *TaskService) createIssueTaskWithBlockerRelease(ctx context.Context, ori
 			return err
 		}
 		if route {
-			task, err = s.routeNewIssue(ctx, q, task)
+			task, err = s.routeNewIssue(ctx, q, task, &notices)
 			if err != nil {
 				return fmt.Errorf("route issue task: %w", err)
 			}
@@ -47,6 +49,9 @@ func (s *TaskService) createIssueTaskWithBlockerRelease(ctx context.Context, ori
 		}
 		return nil
 	})
+	if err == nil {
+		notices.Flush(s.Bus)
+	}
 	return task, err
 }
 
