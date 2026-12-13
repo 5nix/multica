@@ -87,3 +87,57 @@ it("deletes by ID without requiring response content", async () => {
   await expect(api.deleteTeamFile("ws", file.id)).resolves.toBeUndefined();
   check("DELETE", item);
 });
+
+const task = {
+  id: "4ffe7452-efd7-4a2c-86f3-2a36142e1a31",
+  agent_name: "Writer",
+  version: "opaque/+==",
+  selected: false,
+};
+const change = { expected_user_id: "user", version: task.version, selected: true };
+const tasksUrl = item + "/tasks";
+
+it("lists tasks in the explicit workspace without caching grants", async () => {
+  const check = mockRequest(Response.json({ tasks: [task] }));
+  await expect(api.listTeamFileTasks("ws", file.id)).resolves.toEqual([task]);
+  expect(check("GET", tasksUrl)?.cache).toBe("no-store");
+});
+
+it.each([
+  null, {}, { tasks: null }, { tasks: [task], error: "Denied" }, { tasks: [{ ...task, expired: true }] }, { tasks: [task, null] }, { tasks: [task, task] },
+  { tasks: [{ ...task, id: "bad" }] }, { tasks: [{ ...task, agent_name: " " }] },
+  { tasks: [{ ...task, version: "" }] }, { tasks: [{ ...task, selected: "false" }] },
+])("rejects the entire malformed task list (%j)", async (body) => {
+  mockRequest(Response.json(body));
+  await expect(api.listTeamFileTasks("ws", file.id)).rejects.toThrow();
+});
+
+it("sends the selected state, expected user and opaque version once", async () => {
+  const check = mockRequest(new Response(null, { status: 204 }));
+  await expect(api.setTeamFileTask("ws", file.id, task.id, change)).resolves.toBeUndefined();
+  const init = check("PUT", tasksUrl + "/" + task.id);
+  expect(JSON.parse(String(init?.body))).toEqual(change);
+  expect(init?.redirect).toBe("error");
+});
+
+it.each([403, 404, 409])("does not replay rejected file grants (%i)", async (status) => {
+  const check = mockRequest(Response.json({ error: "CSRF validation failed" }, { status }));
+  await expect(api.setTeamFileTask("ws", file.id, task.id, change)).rejects.toMatchObject({ status });
+  check("PUT", tasksUrl + "/" + task.id);
+});
+
+it("requires explicit confirmation even on a successful HTTP response", async () => {
+  mockRequest(Response.json({}));
+  await expect(api.setTeamFileTask("ws", file.id, task.id, change)).rejects.toThrow();
+});
+
+it("does not retry a rejected task read in the background", async () => {
+  const check = mockRequest(Response.json({ error: "CSRF validation failed" }, { status: 403 }));
+  await expect(api.listTeamFileTasks("ws", file.id)).rejects.toMatchObject({ status: 403 });
+  check("GET", tasksUrl);
+});
+
+it("rejects incomplete task responses even if the rows validate", async () => {
+  mockRequest(Response.json({ tasks: [task] }, { status: 206 }));
+  await expect(api.listTeamFileTasks("ws", file.id)).rejects.toThrow();
+});

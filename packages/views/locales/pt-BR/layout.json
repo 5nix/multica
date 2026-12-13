@@ -1,6 +1,11 @@
 {
   "web": {
     "files": {
+      "use_in_task": "Usar em tarefa",
+      "task_access": "Selecione suas tarefas gerenciadas em execução para dar acesso somente leitura. Revogar o acesso afeta apenas as próximas leituras.",
+      "no_tasks": "Nenhuma tarefa gerenciada em execução disponível",
+      "tasks_changed": "As permissões podem ter mudado. Recarregue a lista de tarefas.",
+      "tasks_failed": "Não foi possível verificar o acesso das tarefas.",
       "personal": "Meus arquivos",
       "project": "Arquivos do projeto",
       "public": "Recursos públicos",

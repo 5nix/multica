@@ -345,7 +345,10 @@ import { getCurrentSlug } from "../platform/workspace-storage";
 import { parseTeamGitHub, parseTeamGitHubAuthorization, teamGitHubPath } from "./team-github";
 import { parseTeamInstallations, parseTeamRepositories, type TeamRepositoryChange } from "./team-repos";
 import { parseTeamFallback, parseTeamFallbackTrace, type TeamFallback } from "./team-fallback";
-import { TeamFileListSchema, TeamFileSchema, teamFilesPath, type TeamFile, type TeamFileScope } from "./team-files";
+import {
+  TeamFileListSchema, TeamFileSchema, TeamFileTasksSchema, teamFilesPath,
+  type TeamFile, type TeamFileScope, type TeamFileTask, type TeamFileTaskChange,
+} from "./team-files";
 import { parseWithFallback } from "./schema";
 import { parseTeamQuota, parseTeamQuotaUsage } from "../runtimes/team-quota-schema";
 import { getApiRequestObserver } from "./request-observer";
@@ -1402,7 +1405,7 @@ export class ApiClient {
   // path, plain text for the attachment-preview proxy, etc.
   private async fetchRaw(
     path: string,
-    init?: ApiRequestInit & { extraHeaders?: Record<string, string> },
+    init?: ApiRequestInit & { extraHeaders?: Record<string, string>; retryCsrf?: boolean },
   ): Promise<Response> {
     const rid = createRequestId();
     const start = Date.now();
@@ -1434,7 +1437,7 @@ export class ApiClient {
       body: typeof init?.body === "string" ? init.body : null,
     });
 
-    const { readOnly: _readOnly, ...requestInit } = init ?? {};
+    const { readOnly: _readOnly, retryCsrf = true, ...requestInit } = init ?? {};
     const send = async () => {
       try {
         return await fetch(`${this.baseUrl}${path}`, {
@@ -1467,7 +1470,7 @@ export class ApiClient {
     //     changes again.
     //
     // Neither is an attack, and neither should surface as a failed write.
-    if (res.status === 403 && isReplayableBody(init?.body)) {
+    if (retryCsrf && res.status === 403 && isReplayableBody(init?.body)) {
       const { message } = await this.parseErrorBody(res.clone(), "");
       if (message === CSRF_REJECTED_ERROR) {
         this.csrfSessionValueRejected = this.readCookie(SESSION_CSRF_COOKIE);
@@ -4820,6 +4823,33 @@ export class ApiClient {
     return parseWithFallback(raw, TeamFileListSchema, { files: [], can_write: false }, {
       endpoint: "GET /api/team/v1/files",
     });
+  }
+
+  async listTeamFileTasks(workspaceId: string, fileId: string, signal?: AbortSignal): Promise<TeamFileTask[]> {
+    const res = await this.fetchRaw(`/api/team/v1/files/${encodeURIComponent(fileId)}/tasks`, {
+      headers: workspaceHeader({ workspaceId }),
+      cache: "no-store",
+      redirect: "error",
+      retryCsrf: false,
+      signal,
+    });
+    if (res.status !== 200) throw new Error("Unexpected file task response");
+    const tasks = parseWithFallback<TeamFileTask[] | null>(await res.json(), TeamFileTasksSchema, null, {
+      endpoint: "GET /api/team/v1/files/:id/tasks",
+    });
+    if (!tasks) throw new Error("Invalid file task list");
+    return tasks;
+  }
+
+  async setTeamFileTask(workspaceId: string, fileId: string, taskId: string, change: TeamFileTaskChange): Promise<void> {
+    const res = await this.fetchRaw(`/api/team/v1/files/${encodeURIComponent(fileId)}/tasks/${encodeURIComponent(taskId)}`, {
+      method: "PUT",
+      headers: { ...workspaceHeader({ workspaceId }), "Content-Type": "application/json" },
+      body: JSON.stringify(change),
+      redirect: "error",
+      retryCsrf: false,
+    });
+    if (res.status !== 204) throw new Error("Unconfirmed file task change");
   }
 
   async uploadTeamFile(workspaceId: string, scope: TeamFileScope, file: File): Promise<TeamFile> {

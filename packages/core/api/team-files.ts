@@ -28,3 +28,19 @@ export function teamFilesPath(scope: TeamFileScope): string {
   if (scope.kind === "project" && scope.project_id) query.set("project_id", scope.project_id);
   return `/api/team/v1/files?${query}`;
 }
+
+const TaskSchema = z.object({
+  id: z.string().uuid(),
+  agent_name: z.string().trim().min(1),
+  version: z.string().refine((value) => value.trim().length > 0),
+  selected: z.boolean(),
+}).strict();
+
+export type TeamFileTask = z.infer<typeof TaskSchema>;
+export type TeamFileTaskChange = Pick<TeamFileTask, "version" | "selected"> & { expected_user_id: string };
+
+// Reject the whole snapshot without logging private task data on a schema mismatch.
+export const TeamFileTasksSchema = z.object({
+  tasks: z.array(TaskSchema).refine((tasks) =>
+    new Set(tasks.map((task) => task.id.toLowerCase())).size === tasks.length),
+}).strict().transform(({ tasks }) => tasks).nullable().catch(null);

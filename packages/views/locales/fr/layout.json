@@ -1,6 +1,11 @@
 {
   "web": {
     "files": {
+      "use_in_task": "Utiliser dans une tâche",
+      "task_access": "Sélectionnez vos tâches gérées en cours pour leur donner un accès en lecture seule. La révocation ne concerne que les lectures futures.",
+      "no_tasks": "Aucune tâche gérée en cours disponible",
+      "tasks_changed": "Les autorisations ont peut-être changé. Rechargez la liste des tâches.",
+      "tasks_failed": "Impossible de vérifier les droits des tâches.",
       "personal": "Mes fichiers",
       "project": "Fichiers du projet",
       "public": "Ressources publiques",

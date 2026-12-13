@@ -8,6 +8,7 @@ import { UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { toast } from "sonner";
 import { api, ApiError, type TeamFile, type TeamFileScope } from "@multica/core/api";
 import { useAuthStore } from "@multica/core/auth";
+import { FileTaskDialog } from "./file-task-dialog";
 import { useTeamFilesAvailable } from "./use-team-files-available";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { isProjectArchived } from "@multica/core/projects";
@@ -126,6 +127,7 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
   const client = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const [dialog, setDialog] = useState<{ kind: "move" | "delete"; file: TeamFile } | null>(null);
+  const [taskFileId, setTaskFileId] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [destination, setDestination] = useState<string | null>(null);
   const target = targets.find((item) => item.value === destination);
@@ -168,6 +170,8 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
     );
   }
   if (!list.isSuccess || !list.isFetchedAfterMount) return <div className="animate-skeleton m-4 h-8 rounded-md bg-muted" />;
+  const taskFile = list.data.files.find((file) => file.id === taskFileId);
+  const useInTask = t(($) => $.web.files.use_in_task);
   const canWrite = writable && list.data.can_write;
   const busy = operation.isPending;
   const move = t(($) => $.web.files.move);
@@ -202,6 +206,8 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
               <FileText className="size-4 shrink-0 text-muted-foreground" />
               <span title={file.name} className="min-w-0 flex-1 truncate">{file.name}</span>
               <span className="text-caption text-muted-foreground tabular-nums">{formatBytes(file.size)}</span>
+              <Button size="sm" variant="ghost" aria-label={useInTask + " " + file.name} aria-haspopup="dialog"
+                disabled={busy} onClick={() => setTaskFileId(file.id)}>{useInTask}</Button>
               <Button size="icon-sm" variant="ghost" title={download} aria-label={download + " " + file.name}
                 disabled={busy} onClick={() => operation.mutate({ kind: "download", file })}><Download /></Button>
               {canWrite && file.can_manage && (
@@ -216,6 +222,8 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
           ))}
         </AnimatePresence>
       </ul>
+      {taskFile && <FileTaskDialog key={taskFile.id} file={taskFile} wsId={wsId} userId={userId}
+        onClosed={() => setTaskFileId(null)} />}
       {canWrite && dialog && list.data.files.some((file) => file.id === dialog.file.id && file.can_manage) && (
         <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}
           onOpenChangeComplete={(next) => { if (!next) setDialog(null); }}>
