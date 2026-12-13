@@ -151,6 +151,7 @@
   "inspector": {
     "fallback_load_error": "실행 설정을 불러오지 못했습니다.",
     "fallback_save_error": "실행 설정을 저장하지 못했습니다.",
+    "fallback_unavailable": "사용할 수 없는 행 {{total}}개가 숨겨져 있습니다. 저장하면 해당 행이 삭제됩니다.",
     "fallback_conflict": "실행 설정이 변경되었습니다. 최신 버전을 불러오면 초안이 삭제됩니다.",
     "fallback_reload": "최신 버전 불러오기",
     "fallback_add": "대체 설정 추가",

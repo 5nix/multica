@@ -151,6 +151,7 @@
   "inspector": {
     "fallback_load_error": "無法載入執行設定。",
     "fallback_save_error": "無法儲存執行設定。",
+    "fallback_unavailable": "已隱藏 {{total}} 列無法使用的設定，儲存時將移除這些列。",
     "fallback_conflict": "執行設定已變更。載入最新版本將捨棄目前的草稿。",
     "fallback_reload": "載入最新版本",
     "fallback_add": "新增備用設定",

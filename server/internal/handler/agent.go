@@ -1892,7 +1892,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "first fallback row must match the agent runtime, model and thinking level")
 			return
 		}
-		if !h.authorizeFallback(w, r, tx, created, member, fallbackConfig{}, next) {
+		if !h.authorizeFallback(w, r, tx, created, member, fallbackConfig{}, &next) {
 			return
 		}
 		if err := saveFallback(r.Context(), tx, created, &next); err != nil {
@@ -2256,14 +2256,11 @@ func (h *Handler) updateAgentWithFallback(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if next != nil {
-		if r.Method == http.MethodGet {
-			*next = current
-		}
-		if !h.authorizeFallback(w, r, tx, existing, member, current, *next) {
+		if !h.authorizeFallback(w, r, tx, existing, member, current, next) {
 			return
 		}
 		if r.Method == http.MethodGet {
-			writeJSON(w, 200, current)
+			writeJSON(w, 200, next)
 			return
 		}
 		first := next.Rows[0]

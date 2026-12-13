@@ -9,15 +9,8 @@ import (
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
-func newNativeFallbackWithCleanup(t *testing.T) nativeFallbackFixture {
-	t.Helper()
-	f := newNativeFallback(t, true)
-	dbfx.Cleanup(t, `DELETE FROM team_task_fallback WHERE workspace_id=$1 AND agent_id=$2`, testWorkspaceID, f.agent)
-	return f
-}
-
 func TestTeamFallbackNativeIssueMention(t *testing.T) {
-	f := newNativeFallbackWithCleanup(t)
+	f := newNativeFallback(t, true)
 	issue := createIssueForTest(t, map[string]any{"title": "Mention fallback", "status": "todo"})
 	dbfx.Cleanup(t, `DELETE FROM comment WHERE issue_id=$1`, issue.ID)
 	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2`, issue.ID, f.agent)
@@ -49,7 +42,7 @@ func TestTeamFallbackNativeQuota(t *testing.T) {
 		{"expired", "rejected", teamquota.MaxAge + time.Minute, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newNativeFallbackWithCleanup(t)
+			f := newNativeFallback(t, true)
 			f.recoverPrimary(t)
 			observed := time.Now().UTC().Add(-tc.age)
 			snapshot := map[string]any{
@@ -70,7 +63,7 @@ func TestTeamFallbackNativeQuota(t *testing.T) {
 }
 
 func TestTeamFallbackNativeBackupGrantRevoked(t *testing.T) {
-	f := newNativeFallbackWithCleanup(t)
+	f := newNativeFallback(t, true)
 	owner, _ := createEphemeralMember(t, testWorkspaceID, "backup-owner", "member")
 	runtimeID := f.backup.RuntimeID
 	dbfx.Exec(t, `UPDATE agent_runtime SET owner_id=$2, shared_with=ARRAY[$3::uuid] WHERE id=$1`, runtimeID, owner, testUserID)

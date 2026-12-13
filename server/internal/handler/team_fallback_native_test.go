@@ -33,7 +33,7 @@ func newNativeFallback(t *testing.T, enabled bool) nativeFallbackFixture {
 		primary: teamfallback.Row{RuntimeID: primary, Model: "gpt-test", ThinkingLevel: "low"},
 		backup:  teamfallback.Row{RuntimeID: backup, Model: "claude-test", ThinkingLevel: "high"},
 	}
-	f.agent = dbfx.Agent(t, "Fallback", primary, testutil.Cols{"model": f.primary.Model, "thinking_level": f.primary.ThinkingLevel})
+	f.agent = dbfx.Agent(t, "Fallback "+primary, primary, testutil.Cols{"model": f.primary.Model, "thinking_level": f.primary.ThinkingLevel})
 	dbfx.Exec(t, `INSERT INTO team_agent_fallback(workspace_id,agent_id,version,rows) VALUES ($1,$2,1,$3)`, testWorkspaceID, f.agent, []teamfallback.Row{f.primary, f.backup})
 	dbfx.Cleanup(t, `DELETE FROM team_agent_fallback WHERE workspace_id=$1 AND agent_id=$2`, testWorkspaceID, f.agent)
 	dbfx.Cleanup(t, `DELETE FROM team_task_fallback WHERE agent_id=$1`, f.agent)

@@ -6,5 +6,6 @@ BEGIN
     END IF;
 END $$;
 DROP FUNCTION IF EXISTS team_fallback_permits(uuid,uuid,uuid);
+DROP FUNCTION IF EXISTS team_fallback_authorized(uuid,uuid,uuid,boolean);
 DROP TABLE IF EXISTS team_task_fallback;
 DROP TABLE IF EXISTS team_agent_fallback;

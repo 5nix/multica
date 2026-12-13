@@ -159,6 +159,7 @@
   "inspector": {
     "fallback_load_error": "Impossible de charger les paramètres d’exécution.",
     "fallback_save_error": "Impossible d’enregistrer les paramètres d’exécution.",
+    "fallback_unavailable": "L’enregistrement supprimera les lignes masquées qui ne sont plus disponibles ({{total}}).",
     "fallback_conflict": "Les paramètres ont changé. Charger la dernière version supprimera ce brouillon.",
     "fallback_reload": "Charger la dernière version",
     "fallback_add": "Ajouter une configuration de secours",

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_AGENT_FALLBACK_ROWS } from "../agents/draft";
 import { parseWithFallback } from "./schema";
 
 const configSchema = z.object({
@@ -8,7 +9,8 @@ const configSchema = z.object({
     model: z.string(),
     thinking_level: z.string(),
   })).min(1),
-});
+  unavailable_rows: z.number().int().positive().optional(),
+}).refine(({ rows, unavailable_rows }) => rows.length + (unavailable_rows ?? 0) <= MAX_AGENT_FALLBACK_ROWS);
 
 export type TeamFallback = z.infer<typeof configSchema>;
 

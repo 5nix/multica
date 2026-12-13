@@ -16,6 +16,9 @@ WITH
 batch AS MATERIALIZED (
     SELECT id FROM unnest($1::uuid[]) AS t(id)
 ),
+deleted_fallbacks AS (
+    DELETE FROM team_task_fallback WHERE task_id IN (SELECT id FROM batch)
+),
 deleted_task_usage AS (
     DELETE FROM task_usage WHERE task_id IN (SELECT id FROM batch)
 ),

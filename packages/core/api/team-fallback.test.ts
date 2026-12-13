@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
+import { MAX_AGENT_FALLBACK_ROWS } from "../agents/draft";
 import { ApiClient } from "./client";
 
 const api = new ApiClient("https://api.example.test");
@@ -24,7 +25,20 @@ it("round-trips ordered rows with explicit workspace and server versions", async
   expect(request.mock.calls[1]?.[1]).toMatchObject({ method: "PUT", body: JSON.stringify(input) });
 });
 
+it("reads unavailable counts but sends only the visible rows and version", async () => {
+  const snapshot = { ...config, unavailable_rows: 2 };
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(snapshot))
+    .mockResolvedValueOnce(Response.json({ ...config, version: 1 }));
+  vi.stubGlobal("fetch", request);
+  const loaded = await api.getTeamFallback("ws", "a");
+  expect(loaded).toEqual(snapshot);
+  await api.updateTeamFallback("ws", "a", loaded);
+  expect(request.mock.calls[1]?.[1]?.body).toBe(JSON.stringify(config));
+});
+
 it.each([null, { rows: [row] }, { version: -1, rows: [row] }, { version: 1, rows: [] },
+  ...[0, -1, 1.5, "1", MAX_AGENT_FALLBACK_ROWS].map((unavailable_rows) => ({ ...config, unavailable_rows })),
   { version: 1, rows: [row, { ...row, model: false }] }])("rejects incomplete snapshots %j", async (raw) => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(raw)));
   await expect(api.getTeamFallback("ws", "a")).rejects.toThrow("Invalid fallback");

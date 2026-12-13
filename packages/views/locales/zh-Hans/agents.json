@@ -151,6 +151,7 @@
   "inspector": {
     "fallback_load_error": "无法加载运行配置。",
     "fallback_save_error": "无法保存运行配置。",
+    "fallback_unavailable": "已隐藏 {{total}} 行不可用的配置，保存时将移除这些行。",
     "fallback_conflict": "运行配置已更改。加载最新版本将放弃当前草稿。",
     "fallback_reload": "加载最新版本",
     "fallback_add": "添加备用配置",

@@ -159,6 +159,7 @@
   "inspector": {
     "fallback_load_error": "Could not load execution settings.",
     "fallback_save_error": "Could not save execution settings.",
+    "fallback_unavailable": "Saving will remove all hidden rows that are unavailable ({{total}}).",
     "fallback_conflict": "Execution settings changed. Load the latest version to discard this draft.",
     "fallback_reload": "Load latest",
     "fallback_add": "Add fallback",

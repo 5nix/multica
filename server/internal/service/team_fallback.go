@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -99,10 +100,14 @@ func fallbackConfig(ctx context.Context, q *db.Queries, a db.Agent) (db.TeamAgen
 		return cfg, nil, err
 	}
 	var rows []teamfallback.Row
-	if json.Unmarshal(cfg.Rows, &rows) != nil || len(rows) == 0 || rows[0] != (teamfallback.Row{RuntimeID: util.UUIDToString(a.RuntimeID), Model: a.Model.String, ThinkingLevel: a.ThinkingLevel.String}) {
+	if json.Unmarshal(cfg.Rows, &rows) != nil || len(rows) == 0 {
 		return cfg, nil, errFallbackDenied
 	}
 	return cfg, rows, nil
+}
+
+func primaryMatches(a db.Agent, rows []teamfallback.Row) bool {
+	return len(rows) > 0 && rows[0] == (teamfallback.Row{RuntimeID: util.UUIDToString(a.RuntimeID), Model: a.Model.String, ThinkingLevel: a.ThinkingLevel.String})
 }
 
 // Choose only before dispatch. Native claim locks serialize capacity, so a
@@ -139,7 +144,11 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 			target.RuntimeOwner = util.UUIDToString(rt.OwnerID)
 		}
 		if err != nil || !RuntimeAllowsUser(rt, a.OwnerID) || !slices.Contains(live, target.Row) || target.Provider != rt.Provider || target.RuntimeOwner != util.UUIDToString(rt.OwnerID) {
-			if i == start || initial {
+			if initial && i > start {
+				target.Blocked = true
+				continue
+			}
+			if i == start {
 				return pgtype.UUID{}, errFallbackDenied
 			}
 			continue
@@ -195,6 +204,11 @@ func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.Age
 	if err != nil || len(rows) < 2 {
 		return t, err
 	}
+	// A native merge may have replaced the primary outside the editor.
+	// Admit only the new native binding until the ordered list is repaired.
+	if !primaryMatches(a, rows) {
+		return t, nil
+	}
 	targets := make([]fallbackTarget, len(rows))
 	for i, row := range rows {
 		targets[i].Row = row
@@ -211,15 +225,27 @@ func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.Age
 	return saveFallbackSelection(ctx, q, t, f, id, true)
 }
 
-func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID) error {
+func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID) {
 	if !s.fallbackEnabled(ctx) {
-		return nil
+		return
 	}
-	pending, err := s.Queries.ListTeamFallbackPending(ctx, ids)
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = util.UUIDToString(id)
+	}
+	pending, err := s.Queries.ListTeamFallbackPending(ctx, db.ListTeamFallbackPendingParams{RuntimeIds: ids, RuntimeKeys: keys})
 	if err != nil {
-		return err
+		slog.Warn("could not refresh queued runtime choices", "error", err)
+		return
 	}
+	var invalid []pgtype.UUID
 	for _, p := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		if p.Permitted && !s.TeamQuota.Exhausted(p.WorkspaceID, p.RuntimeID, p.Provider, p.Model, p.Snapshot, p.UpdatedAt.Time, time.Now()) {
+			continue
+		}
 		var changed db.AgentTaskQueue
 		err = s.runInTx(ctx, func(q *db.Queries) error {
 			a, err := q.GetAgentForClaimUpdate(ctx, p.AgentID)
@@ -238,7 +264,7 @@ func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 			if err != nil {
 				return err
 			}
-			if cfg.Version < f.Version {
+			if cfg.Version < f.Version || !primaryMatches(a, live) {
 				return errFallbackDenied
 			}
 			before := f.RowIndex
@@ -253,17 +279,30 @@ func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 			changed, err = saveFallbackSelection(ctx, q, t, f, id, false)
 			return err
 		})
-		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errFallbackDenied) {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A skipped lock may also look absent. The cleanup rechecks live
+			// permissions and queue state under its own conditional update.
+			invalid = append(invalid, p.TaskID)
 			continue
 		}
 		if err != nil {
-			return err
+			slog.Warn("could not refresh task runtime choice", "task_id", util.UUIDToString(p.TaskID), "error", err)
+			continue
 		}
 		if changed.ID.Valid {
-			s.notifyTaskAvailable(changed)
+			s.notifyRuntimeMayHaveWork(changed.RuntimeID, util.UUIDToString(changed.ID))
 		}
 	}
-	return nil
+	if len(invalid) > 0 {
+		failed, err := s.terminateTasksInTx(ctx, func(q *db.Queries) ([]db.AgentTaskQueue, error) {
+			return q.FailInvalidTeamFallback(ctx, db.FailInvalidTeamFallbackParams{Enabled: true, TaskIds: invalid, MaxPerTick: int32(len(invalid))})
+		})
+		if err != nil {
+			slog.Warn("could not retire revoked runtime choices", "error", err)
+			return
+		}
+		s.HandleFailedTasks(ctx, failed)
+	}
 }
 
 // Plan a successor inside the terminal transition. A sweep, a generic access
@@ -286,9 +325,10 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		return nil, err
 	}
 	code := t.FailureReason.String
+	// No independent login signal in this protocol.
 	if code == "login_expired" {
 		return nil, nil
-	} // No independent login signal in this protocol.
+	}
 	action := teamfallback.AfterFailure(teamfallback.Failure{Code: code, Retries: int(f.Retries), Stopped: true, WriterReleased: true})
 	if action != "retry" && action != "advance" {
 		return nil, nil
@@ -301,7 +341,7 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Version < f.Version || f.Waiting || !slices.Contains(live, targets[f.RowIndex].Row) {
+	if cfg.Version < f.Version || !primaryMatches(a, live) || f.Waiting || !slices.Contains(live, targets[f.RowIndex].Row) {
 		return nil, errFallbackDenied
 	}
 	rt, err := q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: t.RuntimeID, WorkspaceID: a.WorkspaceID})

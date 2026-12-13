@@ -159,6 +159,7 @@
   "inspector": {
     "fallback_load_error": "No se pudo cargar la configuración de ejecución.",
     "fallback_save_error": "No se pudo guardar la configuración de ejecución.",
+    "fallback_unavailable": "Al guardar se eliminarán las filas ocultas que ya no están disponibles ({{total}}).",
     "fallback_conflict": "La configuración cambió. Al cargar la última versión se descartará el borrador.",
     "fallback_reload": "Cargar última versión",
     "fallback_add": "Añadir alternativa",

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,8 +137,20 @@ func TestTeamFallbackAPIValidation(t *testing.T) {
 	other := dbfx.User(t, "Other", uuid.NewString()+"@example.org")
 	dbfx.Member(t, testWorkspaceID, other, "member")
 	dbfx.Exec(t, "UPDATE agent_runtime SET owner_id=$1 WHERE id=$2", other, rows[1].RuntimeID)
-	callFallbackAPI(t, id, "GET", nil, 403)
+	partial := callFallbackAPI(t, id, "GET", nil, 200)
+	if partial.Version != saved.Version || partial.UnavailableRows != 1 || !slices.Equal(partial.Rows, rows[:1]) {
+		t.Fatal(partial)
+	}
 	callFallbackAPI(t, id, "PUT", saved, 403)
+	callFallbackAPI(t, id, "PUT", partial, 400)
+	callFallbackAPI(t, id, "PUT", fallbackConfig{Rows: partial.Rows}, 409)
+	partial.UnavailableRows = 0
+	repaired := callFallbackAPI(t, id, "PUT", partial, 200)
+	if repaired.Version != saved.Version+1 || !slices.Equal(repaired.Rows, partial.Rows) {
+		t.Fatal(repaired)
+	}
+	dbfx.Exec(t, "UPDATE agent_runtime SET owner_id=$1 WHERE id=$2", other, rows[0].RuntimeID)
+	callFallbackAPI(t, id, "GET", nil, 403)
 	req := withURLParam(newRequest("GET", "/", nil), "agentId", id)
 	req.Header.Set("X-User-ID", other)
 	testutil.Call(t, testHandler.TeamFallbackConfig, req).Want(403)
@@ -147,6 +160,49 @@ func TestTeamFallbackAPIValidation(t *testing.T) {
 	req.Header.Del("X-Actor-Source")
 	req.Header.Del("X-User-ID")
 	testutil.Call(t, testHandler.TeamFallbackConfig, req).Want(401)
+}
+
+func TestTeamFallbackAPIDeletedAlternateAndMergedPrimary(t *testing.T) {
+	id, rows := fallbackAPIFixture(t)
+	rows = append(rows, teamfallback.Row{RuntimeID: rows[0].RuntimeID})
+	saved := callFallbackAPI(t, id, "PUT", fallbackConfig{Rows: rows}, 200)
+	dbfx.Exec(t, "DELETE FROM agent_runtime WHERE workspace_id=$1 AND id=$2", testWorkspaceID, rows[1].RuntimeID)
+	got := callFallbackAPI(t, id, "GET", nil, 200)
+	if got.Version != saved.Version || got.UnavailableRows != 1 || !slices.Equal(got.Rows, []teamfallback.Row{rows[0], rows[2]}) {
+		t.Fatal(got)
+	}
+	callFallbackAPI(t, id, "PUT", saved, 403)
+	replacement := dbfx.Runtime(t, "Merged", testutil.Cols{"provider": "codex"})
+	dbfx.Exec(t, "UPDATE agent SET runtime_id=$1, model=NULL, thinking_level=NULL WHERE workspace_id=$2 AND id=$3", replacement, testWorkspaceID, id)
+	dbfx.Exec(t, "DELETE FROM agent_runtime WHERE workspace_id=$1 AND id=$2", testWorkspaceID, rows[0].RuntimeID)
+	got = callFallbackAPI(t, id, "GET", nil, 200)
+	if got.Version != saved.Version || got.UnavailableRows != 2 || !slices.Equal(got.Rows, []teamfallback.Row{{RuntimeID: replacement}}) {
+		t.Fatal(got)
+	}
+	callFallbackAPI(t, id, "PUT", fallbackConfig{Version: got.Version, Rows: got.Rows}, 200)
+}
+
+func TestTeamFallbackAPIManagerVisibility(t *testing.T) {
+	id, rows := fallbackAPIFixture(t)
+	callFallbackAPI(t, id, "PUT", fallbackConfig{Rows: rows}, 200)
+	admin := dbfx.User(t, "Admin", uuid.NewString()+"@example.org")
+	dbfx.Member(t, testWorkspaceID, admin, "admin")
+	req := withURLParam(newRequest("GET", "/", nil), "agentId", id)
+	req.Header.Set("X-User-ID", admin)
+	testutil.Call(t, testHandler.TeamFallbackConfig, req).Want(403)
+	dbfx.Exec(t, "UPDATE agent SET permission_mode='public_to',visibility='workspace' WHERE workspace_id=$1 AND id=$2", testWorkspaceID, id)
+	testutil.Call(t, testHandler.TeamFallbackConfig, req).Want(403)
+	dbfx.Exec(t, "UPDATE agent_runtime SET visibility='public' WHERE workspace_id=$1 AND id=$2", testWorkspaceID, rows[0].RuntimeID)
+	w := httptest.NewRecorder()
+	testHandler.TeamFallbackConfig(w, req)
+	var got fallbackConfig
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.UnavailableRows != 1 || !slices.Equal(got.Rows, rows[:1]) ||
+		strings.Contains(w.Body.String(), rows[1].RuntimeID) || strings.Contains(w.Body.String(), rows[1].Model) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if full := callFallbackAPI(t, id, "GET", nil, 200); full.UnavailableRows != 0 || !slices.Equal(full.Rows, rows) {
+		t.Fatal(full)
+	}
 }
 
 func TestTeamFallbackAPILegacyRace(t *testing.T) {

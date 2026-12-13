@@ -151,6 +151,7 @@
   "inspector": {
     "fallback_load_error": "実行設定を読み込めませんでした。",
     "fallback_save_error": "実行設定を保存できませんでした。",
+    "fallback_unavailable": "利用できない {{total}} 行は非表示です。保存するとこれらの行は削除されます。",
     "fallback_conflict": "実行設定が変更されました。最新版を読み込むと下書きは破棄されます。",
     "fallback_reload": "最新版を読み込む",
     "fallback_add": "予備の設定を追加",

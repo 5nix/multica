@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { MAX_AGENT_FALLBACK_ROWS } from "@multica/core/agents";
 import { api, ApiError, type TeamFallback } from "@multica/core/api";
 import { useFeatureEnabled } from "@multica/core/config";
 import type { AgentRuntime, MemberWithUser } from "@multica/core/types";
@@ -87,8 +88,9 @@ function FallbackFields({
     );
   }
   const config = query.data;
-  if (settings) return config.rows.length === 1 ? children : null;
-  if (!draft && config.rows.length === 1) {
+  const single = config.rows.length === 1 && !config.unavailable_rows;
+  if (settings) return single ? children : null;
+  if (!draft && single) {
     return (
       <>
         {children}
@@ -120,6 +122,7 @@ function FallbackFields({
     <div className="min-w-0 py-1">
       <FallbackEditor
         key={current.version}
+        maxRows={MAX_AGENT_FALLBACK_ROWS}
         value={current.rows}
         runtimes={runtimes}
         members={members}
@@ -127,7 +130,7 @@ function FallbackFields({
         canEdit={!save.isPending && !conflict}
         onChange={(rows) => setDraft({ version: current.version, rows })}
       />
-      <PanelDisclosure open={!!draft}>
+      <PanelDisclosure open={!!draft || !!config.unavailable_rows}>
         {conflict ? (
           <div role="alert">
             {t(($) => $.inspector.fallback_conflict)}
@@ -137,15 +140,26 @@ function FallbackFields({
           </div>
         ) : (
           <>
+            {config.unavailable_rows && (
+              <div role="alert">
+                {t(($) => $.inspector.fallback_unavailable, { total: config.unavailable_rows })}
+              </div>
+            )}
             {save.isError && <div role="alert">{t(($) => $.inspector.fallback_save_error)}</div>}
             <div className="flex justify-end gap-1 pt-1">
-              <Button size="sm" variant="ghost" disabled={save.isPending} onClick={discard}>
-                {common(($) => $.cancel)}
-              </Button>
+              {draft && (
+                <Button size="sm" variant="ghost" disabled={save.isPending} onClick={discard}>
+                  {common(($) => $.cancel)}
+                </Button>
+              )}
               <Button
                 size="sm"
-                disabled={!draft || save.isPending || current.rows.some((row) => !row.runtime_id)}
-                onClick={() => draft && save.mutate(draft)}
+                disabled={save.isPending || current.rows.some((row) => !row.runtime_id)}
+                onClick={() => {
+                  const input = { version: current.version, rows: current.rows };
+                  setDraft(input);
+                  save.mutate(input);
+                }}
               >
                 {common(($) => $.save)}
               </Button>

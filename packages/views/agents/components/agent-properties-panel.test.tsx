@@ -404,6 +404,35 @@ describe("team fallback in the properties panel", () => {
     expect(onUpdate).toHaveBeenCalledTimes(1);
   });
 
+  it.each([single, multiple])("can explicitly remove hidden rows without editing version $version", async (snapshot) => {
+    enable();
+    fallback.getTeamFallback.mockResolvedValue({ ...snapshot, unavailable_rows: 2 });
+    fallback.updateTeamFallback.mockResolvedValue({ ...snapshot, version: 3 });
+    const { onUpdate } = renderPanel(claude);
+    await screen.findByText(/Saving will remove.*unavailable.*2/);
+    expect(screen.queryByText("Runtime")).toBeNull();
+    expect(fallback.updateTeamFallback).not.toHaveBeenCalled();
+    fireEvent.click(button("Save"));
+    await waitFor(() => expect(screen.queryByText(/Saving will remove/)).toBeNull());
+    expect(fallback.updateTeamFallback).toHaveBeenCalledWith("workspace-1", "agent-1", snapshot);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it("pins an unedited cleanup until the user reloads after a conflict", async () => {
+    enable();
+    fallback.getTeamFallback.mockResolvedValueOnce({ ...single, unavailable_rows: 1 })
+      .mockResolvedValue({ ...single, version: 2 });
+    fallback.updateTeamFallback.mockRejectedValue(new ApiError("conflict", 409, "Conflict"));
+    renderPanel(claude);
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+    await screen.findByText(/Execution settings changed/);
+    expect(screen.queryByText("Runtime")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    fireEvent.click(button("Load latest"));
+    await screen.findByText("Runtime");
+    expect(fallback.updateTeamFallback).toHaveBeenCalledTimes(1);
+  });
+
   it("refetches on conflict and requires discarding the stale draft before further saves", async () => {
     enable();
     fallback.getTeamFallback.mockResolvedValueOnce(multiple).mockResolvedValue({ ...single, version: 3 });

@@ -4767,7 +4767,7 @@ export class ApiClient {
     const raw = await this.fetch<unknown>(`/api/team/v1/agents/${encodeURIComponent(agentId)}/fallback`, {
       method: "PUT",
       headers: workspaceHeader({ workspaceId }),
-      body: JSON.stringify(config),
+      body: JSON.stringify({ version: config.version, rows: config.rows }),
     });
     return parseTeamFallback(raw, "PUT");
   }

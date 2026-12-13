@@ -37,16 +37,43 @@ WHERE q.id IN (SELECT task_id FROM selected) AND q.agent_id = @agent_id
 RETURNING q.*;
 
 -- name: ListTeamFallbackPending :many
-SELECT f.task_id, f.agent_id FROM team_task_fallback f
-JOIN agent_task_queue q ON q.id=f.task_id AND q.agent_id=f.agent_id
-WHERE q.status='queued' AND q.context ? 'team_fallback'
-  AND EXISTS (
+-- Start with active queue rows. Healthy choices need no agent lock or
+-- transaction during an idle poll, including a poll from another candidate.
+SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
+       COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,
+       COALESCE(f.candidates->f.row_index->>'model','')::text AS model,
+       team_fallback_permits(q.id,q.agent_id,q.runtime_id)::boolean AS permitted,
+       rl.snapshot, rl.updated_at
+FROM agent_task_queue q
+JOIN team_task_fallback f ON q.id=f.task_id AND q.agent_id=f.agent_id
+LEFT JOIN runtime_rate_limit rl ON rl.runtime_id=q.runtime_id AND rl.workspace_id=f.workspace_id
+WHERE (q.status='queued' OR (q.status='deferred' AND q.fire_at <= now()))
+  AND q.context ? 'team_fallback'
+  AND (q.runtime_id = ANY(@runtime_ids::uuid[]) OR EXISTS (
       SELECT 1 FROM jsonb_array_elements(f.candidates) AS candidate
-      WHERE (candidate->>'runtime_id')::uuid = ANY(@runtime_ids::uuid[])
-  )
+      WHERE candidate->>'runtime_id' = ANY(@runtime_keys::text[])
+  ))
 ORDER BY q.priority DESC, q.created_at, q.id;
 
 -- name: LockTeamFallbackPending :one
 SELECT q.* FROM agent_task_queue q
-WHERE q.id=$1 AND q.agent_id=$2 AND q.status='queued' AND q.context ? 'team_fallback'
+WHERE q.id=$1 AND q.agent_id=$2 AND q.context ? 'team_fallback'
+  AND (q.status='queued' OR (q.status='deferred' AND q.fire_at <= now()))
 FOR UPDATE SKIP LOCKED;
+
+-- name: FailInvalidTeamFallback :many
+-- An offline runtime can recover. A withdrawn grant or a removed row
+-- instead retires the pending slot, including when no daemon is polling.
+WITH victims AS (
+    SELECT q.id FROM agent_task_queue q
+    WHERE q.status IN ('queued','deferred') AND q.context ? 'team_fallback'
+      AND (@sweep::boolean OR q.id = ANY(@task_ids::uuid[]))
+      AND (NOT @enabled::boolean OR NOT team_fallback_authorized(q.id,q.agent_id,q.runtime_id,false))
+    ORDER BY q.created_at, q.id
+    LIMIT @max_per_tick::int
+    FOR UPDATE OF q SKIP LOCKED
+)
+UPDATE agent_task_queue t SET status='failed',completed_at=now(),prepare_lease_expires_at=NULL,
+    failure_reason='invalid_task_identity',error='The selected execution settings are no longer available.'
+FROM victims v WHERE t.id=v.id AND t.status IN ('queued','deferred')
+RETURNING t.*;

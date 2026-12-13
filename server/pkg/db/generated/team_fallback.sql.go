@@ -11,6 +11,124 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const failInvalidTeamFallback = `-- name: FailInvalidTeamFallback :many
+WITH victims AS (
+    SELECT q.id FROM agent_task_queue q
+    WHERE q.status IN ('queued','deferred') AND q.context ? 'team_fallback'
+      AND ($1::boolean OR q.id = ANY($2::uuid[]))
+      AND (NOT $3::boolean OR NOT team_fallback_authorized(q.id,q.agent_id,q.runtime_id,false))
+    ORDER BY q.created_at, q.id
+    LIMIT $4::int
+    FOR UPDATE OF q SKIP LOCKED
+)
+UPDATE agent_task_queue t SET status='failed',completed_at=now(),prepare_lease_expires_at=NULL,
+    failure_reason='invalid_task_identity',error='The selected execution settings are no longer available.'
+FROM victims v WHERE t.id=v.id AND t.status IN ('queued','deferred')
+RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.workflow_step, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id, t.transcript_purged_at, t.transcript_purged_by, t.first_dispatched_at
+`
+
+type FailInvalidTeamFallbackParams struct {
+	Sweep      bool          `json:"sweep"`
+	TaskIds    []pgtype.UUID `json:"task_ids"`
+	Enabled    bool          `json:"enabled"`
+	MaxPerTick int32         `json:"max_per_tick"`
+}
+
+// An offline runtime can recover. A withdrawn grant or a removed row
+// instead retires the pending slot, including when no daemon is polling.
+func (q *Queries) FailInvalidTeamFallback(ctx context.Context, arg FailInvalidTeamFallbackParams) ([]AgentTaskQueue, error) {
+	rows, err := q.db.Query(ctx, failInvalidTeamFallback,
+		arg.Sweep,
+		arg.TaskIds,
+		arg.Enabled,
+		arg.MaxPerTick,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AgentTaskQueue{}
+	for rows.Next() {
+		var i AgentTaskQueue
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.IssueID,
+			&i.Status,
+			&i.Priority,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.Result,
+			&i.Error,
+			&i.CreatedAt,
+			&i.Context,
+			&i.RuntimeID,
+			&i.SessionID,
+			&i.WorkDir,
+			&i.TriggerCommentID,
+			&i.ChatSessionID,
+			&i.AutopilotRunID,
+			&i.Attempt,
+			&i.MaxAttempts,
+			&i.ParentTaskID,
+			&i.FailureReason,
+			&i.TriggerSummary,
+			&i.ForceFreshSession,
+			&i.IsLeaderTask,
+			&i.WaitReason,
+			&i.InitiatorUserID,
+			&i.HandoffNote,
+			&i.PrepareLeaseExpiresAt,
+			&i.SquadID,
+			&i.RuntimeMcpOverlay,
+			&i.EscalationForTaskID,
+			&i.FireAt,
+			&i.OriginatorUserID,
+			&i.RuntimeConnectedApps,
+			&i.CoalescedCommentIds,
+			&i.DeliveredCommentIds,
+			&i.ChatInputTaskID,
+			&i.ChatFinalizeDeferredAt,
+			&i.OriginatorSource,
+			&i.DelegatedFromTaskID,
+			&i.RetryOfTaskID,
+			&i.RerunOfTaskID,
+			&i.RuleVersionID,
+			&i.TriggerEvidenceKind,
+			&i.TriggerEvidenceRefID,
+			&i.AccountableUserID,
+			&i.SessionRolloutMissing,
+			&i.RetiredSessionID,
+			&i.QuickActionsDisabled,
+			&i.RegenerateQuickActionsFor,
+			&i.BranchName,
+			&i.DurableWorkDir,
+			&i.ChannelContextRevision,
+			&i.CommentThreadID,
+			&i.CancelledByType,
+			&i.CancelledByID,
+			&i.CancelledByName,
+			&i.IssueSnapshot,
+			&i.WorkflowStep,
+			&i.UsageSquadID,
+			&i.DocID,
+			&i.DocThreadID,
+			&i.DocCommentID,
+			&i.TranscriptPurgedAt,
+			&i.TranscriptPurgedBy,
+			&i.FirstDispatchedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getTeamFallbackConfig = `-- name: GetTeamFallbackConfig :one
 SELECT workspace_id, agent_id, version, rows FROM team_agent_fallback WHERE workspace_id = $1 AND agent_id = $2
 `
@@ -119,23 +237,44 @@ func (q *Queries) InsertTeamTaskFallback(ctx context.Context, arg InsertTeamTask
 }
 
 const listTeamFallbackPending = `-- name: ListTeamFallbackPending :many
-SELECT f.task_id, f.agent_id FROM team_task_fallback f
-JOIN agent_task_queue q ON q.id=f.task_id AND q.agent_id=f.agent_id
-WHERE q.status='queued' AND q.context ? 'team_fallback'
-  AND EXISTS (
+SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
+       COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,
+       COALESCE(f.candidates->f.row_index->>'model','')::text AS model,
+       team_fallback_permits(q.id,q.agent_id,q.runtime_id)::boolean AS permitted,
+       rl.snapshot, rl.updated_at
+FROM agent_task_queue q
+JOIN team_task_fallback f ON q.id=f.task_id AND q.agent_id=f.agent_id
+LEFT JOIN runtime_rate_limit rl ON rl.runtime_id=q.runtime_id AND rl.workspace_id=f.workspace_id
+WHERE (q.status='queued' OR (q.status='deferred' AND q.fire_at <= now()))
+  AND q.context ? 'team_fallback'
+  AND (q.runtime_id = ANY($1::uuid[]) OR EXISTS (
       SELECT 1 FROM jsonb_array_elements(f.candidates) AS candidate
-      WHERE (candidate->>'runtime_id')::uuid = ANY($1::uuid[])
-  )
+      WHERE candidate->>'runtime_id' = ANY($2::text[])
+  ))
 ORDER BY q.priority DESC, q.created_at, q.id
 `
 
-type ListTeamFallbackPendingRow struct {
-	TaskID  pgtype.UUID `json:"task_id"`
-	AgentID pgtype.UUID `json:"agent_id"`
+type ListTeamFallbackPendingParams struct {
+	RuntimeIds  []pgtype.UUID `json:"runtime_ids"`
+	RuntimeKeys []string      `json:"runtime_keys"`
 }
 
-func (q *Queries) ListTeamFallbackPending(ctx context.Context, runtimeIds []pgtype.UUID) ([]ListTeamFallbackPendingRow, error) {
-	rows, err := q.db.Query(ctx, listTeamFallbackPending, runtimeIds)
+type ListTeamFallbackPendingRow struct {
+	TaskID      pgtype.UUID        `json:"task_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	RuntimeID   pgtype.UUID        `json:"runtime_id"`
+	Provider    string             `json:"provider"`
+	Model       string             `json:"model"`
+	Permitted   bool               `json:"permitted"`
+	Snapshot    []byte             `json:"snapshot"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Start with active queue rows. Healthy choices need no agent lock or
+// transaction during an idle poll, including a poll from another candidate.
+func (q *Queries) ListTeamFallbackPending(ctx context.Context, arg ListTeamFallbackPendingParams) ([]ListTeamFallbackPendingRow, error) {
+	rows, err := q.db.Query(ctx, listTeamFallbackPending, arg.RuntimeIds, arg.RuntimeKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +282,17 @@ func (q *Queries) ListTeamFallbackPending(ctx context.Context, runtimeIds []pgty
 	items := []ListTeamFallbackPendingRow{}
 	for rows.Next() {
 		var i ListTeamFallbackPendingRow
-		if err := rows.Scan(&i.TaskID, &i.AgentID); err != nil {
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.AgentID,
+			&i.WorkspaceID,
+			&i.RuntimeID,
+			&i.Provider,
+			&i.Model,
+			&i.Permitted,
+			&i.Snapshot,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -156,7 +305,8 @@ func (q *Queries) ListTeamFallbackPending(ctx context.Context, runtimeIds []pgty
 
 const lockTeamFallbackPending = `-- name: LockTeamFallbackPending :one
 SELECT q.id, q.agent_id, q.issue_id, q.status, q.priority, q.dispatched_at, q.started_at, q.completed_at, q.result, q.error, q.created_at, q.context, q.runtime_id, q.session_id, q.work_dir, q.trigger_comment_id, q.chat_session_id, q.autopilot_run_id, q.attempt, q.max_attempts, q.parent_task_id, q.failure_reason, q.trigger_summary, q.force_fresh_session, q.is_leader_task, q.wait_reason, q.initiator_user_id, q.handoff_note, q.prepare_lease_expires_at, q.squad_id, q.runtime_mcp_overlay, q.escalation_for_task_id, q.fire_at, q.originator_user_id, q.runtime_connected_apps, q.coalesced_comment_ids, q.delivered_comment_ids, q.chat_input_task_id, q.chat_finalize_deferred_at, q.originator_source, q.delegated_from_task_id, q.retry_of_task_id, q.rerun_of_task_id, q.rule_version_id, q.trigger_evidence_kind, q.trigger_evidence_ref_id, q.accountable_user_id, q.session_rollout_missing, q.retired_session_id, q.quick_actions_disabled, q.regenerate_quick_actions_for, q.branch_name, q.durable_work_dir, q.channel_context_revision, q.comment_thread_id, q.cancelled_by_type, q.cancelled_by_id, q.cancelled_by_name, q.issue_snapshot, q.workflow_step, q.usage_squad_id, q.doc_id, q.doc_thread_id, q.doc_comment_id, q.transcript_purged_at, q.transcript_purged_by, q.first_dispatched_at FROM agent_task_queue q
-WHERE q.id=$1 AND q.agent_id=$2 AND q.status='queued' AND q.context ? 'team_fallback'
+WHERE q.id=$1 AND q.agent_id=$2 AND q.context ? 'team_fallback'
+  AND (q.status='queued' OR (q.status='deferred' AND q.fire_at <= now()))
 FOR UPDATE SKIP LOCKED
 `
 

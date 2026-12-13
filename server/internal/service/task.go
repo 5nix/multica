@@ -4105,9 +4105,7 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 // every enqueue (notifyTaskAvailable), so a queued task becomes
 // claimable on the next call rather than waiting for the TTL.
 func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.UUID) (*db.AgentTaskQueue, error) {
-	if err := s.refreshTeamFallback(ctx, []pgtype.UUID{runtimeID}); err != nil {
-		return nil, err
-	}
+	s.refreshTeamFallback(ctx, []pgtype.UUID{runtimeID})
 	start := time.Now()
 	var (
 		outcome          = "no_task"
@@ -4526,9 +4524,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 		return nil, nil, nil
 	}
 
-	if err := s.refreshTeamFallback(ctx, runtimeIDs); err != nil {
-		return nil, nil, err
-	}
+	s.refreshTeamFallback(ctx, runtimeIDs)
 	// Runtimes whose cached empty verdict is bypassed for this call. Keyed by
 	// canonical uuid string so it matches the per-runtime bookkeeping below.
 	forceRecheck := make(map[string]struct{}, len(forceRecheckRuntimeIDs))
@@ -6834,7 +6830,19 @@ func (s *TaskService) FailUndeliveredDispatchedTasks(ctx context.Context, arg db
 // ExpireStaleQueuedTasks fails queued work whose runtime never came back.
 func (s *TaskService) ExpireStaleQueuedTasks(ctx context.Context, arg db.ExpireStaleQueuedTasksParams) ([]db.AgentTaskQueue, error) {
 	return s.terminateTasksInTx(ctx, func(qtx *db.Queries) ([]db.AgentTaskQueue, error) {
-		return qtx.ExpireStaleQueuedTasks(ctx, arg)
+		expired, err := qtx.ExpireStaleQueuedTasks(ctx, arg)
+		if err != nil {
+			return nil, err
+		}
+		remaining := arg.MaxPerTick - int32(len(expired))
+		if remaining <= 0 {
+			return expired, nil
+		}
+		invalid, err := qtx.FailInvalidTeamFallback(ctx, db.FailInvalidTeamFallbackParams{Enabled: s.fallbackEnabled(ctx), Sweep: true, MaxPerTick: remaining})
+		if err != nil {
+			return nil, err
+		}
+		return append(expired, invalid...), nil
 	})
 }
 

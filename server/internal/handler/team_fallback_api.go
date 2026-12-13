@@ -19,8 +19,9 @@ import (
 )
 
 type fallbackConfig struct {
-	Version int64              `json:"version"`
-	Rows    []teamfallback.Row `json:"rows"`
+	Version         int64              `json:"version"`
+	Rows            []teamfallback.Row `json:"rows"`
+	UnavailableRows int                `json:"unavailable_rows,omitempty"`
 }
 
 type fallbackRowsInput []teamfallback.Row
@@ -149,7 +150,7 @@ func fallbackMember(ctx context.Context, tx pgx.Tx, ws, user pgtype.UUID) (db.Me
 	return m, err
 }
 
-func (h *Handler) authorizeFallback(w http.ResponseWriter, r *http.Request, tx pgx.Tx, a db.Agent, actor db.Member, current, next fallbackConfig) bool {
+func (h *Handler) authorizeFallback(w http.ResponseWriter, r *http.Request, tx pgx.Tx, a db.Agent, actor db.Member, current fallbackConfig, next *fallbackConfig) bool {
 	ctx := r.Context()
 	if !fallbackManager(a, actor) || a.ArchivedAt.Valid || (a.PermissionMode == "private" && a.OwnerID != actor.UserID) {
 		fallbackAccessError(w, errFallbackForbidden)
@@ -162,7 +163,13 @@ func (h *Handler) authorizeFallback(w http.ResponseWriter, r *http.Request, tx p
 	}
 	q := h.Queries.WithTx(tx)
 	targets := map[string]fallbackTarget{}
-	for _, row := range next.Rows {
+	reading := r.Method == http.MethodGet
+	if reading {
+		// Native runtime merges can change the primary without rewriting the saved list.
+		next.Version = current.Version
+		next.Rows = append([]teamfallback.Row{fallbackPrimary(a)}, current.Rows[1:]...)
+	}
+	for i, row := range next.Rows {
 		if _, ok := targets[row.RuntimeID]; ok {
 			continue
 		}
@@ -170,21 +177,24 @@ func (h *Handler) authorizeFallback(w http.ResponseWriter, r *http.Request, tx p
 		if !ok {
 			return false
 		}
-		if err := lockFallbackRuntime(ctx, tx, a.WorkspaceID, id); err != nil {
-			fallbackAccessError(w, err)
-			return false
+		var rt db.AgentRuntime
+		err := lockFallbackRuntime(ctx, tx, a.WorkspaceID, id)
+		if err == nil {
+			rt, err = q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{WorkspaceID: a.WorkspaceID, ID: id})
 		}
-		rt, err := q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{WorkspaceID: a.WorkspaceID, ID: id})
+		if err == nil && (!h.canUseRuntimeForAgent(r, actor, rt) || !service.RuntimeAllowsUser(rt, owner.UserID)) {
+			err = errFallbackForbidden
+		}
 		if err != nil {
+			if reading && i > 0 && (errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errFallbackForbidden)) {
+				targets[row.RuntimeID] = fallbackTarget{}
+				continue
+			}
 			fallbackAccessError(w, err)
-			return false
-		}
-		if !h.canUseRuntimeForAgent(r, actor, rt) || !service.RuntimeAllowsUser(rt, owner.UserID) {
-			fallbackAccessError(w, errFallbackForbidden)
 			return false
 		}
 		target := fallbackTarget{runtime: rt}
-		if r.Method != http.MethodGet {
+		if !reading {
 			if snapshot, _ := h.currentModelCatalog(ctx, row.RuntimeID, rt.Provider); snapshot != nil {
 				target.models = snapshot.Models
 			}
@@ -196,7 +206,15 @@ func (h *Handler) authorizeFallback(w http.ResponseWriter, r *http.Request, tx p
 		}
 		targets[row.RuntimeID] = target
 	}
-	if r.Method == http.MethodGet {
+	if reading {
+		visible := make([]teamfallback.Row, 0, len(next.Rows))
+		for _, row := range next.Rows {
+			if targets[row.RuntimeID].runtime.ID.Valid {
+				visible = append(visible, row)
+			}
+		}
+		next.UnavailableRows = len(next.Rows) - len(visible)
+		next.Rows = visible
 		return true
 	}
 	if old := uuidToString(a.RuntimeID); a.RuntimeID.Valid && !targets[old].runtime.ID.Valid && fallbackHasOverrides(a) {
