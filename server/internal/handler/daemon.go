@@ -4064,7 +4064,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// directory. Native tasks can reuse a directory across runtimes (a shared
 			// mount may still resolve it). Fallback paths stay runtime-local.
 			if src, err := h.Queries.GetAgentTask(r.Context(), task.RerunOfTaskID); err == nil && rerunSourceMatchesTaskScope(*task, src) {
-				if src.WorkDir.Valid && (!fallback || src.RuntimeID == task.RuntimeID) {
+				if src.WorkDir.Valid && (src.RuntimeID == task.RuntimeID || (!fallback && !service.IsTeamFallbackTask(src))) {
 					resp.PriorWorkDir = src.WorkDir.String
 				}
 				sourceSessionRetired := src.SessionID.Valid &&
@@ -4122,7 +4122,9 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					// nothing about delivery (MUL-7344).
 					resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
 				}
-				if prior.WorkDir.Valid && (!fallback || prior.RuntimeID == task.RuntimeID) {
+				// A configuration change can return a routed issue to the native
+				// queue. Both turns must be native to reuse a cross-runtime mount.
+				if prior.WorkDir.Valid && (prior.RuntimeID == task.RuntimeID || (!fallback && !prior.Routed)) {
 					resp.PriorWorkDir = prior.WorkDir.String
 				}
 			}
