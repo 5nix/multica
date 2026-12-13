@@ -644,48 +644,78 @@ func releasedForClaim(t db.AgentTaskQueue, release *protocol.TaskExecutionReleas
 	return err == nil && at.Equal(t.DispatchedAt.Time)
 }
 
+// ErrFallbackUnavailable rolls back an unstarted claim. The HTTP caller can
+// then settle the exact dispatch without holding the start transaction open.
+var ErrFallbackUnavailable = fmt.Errorf("selected runtime unavailable: %w", pgx.ErrNoRows)
+
+func (s *TaskService) checkFallbackLaunch(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
+	if !IsTeamFallbackTask(t) {
+		return nil
+	}
+	reason, err := s.fallbackLaunchBlock(ctx, q, t)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return ErrFallbackUnavailable
+	}
+	return nil
+}
+
+// Read the selected model and quota inside the claim transaction. Native
+// readings apply even when there is no configured collector. A replay of an
+// already running claim never goes through this gate.
+func (s *TaskService) fallbackLaunchBlock(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) (taskfailure.Reason, error) {
+	if !s.fallbackEnabled(ctx) {
+		return "", errFallbackDenied
+	}
+	f, targets, err := loadFallback(ctx, q, t)
+	if err != nil {
+		return "", err
+	}
+	rt, err := q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: t.RuntimeID, WorkspaceID: f.WorkspaceID})
+	if err != nil {
+		return "", err
+	}
+	if rt.Status == "offline" {
+		return taskfailure.ReasonRuntimeOffline, nil
+	}
+	if err := s.checkFallbackStart(ctx, q, t); err != nil {
+		return "", err
+	}
+	expired, err := s.loginExpired(ctx, q, rt)
+	if err != nil {
+		return "", err
+	}
+	if expired {
+		return "login_expired", nil
+	}
+	sample, err := q.GetRuntimeRateLimit(ctx, rt.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if sample.WorkspaceID != f.WorkspaceID {
+		sample = db.RuntimeRateLimit{}
+	}
+	view, err := s.routingQuota(ctx, q, f.WorkspaceID)
+	if err != nil {
+		return "", err
+	}
+	if view.Exhausted(f.WorkspaceID, rt.ID, rt.Provider, targets[f.RowIndex].Model, sample.Snapshot, sample.UpdatedAt.Time, time.Now()) {
+		return taskfailure.ReasonAgentProviderQuotaLimit, nil
+	}
+	return "", nil
+}
+
 // SettleUnavailableFallback closes only an unstarted claim. A failed compare
 // against its generation never authorizes a successor.
 func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentTaskQueue) (bool, error) {
 	if t.Status != "dispatched" || !IsTeamFallbackTask(t) || !s.fallbackEnabled(ctx) {
 		return false, nil
 	}
-	f, targets, err := loadFallback(ctx, s.Queries, t)
-	if err != nil {
+	reason, err := s.fallbackLaunchBlock(ctx, s.Queries, t)
+	if err != nil || reason == "" {
 		return false, err
-	}
-	rt, err := s.Queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: t.RuntimeID, WorkspaceID: f.WorkspaceID})
-	if err != nil {
-		return false, err
-	}
-	reason := taskfailure.ReasonRuntimeOffline
-	if rt.Status != "offline" {
-		if err := s.checkFallbackStart(ctx, s.Queries, t); err != nil {
-			return false, err
-		}
-		expired, err := s.loginExpired(ctx, s.Queries, rt)
-		if err != nil {
-			return false, err
-		}
-		if expired {
-			reason = "login_expired"
-		} else {
-			sample, err := s.Queries.GetRuntimeRateLimit(ctx, rt.ID)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return false, err
-			}
-			if sample.WorkspaceID != f.WorkspaceID {
-				sample = db.RuntimeRateLimit{}
-			}
-			view, err := s.routingQuota(ctx, s.Queries, f.WorkspaceID)
-			if err != nil {
-				return false, err
-			}
-			if !view.Exhausted(f.WorkspaceID, rt.ID, rt.Provider, targets[f.RowIndex].Model, sample.Snapshot, sample.UpdatedAt.Time, time.Now()) {
-				return false, nil
-			}
-			reason = taskfailure.ReasonAgentProviderQuotaLimit
-		}
 	}
 	_, err = s.FailClaimedTask(ctx, t, "Selected runtime became unavailable before launch.", reason.String())
 	return err == nil, err

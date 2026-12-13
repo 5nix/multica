@@ -5421,19 +5421,6 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "task blocked by unconfirmed process cleanup; manual rerun required")
 		return
 	}
-	// A limit may have arrived after delivery. The exact dispatch fence
-	// prevents this preflight from settling a concurrent start or replay.
-	if startTask.Status == "dispatched" && service.IsTeamFallbackTask(startTask) {
-		changed, err := h.TaskService.SettleUnavailableFallback(r.Context(), startTask)
-		if err != nil && !errors.Is(err, service.ErrClaimGenerationSuperseded) && !errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusInternalServerError, "could not verify selected runtime")
-			return
-		}
-		if changed || err != nil {
-			writeError(w, http.StatusConflict, "selected runtime is no longer available")
-			return
-		}
-	}
 	offered := service.TaskStartCapabilities{
 		Supplement:     slices.Contains(req.Capabilities, protocol.DaemonCapabilityTaskSupplementV1),
 		ProcessCleanup: slices.Contains(req.Capabilities, protocol.DaemonCapabilityPiProcessCleanupV1) || slices.Contains(req.Capabilities, protocol.DaemonCapabilityMuseAppProcessCleanupV1),
@@ -5445,6 +5432,17 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 		task, err = h.TaskService.StartTask(r.Context(), startTask.ID, offered)
 	} else {
 		task, err = h.TaskService.StartTaskForClaim(r.Context(), claim, offered)
+	}
+	// The transaction has rolled back. Only settle the original dispatch,
+	// and only if it is still unavailable after releasing the task lock.
+	if errors.Is(err, service.ErrFallbackUnavailable) {
+		_, settleErr := h.TaskService.SettleUnavailableFallback(r.Context(), startTask)
+		if settleErr != nil && !errors.Is(settleErr, service.ErrClaimGenerationSuperseded) && !errors.Is(settleErr, pgx.ErrNoRows) {
+			writeError(w, http.StatusInternalServerError, "could not verify selected runtime")
+			return
+		}
+		writeError(w, http.StatusConflict, "selected runtime is no longer available")
+		return
 	}
 	if err != nil {
 		slog.Warn("start task failed", "task_id", taskID, "error", err)

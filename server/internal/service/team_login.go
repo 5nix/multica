@@ -101,26 +101,3 @@ func (s *TaskService) loginExpired(ctx context.Context, q *db.Queries, rt db.Age
 	}
 	return sameLoginBinding(b, row) && row.Expired, nil
 }
-
-// Repeat the login check inside the start transaction, including starts
-// which do not go through the HTTP preflight. Never move a running claim.
-func (s *TaskService) checkFallbackLaunch(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
-	if err := s.checkFallbackStart(ctx, q, t); err != nil {
-		return err
-	}
-	if !IsTeamFallbackTask(t) || s.TeamQuota == nil {
-		return nil
-	}
-	rt, err := q.GetAgentRuntime(ctx, t.RuntimeID)
-	if err != nil {
-		return err
-	}
-	expired, err := s.loginExpired(ctx, q, rt)
-	if err != nil {
-		return err
-	}
-	if expired {
-		return errFallbackDenied
-	}
-	return nil
-}
