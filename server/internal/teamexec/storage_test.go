@@ -62,7 +62,7 @@ func TestStorageProcessRace(t *testing.T) {
 	}
 	_, err = b.start(alice, second, 2)
 	reject(t, err)
-	old := &attempt{b, record{alice, *first, 1, "active"}}
+	old := &attempt{b, record{Binding: alice, Node: *first, Generation: 1, Status: "active"}}
 	check(t, old.transition("ready"))
 	next := start(t, b, alice, first, 2)
 	_, err = old.tool(request{"write", "sample", "late"})

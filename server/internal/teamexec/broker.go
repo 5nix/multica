@@ -31,6 +31,13 @@ type record struct {
 	Node       node
 	Generation uint64
 	Status     string
+	Handoff    handoff `json:",omitzero"`
+}
+
+// A summary can change while the same writer holds the claim.
+func (r record) claim() record {
+	r.Handoff = handoff{}
+	return r
 }
 
 // Registration uses local object identity. Matching a node's labels alone
@@ -80,6 +87,9 @@ func (n node) valid() bool {
 }
 
 func (r record) valid() bool {
+	if r.Handoff != (handoff{}) && !r.Handoff.valid(r.Generation) {
+		return false
+	}
 	if r.Generation == 0 {
 		return r.Node == (node{}) && (r.Status == "ready" || r.Status == "revoked")
 	}
@@ -220,7 +230,10 @@ func (b *broker) start(id binding, n *node, generation uint64) (*attempt, error)
 			return denied
 		}
 		r.Node, r.Generation, r.Status = registered, generation, "active"
-		a.issued = *r
+		if r.Handoff.Generation != r.Generation-1 {
+			r.Handoff = handoff{}
+		}
+		a.issued = r.claim()
 		return nil
 	})
 	if err != nil {
@@ -236,7 +249,7 @@ func (a *attempt) transition(status string) error {
 		if r.Status == "lost" && status == "ready" {
 			r.Status = "active"
 		}
-		if *r != a.issued || (status != "ready" && status != "lost") {
+		if r.claim() != a.issued || (status != "ready" && status != "lost") {
 			return denied
 		}
 		r.Status = status

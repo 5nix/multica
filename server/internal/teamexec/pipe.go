@@ -100,33 +100,38 @@ func (a *attempt) serveTools(ctx context.Context, in io.Reader, out io.Writer) e
 
 func decodeToolRequest(line []byte) (request, bool) {
 	var q request
+	fields := map[string]*string{"op": &q.Op, "name": &q.Name, "data": &q.Data}
+	ok := decodeStringFields(line, fields)
+	return q, ok && fields["op"] == nil && fields["name"] == nil
+}
+
+func decodeStringFields(line []byte, fields map[string]*string) bool {
 	if !utf8.Valid(line) || !validToolEscapes(line) {
-		return q, false
+		return false
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return q, false
+		return false
 	}
-	fields := map[string]*string{"op": &q.Op, "name": &q.Name, "data": &q.Data}
 	for d.More() {
 		tok, err := d.Token()
 		key, ok := tok.(string)
 		if err != nil || !ok || fields[key] == nil {
-			return q, false
+			return false
 		}
 		tok, err = d.Token()
 		value, ok := tok.(string)
 		if err != nil || !ok {
-			return q, false
+			return false
 		}
 		*fields[key] = value
 		delete(fields, key)
 	}
 	if tok, err := d.Token(); err != nil || tok != json.Delim('}') {
-		return q, false
+		return false
 	}
 	_, err := d.Token()
-	return q, err == io.EOF && fields["op"] == nil && fields["name"] == nil
+	return err == io.EOF
 }
 
 // encoding/json silently replaces unpaired UTF-16 escapes with U+FFFD.

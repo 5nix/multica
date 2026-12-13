@@ -34,12 +34,19 @@ func (a *attempt) tool(q request) (string, error) {
 	if len(q.Name) > 255 || len(q.Data) > maxToolBytes {
 		return "", denied
 	}
+	if q.Op == "save_handoff" {
+		return "", a.saveHandoff(q)
+	}
 	var result string
 	err := a.broker.locked(func() error {
 		r := a.issued
 		current, err := a.broker.load(r.Binding)
-		if err != nil || current != r || current.Status != "active" {
+		if err != nil || current.claim() != r || current.Status != "active" {
 			return denied
+		}
+		if q.Op == "read_handoff" {
+			result, err = current.readHandoff(q)
+			return err
 		}
 		scope := r.scope(q.Op)
 		if scope == "" || !fs.ValidPath(q.Name) || q.Name == "." || strings.ContainsAny(q.Name, "/\\\x00") {

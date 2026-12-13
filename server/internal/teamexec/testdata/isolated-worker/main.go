@@ -17,8 +17,8 @@ func main() {
 	}
 	out := json.NewEncoder(os.Stdout)
 	in := json.NewDecoder(os.Stdin)
-	expect := func(op, data string, ok bool, want string) {
-		if err := out.Encode(map[string]string{"op": op, "name": "sample", "data": data}); err != nil {
+	call := func(op, name, data string, ok bool, want string) {
+		if err := out.Encode(map[string]string{"op": op, "name": name, "data": data}); err != nil {
 			panic(err)
 		}
 		var reply struct {
@@ -32,6 +32,10 @@ func main() {
 			panic(fmt.Sprintf("unexpected reply for %s", op))
 		}
 	}
+	expect := func(op, data string, ok bool, want string) {
+		call(op, "sample", data, ok, want)
+	}
+	const summary = `{"goal":"Prepare report","actions":"Edited draft","result":"Checks passed","remaining":"Review draft"}`
 	private := []string{"cache", "history", "log"}
 	switch os.Args[1] {
 	case "resource-a", "resource-b", "resource-ab":
@@ -57,11 +61,15 @@ func main() {
 		for _, op := range private {
 			expect(op, "private "+op, true, "")
 		}
+		call("save_handoff", "", summary, true, "")
+		call("save_handoff", "", `{"log":"private log",`+summary[1:], false, "")
 	case "handoff", "peer":
 		if os.Args[1] == "handoff" {
+			call("read_handoff", "", "", true, summary)
 			expect("dependency", "", true, "synthetic dependency")
 			expect("read", "", true, "uncommitted")
 		} else {
+			call("read_handoff", "", "", false, "")
 			expect("dependency", "", false, "")
 			expect("read", "", false, "")
 		}
@@ -69,6 +77,7 @@ func main() {
 			expect(op, "", false, "")
 		}
 	case "resume":
+		call("read_handoff", "", "", false, "")
 		for _, op := range private {
 			expect(op, "", true, "private "+op)
 		}
@@ -88,6 +97,7 @@ func main() {
 			time.Sleep(10 * time.Millisecond)
 		}
 		expect("write", "late", false, "")
+		call("save_handoff", "", summary, false, "")
 	case "silent", "trailing":
 		expect("write", "started", true, "")
 		if os.Args[1] == "trailing" {

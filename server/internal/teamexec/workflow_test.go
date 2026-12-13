@@ -180,6 +180,10 @@ func runPersonalWorkflow(t *testing.T, mode teamrepos.Change) {
 	write := request{"write", "sample", draft + " edited"}
 	_, err = tool(old, write)
 	check(t, err)
+	save := request{"save_handoff", "", sampleSummary}
+	read := request{Op: "read_handoff"}
+	_, err = tool(old, save)
+	check(t, err)
 	check(t, repos.Write(ctx, old, 7, teamrepos.Push))
 
 	live[0].Exhausted = true
@@ -214,6 +218,11 @@ func runPersonalWorkflow(t *testing.T, mode teamrepos.Change) {
 	reject(t, err)
 	w.caller = w.active
 	expect(t, w.active, request{"dependency", "sample", ""}, "synthetic dependency")
+	summary, err := tool(current, read)
+	check(t, err)
+	if summary != sampleSummary {
+		t.Fatal("wrong handoff")
+	}
 	got, err := tool(current, request{"read", "sample", ""})
 	check(t, err)
 	if got != write.Data {
@@ -242,8 +251,8 @@ func runPersonalWorkflow(t *testing.T, mode teamrepos.Change) {
 	}
 	wantErr(repos.CheckRead(ctx, current, 7), teamrepos.ErrDenied)
 	wantErr(repos.Write(ctx, current, 7, teamrepos.Push), teamrepos.ErrDenied)
-	for _, op := range []string{"read", "write"} {
-		_, err = tool(current, request{op, "sample", "revoked"})
+	for _, q := range []request{read, save, {"read", "sample", "revoked"}, {"write", "sample", "revoked"}} {
+		_, err = tool(current, q)
 		wantErr(err, teamrepos.ErrDenied)
 	}
 	saved, err := b.root.ReadFile(w.active.issued.scope("read") + "/sample")

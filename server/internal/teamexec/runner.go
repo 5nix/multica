@@ -40,7 +40,7 @@ func (b *broker) runIsolated(parent context.Context, id binding, n *node, genera
 	}
 	// A normal exit cannot clear a concurrent loss of authority or revocation.
 	return b.update(id, func(r *record) error {
-		if *r != a.issued || r.Status != "active" {
+		if r.claim() != a.issued || r.Status != "active" {
 			return denied
 		}
 		if err := ctx.Err(); err != nil {
