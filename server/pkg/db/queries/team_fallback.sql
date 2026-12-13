@@ -41,9 +41,12 @@ RETURNING q.*;
 -- Start with active queue rows. Healthy choices need no agent lock or
 -- transaction during an idle poll, including a poll from another candidate.
 SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
+       f.waiting, f.owner_id, f.version, f.row_index,
+       (CASE WHEN f.waiting THEN f.candidates END)::jsonb AS wait_candidates,
+       (CASE WHEN f.waiting THEN f.quota_wait END)::jsonb AS wait_quota,
        COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,
        COALESCE(f.candidates->f.row_index->>'model','')::text AS model,
-       team_fallback_permits(q.id,q.agent_id,q.runtime_id)::boolean AS permitted,
+       (CASE WHEN f.waiting THEN false ELSE team_fallback_permits(q.id,q.agent_id,q.runtime_id) END)::boolean AS permitted,
        COALESCE(login.expired,false)::boolean AS login_expired,
        rl.snapshot, rl.updated_at
 FROM agent_task_queue q

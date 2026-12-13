@@ -372,6 +372,23 @@ func (s *TaskService) routeNewFallback(ctx context.Context, q *db.Queries, t db.
 	return t, err
 }
 
+// Only an unchanged wait can be shared, and only for this scan. A wait
+// cannot authorize dispatch. Every wake-up or invalidation takes its own locks.
+type unchangedFallbackWait struct {
+	runtime pgtype.UUID
+	route   db.TeamTaskFallback
+}
+
+func (w *unchangedFallbackWait) matches(p db.ListTeamFallbackPendingRow) bool {
+	if w == nil || !p.Waiting || p.RuntimeID != w.runtime {
+		return false
+	}
+	f := &w.route
+	return p.WorkspaceID == f.WorkspaceID && p.AgentID == f.AgentID && p.OwnerID == f.OwnerID &&
+		p.Version == f.Version && p.RowIndex == f.RowIndex &&
+		bytes.Equal(p.WaitCandidates, f.Candidates) && bytes.Equal(p.WaitQuota, f.QuotaWait)
+}
+
 // RefreshTeamFallback rechecks unstarted routes on runtime changes and claims.
 // Concurrent signals serialize on the agent and re-read the persisted wait.
 func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID) {
@@ -389,10 +406,15 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 	}
 	var invalid []pgtype.UUID
 	views := make(map[pgtype.UUID]*teamquota.Registry)
+	unchanged := make(map[pgtype.UUID]*unchangedFallbackWait)
 	for _, p := range pending {
 		if ctx.Err() != nil {
 			return
 		}
+		if unchanged[p.AgentID].matches(p) {
+			continue
+		}
+		delete(unchanged, p.AgentID)
 		if p.Permitted && !p.LoginExpired {
 			view, loaded := views[p.WorkspaceID]
 			if !loaded {
@@ -409,6 +431,7 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 		}
 		var notices inbox.Deferred
 		var changed db.AgentTaskQueue
+		var stable *unchangedFallbackWait
 		err = s.runInTx(ctx, func(q *db.Queries) error {
 			a, err := q.GetAgentForClaimUpdate(ctx, p.AgentID)
 			if err != nil {
@@ -437,6 +460,9 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 				return err
 			}
 			if f.RowIndex == before && f.Waiting == waiting && bytes.Equal(f.QuotaWait, previousHolds) {
+				if f.Waiting {
+					stable = &unchangedFallbackWait{runtime: t.RuntimeID, route: f}
+				}
 				return nil
 			}
 			updated, err := saveFallbackSelection(ctx, q, t, f, id, false)
@@ -459,6 +485,9 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 		if err != nil {
 			slog.Warn("could not refresh task runtime choice", "task_id", util.UUIDToString(p.TaskID), "error", err)
 			continue
+		}
+		if stable != nil {
+			unchanged[p.AgentID] = stable
 		}
 		notices.Flush(s.Bus)
 		if changed.ID.Valid {

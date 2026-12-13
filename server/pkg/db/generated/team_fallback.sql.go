@@ -344,9 +344,12 @@ func (q *Queries) LatestTeamFallbackChatTurn(ctx context.Context, arg LatestTeam
 
 const listTeamFallbackPending = `-- name: ListTeamFallbackPending :many
 SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
+       f.waiting, f.owner_id, f.version, f.row_index,
+       (CASE WHEN f.waiting THEN f.candidates END)::jsonb AS wait_candidates,
+       (CASE WHEN f.waiting THEN f.quota_wait END)::jsonb AS wait_quota,
        COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,
        COALESCE(f.candidates->f.row_index->>'model','')::text AS model,
-       team_fallback_permits(q.id,q.agent_id,q.runtime_id)::boolean AS permitted,
+       (CASE WHEN f.waiting THEN false ELSE team_fallback_permits(q.id,q.agent_id,q.runtime_id) END)::boolean AS permitted,
        COALESCE(login.expired,false)::boolean AS login_expired,
        rl.snapshot, rl.updated_at
 FROM agent_task_queue q
@@ -368,16 +371,22 @@ type ListTeamFallbackPendingParams struct {
 }
 
 type ListTeamFallbackPendingRow struct {
-	TaskID       pgtype.UUID        `json:"task_id"`
-	AgentID      pgtype.UUID        `json:"agent_id"`
-	WorkspaceID  pgtype.UUID        `json:"workspace_id"`
-	RuntimeID    pgtype.UUID        `json:"runtime_id"`
-	Provider     string             `json:"provider"`
-	Model        string             `json:"model"`
-	Permitted    bool               `json:"permitted"`
-	LoginExpired bool               `json:"login_expired"`
-	Snapshot     []byte             `json:"snapshot"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	TaskID         pgtype.UUID        `json:"task_id"`
+	AgentID        pgtype.UUID        `json:"agent_id"`
+	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
+	RuntimeID      pgtype.UUID        `json:"runtime_id"`
+	Waiting        bool               `json:"waiting"`
+	OwnerID        pgtype.UUID        `json:"owner_id"`
+	Version        int64              `json:"version"`
+	RowIndex       int32              `json:"row_index"`
+	WaitCandidates []byte             `json:"wait_candidates"`
+	WaitQuota      []byte             `json:"wait_quota"`
+	Provider       string             `json:"provider"`
+	Model          string             `json:"model"`
+	Permitted      bool               `json:"permitted"`
+	LoginExpired   bool               `json:"login_expired"`
+	Snapshot       []byte             `json:"snapshot"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
 // Start with active queue rows. Healthy choices need no agent lock or
@@ -396,6 +405,12 @@ func (q *Queries) ListTeamFallbackPending(ctx context.Context, arg ListTeamFallb
 			&i.AgentID,
 			&i.WorkspaceID,
 			&i.RuntimeID,
+			&i.Waiting,
+			&i.OwnerID,
+			&i.Version,
+			&i.RowIndex,
+			&i.WaitCandidates,
+			&i.WaitQuota,
 			&i.Provider,
 			&i.Model,
 			&i.Permitted,
