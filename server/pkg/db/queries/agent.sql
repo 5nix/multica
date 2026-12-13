@@ -645,6 +645,14 @@ SELECT
 FROM agent_task_queue p
 LEFT JOIN agent a ON a.id = p.agent_id
 WHERE p.id = $1
+  -- A queued follow-up reads this whole discussion. After the enqueue
+  -- lock, yield to it instead of dispatching the same discussion twice.
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_task_queue newer
+      WHERE p.context ? 'team_fallback' AND p.doc_id IS NOT NULL
+        AND newer.doc_id = p.doc_id AND newer.doc_thread_id = p.doc_thread_id
+        AND newer.agent_id = p.agent_id AND newer.status = 'queued'
+  )
   AND lock_task_owner_rows(p.agent_id, p.issue_id, COALESCE(a.runtime_id, p.runtime_id))
 ON CONFLICT (issue_id, agent_id, (COALESCE(comment_thread_id, '00000000-0000-0000-0000-000000000000'::uuid))) WHERE status IN ('queued', 'dispatched')
        OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')

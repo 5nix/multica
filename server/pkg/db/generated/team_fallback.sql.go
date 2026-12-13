@@ -573,6 +573,45 @@ func (q *Queries) SetTeamTaskFallback(ctx context.Context, arg SetTeamTaskFallba
 	return i, err
 }
 
+const teamFallbackDocPermitted = `-- name: TeamFallbackDocPermitted :one
+SELECT EXISTS (
+    SELECT 1 FROM doc d
+    JOIN agent a ON a.workspace_id = d.workspace_id AND a.id = $1
+    JOIN doc_comment root ON root.doc_id = d.id AND root.workspace_id = d.workspace_id
+    JOIN doc_comment c ON c.doc_id = d.id AND c.workspace_id = d.workspace_id
+    JOIN member m ON m.workspace_id = d.workspace_id AND m.user_id = c.author_id
+    WHERE d.id = $2 AND d.workspace_id = $3 AND d.visibility = 'workspace'
+      AND root.id = $4 AND root.parent_id IS NULL
+      AND c.id = $5 AND (c.id = root.id OR c.parent_id = root.id)
+      AND c.author_type = 'member' AND c.author_id = $6
+      AND m.role IN ('owner', 'admin', 'member')
+)
+`
+
+type TeamFallbackDocPermittedParams struct {
+	AgentID     pgtype.UUID `json:"agent_id"`
+	DocID       pgtype.UUID `json:"doc_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	ThreadID    pgtype.UUID `json:"thread_id"`
+	CommentID   pgtype.UUID `json:"comment_id"`
+	UserID      pgtype.UUID `json:"user_id"`
+}
+
+// Repeat the workspace and author checks when a discussion changes hands.
+func (q *Queries) TeamFallbackDocPermitted(ctx context.Context, arg TeamFallbackDocPermittedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, teamFallbackDocPermitted,
+		arg.AgentID,
+		arg.DocID,
+		arg.WorkspaceID,
+		arg.ThreadID,
+		arg.CommentID,
+		arg.UserID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const teamTaskFallbackPermitted = `-- name: TeamTaskFallbackPermitted :one
 SELECT team_fallback_permits($1::uuid, $2::uuid, $3::uuid)::boolean AS allowed
 `

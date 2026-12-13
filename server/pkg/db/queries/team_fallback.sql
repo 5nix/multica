@@ -95,3 +95,18 @@ WHERE c.id = @chat_session_id AND c.workspace_id = @workspace_id AND c.agent_id 
   AND t.regenerate_quick_actions_for IS NULL
 ORDER BY COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) DESC, t.id DESC
 LIMIT 1;
+
+-- name: TeamFallbackDocPermitted :one
+-- Repeat the workspace and author checks when a discussion changes hands.
+SELECT EXISTS (
+    SELECT 1 FROM doc d
+    JOIN agent a ON a.workspace_id = d.workspace_id AND a.id = @agent_id
+    JOIN doc_comment root ON root.doc_id = d.id AND root.workspace_id = d.workspace_id
+    JOIN doc_comment c ON c.doc_id = d.id AND c.workspace_id = d.workspace_id
+    JOIN member m ON m.workspace_id = d.workspace_id AND m.user_id = c.author_id
+    WHERE d.id = @doc_id AND d.workspace_id = @workspace_id AND d.visibility = 'workspace'
+      AND root.id = @thread_id AND root.parent_id IS NULL
+      AND c.id = @comment_id AND (c.id = root.id OR c.parent_id = root.id)
+      AND c.author_type = 'member' AND c.author_id = @user_id
+      AND m.role IN ('owner', 'admin', 'member')
+);

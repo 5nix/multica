@@ -64,6 +64,31 @@ func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t d
 			return errFallbackDenied
 		}
 	}
+	if t.DocID.Valid {
+		return checkFallbackDoc(ctx, q, t)
+	}
+	return nil
+}
+
+func checkFallbackDoc(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
+	dc, ok := ParseDocCommentContext(t)
+	if !ok || !t.OriginatorUserID.Valid || t.DelegatedFromTaskID.Valid || len(t.RuntimeMcpOverlay) != 0 || len(t.RuntimeConnectedApps) != 0 {
+		return errFallbackDenied
+	}
+	ws, err := util.ParseUUID(dc.WorkspaceID)
+	if err != nil {
+		return errFallbackDenied
+	}
+	allowed, err := q.TeamFallbackDocPermitted(ctx, db.TeamFallbackDocPermittedParams{
+		WorkspaceID: ws, DocID: t.DocID, AgentID: t.AgentID, ThreadID: t.DocThreadID,
+		CommentID: t.DocCommentID, UserID: t.OriginatorUserID,
+	})
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return errFallbackDenied
+	}
 	return nil
 }
 
@@ -372,8 +397,14 @@ type fallbackRetry struct {
 
 func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, prelaunch bool) (*fallbackRetry, error) {
 	direct := prelaunch && !t.IssueID.Valid && t.ChatSessionID.Valid && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid
-	if !s.fallbackEnabled(ctx) || (!t.IssueID.Valid && !direct) || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
+	discussion := prelaunch && t.DocID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
+	if !s.fallbackEnabled(ctx) || (!t.IssueID.Valid && !direct && !discussion) || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
 		return nil, nil
+	}
+	if discussion {
+		if err := checkFallbackDoc(ctx, q, t); err != nil {
+			return nil, err
+		}
 	}
 	if !prelaunch && (!t.StartedAt.Valid || !releasedForClaim(t, report.ExecutionRelease) || !report.NoToolCallsStarted || report.FailureReason == "" || report.FailureReason != t.FailureReason.String) {
 		return nil, nil

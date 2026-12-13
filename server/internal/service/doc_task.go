@@ -83,13 +83,23 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 	err = s.runInTx(ctx, func(qtx *db.Queries) error {
 		// Agent row first, as on every enqueue path; holding it also
 		// serializes two comments racing to start the same agent's run.
-		if _, err := qtx.GetAgentForClaimUpdate(ctx, agent.ID); err != nil {
+		carrier, err := qtx.GetAgentForClaimUpdate(ctx, agent.ID)
+		if err != nil {
 			return fmt.Errorf("lock agent: %w", err)
 		}
+		// A merge changes attribution, not the selected runtime. Never add
+		// a connected app or an agent's delegated identity to a routed run.
+		ordinary := doc.Visibility == "workspace" && doc.WorkspaceID == carrier.WorkspaceID &&
+			comment.WorkspaceID == doc.WorkspaceID && comment.DocID == doc.ID &&
+			comment.AuthorType == "member" && comment.AuthorID.Valid && comment.AuthorID == attr.UserID &&
+			len(overlay.Overlay) == 0 && len(overlay.ConnectedApps) == 0
 		queued, err := qtx.GetQueuedDocThreadTaskForUpdate(ctx, db.GetQueuedDocThreadTaskForUpdateParams{
 			DocID: doc.ID, DocThreadID: threadID, AgentID: agent.ID,
 		})
 		if err == nil {
+			if IsTeamFallbackTask(queued) && (!ordinary || !s.fallbackEnabled(ctx)) {
+				return errFallbackDenied
+			}
 			task, err = qtx.MergeDocCommentIntoQueuedTask(ctx, db.MergeDocCommentIntoQueuedTaskParams{
 				ID:                   queued.ID,
 				DocCommentID:         comment.ID,
@@ -129,6 +139,9 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("agent or workspace is gone")
+		}
+		if err == nil && ordinary && s.fallbackEnabled(ctx) {
+			task, err = s.routeNewFallback(ctx, qtx, task, carrier)
 		}
 		return err
 	})
