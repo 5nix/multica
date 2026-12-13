@@ -384,3 +384,44 @@ func TestIdentityLiveChecksOnlyLocalProofs(t *testing.T) {
 		t.Fatal("revoked proof remained live")
 	}
 }
+
+func TestIdentitySingleAttachment(t *testing.T) {
+	c, k := machineClaim(), machineKey(t)
+	id := machineIdentity(t, k, func(Claim) bool { return true })
+	issue := func() *Permit {
+		t.Helper()
+		n, sig := signed(t, id, k, c)
+		p, err := id.Verify(c, n, sig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	first, next := issue(), issue()
+	copy := *first
+	if id.Attach(c, &copy, nil) || id.Attach(c, next, first) {
+		t.Fatal("accepted copy or renewal without a live owner")
+	}
+	results := make(chan bool, 16)
+	for range cap(results) {
+		go func() { results <- id.Attach(c, first, nil) }()
+	}
+	count := 0
+	for range cap(results) {
+		if <-results {
+			count++
+		}
+	}
+	if count != 1 || !id.Valid(first, c) || !id.Attach(c, next, first) {
+		t.Fatalf("expected one owner and continuous renewal, got %d owners", count)
+	}
+	first.Release()
+	first.Release()
+	if id.Valid(first, c) || !id.Valid(next, c) || id.Attach(c, next, nil) {
+		t.Fatal("release or attachment crossed permits")
+	}
+	next.Release()
+	if next.Valid(c) {
+		t.Fatal("released permit still valid")
+	}
+}

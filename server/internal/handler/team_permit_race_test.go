@@ -13,7 +13,7 @@ import (
 )
 
 func TestTeamPermitHandoff(t *testing.T) {
-	for _, scenario := range []string{"expire during renewal", "retire during renewal", "expire before delivery", "revoke before delivery", "continuous renewal"} {
+	for _, scenario := range []string{"expire during renewal", "retire during renewal", "expire before delivery", "revoke before delivery", "continuous renewal", "reuse before expiry", "renew during read"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const id = "c45b7262-026b-417d-a8a0-320cf8aa4301"
@@ -56,6 +56,9 @@ func TestTeamPermitHandoff(t *testing.T) {
 				runs := h.personalRuns
 				r := &PersonalRun{h: h, claim: c}
 				old := issue()
+				if !identity.Attach(c, old, nil) {
+					t.Fatal("initial permit rejected")
+				}
 				r.permit.Store(old)
 				runs.active[c.Task] = r
 				defer r.Close()
@@ -89,6 +92,37 @@ func TestTeamPermitHandoff(t *testing.T) {
 					time.Sleep(10 * time.Second)
 				case "revoke before delivery":
 					identity.Revoke(c.Owner, c.Daemon)
+				case "renew during read":
+					checking, resume := make(chan struct{}), make(chan struct{})
+					duringCheck = func() {
+						duringCheck = nil
+						close(checking)
+						<-resume
+					}
+					done := make(chan bool, 1)
+					go func() { done <- r.authorized() }()
+					<-checking
+					err := r.Renew(next)
+					close(resume)
+					if !<-done || err != nil || old.Valid(c) {
+						t.Fatalf("continuous renewal interrupted a read: %v", err)
+					}
+					return
+				case "reuse before expiry":
+					if r.Renew(old) == nil {
+						t.Error("renewed with the current permit")
+					}
+					if err := r.Renew(next); err != nil {
+						t.Fatal(err)
+					}
+					if old.Valid(c) || r.Renew(old) == nil {
+						t.Error("retired permit usable after replacement")
+					}
+					r.Close()
+					if next.Valid(c) {
+						t.Error("permit usable after close")
+					}
+					return
 				case "continuous renewal":
 					runs.mu.Lock()
 					r.watchLocked(runs, old)

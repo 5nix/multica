@@ -60,3 +60,39 @@ func TestTeamPersonalLeaseInterruptsChild(t *testing.T) {
 	}
 	next.Close()
 }
+
+func TestTeamPersonalPermitCannotReopen(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int64
+	}{{"own", 0}, {"reviewed", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := personalChatFixture(t, tc.version > 0)
+			old := x.permit()
+			run, err := testHandler.openPersonalRun(t.Context(), x.claim, old, tc.version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer run.Close()
+			if _, err := testHandler.openPersonalRun(t.Context(), x.claim, old, tc.version); err == nil {
+				t.Fatal("opened the same handle twice")
+			}
+			current := x.permit()
+			if err := run.Renew(current); err != nil {
+				t.Fatal(err)
+			}
+			run.Close()
+			if _, err := testHandler.openPersonalRun(t.Context(), x.claim, old, tc.version); err == nil {
+				t.Fatal("superseded permit reopened task")
+			}
+			if _, err := testHandler.openPersonalRun(t.Context(), x.claim, current, tc.version); err == nil {
+				t.Fatal("released permit reopened task")
+			}
+			fresh, err := testHandler.openPersonalRun(t.Context(), x.claim, x.permit(), tc.version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh.Close()
+		})
+	}
+}

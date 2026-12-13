@@ -84,12 +84,13 @@ const (
 )
 
 type proof struct {
-	claim   Claim
-	key     [ed25519.PublicKeySize]byte
-	expires time.Time
-	state   proofState
-	permit  *Permit
-	cancel  context.CancelFunc
+	claim    Claim
+	key      [ed25519.PublicKeySize]byte
+	expires  time.Time
+	state    proofState
+	attached bool
+	permit   *Permit
+	cancel   context.CancelFunc
 }
 
 // Permit is an opaque process-local handle. Copies have no authority.
@@ -196,6 +197,43 @@ func (a *issuer) authorized(r *proof) bool {
 // Valid pins the permit to this trusted issuer.
 func (i *Identity) Valid(p *Permit, c Claim) bool {
 	return i != nil && p != nil && i.issuer == p.issuer && p.Valid(c)
+}
+
+// Attach assigns a verified permit to one controller handle. The caller
+// checks external authority with Valid before entering its publication lock.
+// A renewal retires the exact old permit at the same instant.
+func (i *Identity) Attach(c Claim, next, previous *Permit) bool {
+	if i == nil || i.issuer == nil || next == nil || next.issuer != i.issuer {
+		return false
+	}
+	a := i.issuer
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	if !a.liveLocked(next, c, now) || a.proofs[next.nonce].attached {
+		return false
+	}
+	if previous != nil {
+		if previous.issuer != a || !a.liveLocked(previous, c, now) || !a.proofs[previous.nonce].attached {
+			return false
+		}
+		a.retire(previous.nonce, a.proofs[previous.nonce])
+	}
+	a.proofs[next.nonce].attached = true
+	return true
+}
+
+// Release drops this handle only. A second release or a copy has no effect.
+func (p *Permit) Release() {
+	if p == nil || p.issuer == nil {
+		return
+	}
+	a := p.issuer
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r := a.proofs[p.nonce]; r != nil && r.permit == p {
+		a.retire(p.nonce, r)
+	}
 }
 
 // Live checks local proof continuity after Valid has run the external checks.

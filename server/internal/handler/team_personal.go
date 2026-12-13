@@ -86,7 +86,7 @@ func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *t
 	}
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
-	if runs.active[c.Task] != nil || runs.readers[c.Task] != nil || len(runs.active) >= 1024 || !runs.identity.Live(c, p) {
+	if runs.active[c.Task] != nil || runs.readers[c.Task] != nil || len(runs.active) >= 1024 || !runs.identity.Attach(c, p, nil) {
 		return nil, teamfiles.ErrDenied
 	}
 	runs.active[c.Task] = run
@@ -120,7 +120,7 @@ func (r *PersonalRun) Renew(p *teammanaged.Permit) error {
 	runs := r.h.personalRuns
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
-	if runs.active[r.claim.Task] != r || r.closed.Load() || !runs.identity.Live(r.claim, r.permit.Load(), p) {
+	if runs.active[r.claim.Task] != r || r.closed.Load() || !runs.identity.Attach(r.claim, p, r.permit.Load()) {
 		return teamfiles.ErrDenied
 	}
 	r.permit.Store(p)
@@ -144,6 +144,7 @@ func (r *PersonalRun) invalidateLocked(runs *personalRuns) {
 		r.stopWatch = nil
 	}
 	if runs.active[r.claim.Task] == r {
+		r.permit.Load().Release()
 		delete(runs.active, r.claim.Task)
 		if reader := runs.readers[r.claim.Task]; reader != nil {
 			reader.cancel()
@@ -160,7 +161,22 @@ func (r *PersonalRun) Close() {
 }
 
 func (r *PersonalRun) authorized() bool {
-	return !r.closed.Load() && r.h.personalRuns.identity.Valid(r.permit.Load(), r.claim)
+	runs := r.h.personalRuns
+	for !r.closed.Load() {
+		p := r.permit.Load()
+		if runs.identity.Valid(p, r.claim) {
+			return !r.closed.Load()
+		}
+		// A renewal retires the old proof before publishing its replacement.
+		// Wait for that publication before treating this as an authority loss.
+		runs.mu.Lock()
+		replaced := r.permit.Load() != p
+		runs.mu.Unlock()
+		if !replaced {
+			return false
+		}
+	}
+	return false
 }
 
 // Only an original human turn in the requester's own private context is
