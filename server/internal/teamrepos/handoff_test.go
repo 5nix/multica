@@ -73,3 +73,57 @@ func TestEffectRejectsUnverifiedRoot(t *testing.T) {
 		t.Fatal("reserved or sent a write without a verified root")
 	}
 }
+
+type withdrawalDuringReservation struct {
+	*fixture
+	installation bool
+}
+
+func (g withdrawalDuringReservation) reserved() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.Service.writes) != 0
+}
+
+func (g withdrawalDuringReservation) Installation(ctx context.Context, p Principal) (Installation, error) {
+	i, err := g.fixture.Installation(ctx, p)
+	if g.installation && g.reserved() {
+		i.All = false
+	}
+	return i, err
+}
+
+func (g withdrawalDuringReservation) Repository(ctx context.Context, p Principal, id int64, op Operation) (Repository, error) {
+	if !g.installation && g.reserved() {
+		return Repository{}, ErrDenied
+	}
+	return g.fixture.Repository(ctx, p, id, op)
+}
+
+func TestEffectRechecksRemoteGrantAfterReservation(t *testing.T) {
+	for _, op := range []Operation{Push, CreatePR} {
+		for _, scope := range []string{"installation", "repository"} {
+			t.Run(string(op)+"/"+scope, func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), "private")
+				f := openWriter(t, dir)
+				f.binding.Operation = op
+				f.install.All = true
+				f.change(t, 0, Enable)
+				f.github = withdrawalDuringReservation{f, scope == "installation"}
+				want(t, dispatch(t, f), ErrDenied)
+				if f.writes.Load() != 0 {
+					t.Fatal("sent an effect after remote authorization changed")
+				}
+				want(t, f.Close(), nil)
+				f = openWriter(t, dir)
+				f.install.All = true
+				f.binding.Operation = op
+				want(t, dispatch(t, f), nil)
+				want(t, dispatch(t, f), ErrDuplicate)
+				if f.writes.Load() != 1 {
+					t.Fatal("expected exactly one authorized write")
+				}
+			})
+		}
+	}
+}

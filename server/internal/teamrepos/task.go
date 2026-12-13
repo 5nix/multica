@@ -86,20 +86,24 @@ func (s *Service) authorize(ctx context.Context, claim Claim, id int64, op Opera
 	if err != nil {
 		return authorization{}, err
 	}
-	installation, err := s.installation(ctx, a.principal)
-	if err != nil {
-		return authorization{}, err
-	}
-	if a.all && !installation.All {
-		return authorization{}, ErrDenied
-	}
-	if err = s.check(ctx, a.principal, id, op); err != nil {
-		return authorization{}, err
-	}
-	if err = s.confirm(ctx, a); err != nil {
+	if err = s.checkGrant(ctx, a); err != nil {
 		return authorization{}, err
 	}
 	return a, nil
+}
+
+func (s *Service) checkGrant(ctx context.Context, a authorization) error {
+	installation, err := s.installation(ctx, a.principal)
+	if err != nil {
+		return err
+	}
+	if a.all && !installation.All {
+		return ErrDenied
+	}
+	if err = s.check(ctx, a.principal, a.RepositoryID, a.Operation); err != nil {
+		return err
+	}
+	return s.confirm(ctx, a)
 }
 
 // CheckRead must run before every mount, remount, handoff and proxy read.
@@ -130,6 +134,11 @@ func (s *Service) Write(ctx context.Context, claim Claim, id int64, op Operation
 	// A durable reservation can block on storage. Recheck the exact attempt,
 	// membership and policy after it completes, before dispatching anything.
 	if err = s.confirm(ctx, b); err != nil {
+		return s.abortUndispatched(key, err)
+	}
+	// The installation may also have narrowed while we synced the
+	// reservation. Check the original principal and operation again.
+	if err = s.checkGrant(ctx, b); err != nil {
 		return s.abortUndispatched(key, err)
 	}
 	if err = s.github.Write(ctx, b.Binding, op); err != nil {
