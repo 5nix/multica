@@ -20,6 +20,7 @@ type TeamRepoAdapter struct {
 	h       *Handler
 	catalog teamrepos.Catalog
 	service *teamrepos.Service
+	github  *personalGitHub
 }
 
 func (h *Handler) OpenTeamRepos(raw []byte, dir string) error {
@@ -103,28 +104,10 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	raw, _ := sessionTokenFromRequest(r)
-	claims, err := auth.ParseSessionToken(raw)
-	sub, _ := claims["sub"].(string)
-	sid, _ := claims["sid"].(string)
-	if err != nil || sub == "" || sub != r.Header.Get("X-User-ID") || strings.TrimSpace(sid) == "" || auth.SessionExpiry(claims).IsZero() || r.Header.Get("X-Actor-Source") != "" || middleware.IsPersonalAccessToken(r.Context()) {
-		writeError(w, 403, "user session required")
-		return
-	}
-	ws := h.resolveWorkspaceID(r)
-	if explicit := r.Header.Get("X-Workspace-ID"); explicit != "" && explicit != ws {
-		writeError(w, http.StatusNotFound, "workspace not found")
-		return
-	}
-	m, ok := h.requireWorkspaceMember(w, r, ws, "workspace not found")
+	user, ok := h.teamRepoActor(w, r)
 	if !ok {
 		return
 	}
-	if !isWorkspaceAdmin(m) && m.Role != "member" {
-		writeError(w, 403, "workspace member required")
-		return
-	}
-	user := teamrepos.Actor{Workspace: uuidToString(m.WorkspaceID), User: uuidToString(m.UserID), Session: sid, Member: true, Admin: isWorkspaceAdmin(m)}
 	ctx := context.WithValue(r.Context(), repoSessionKey{}, user)
 	param := chi.URLParam(r, "installationId")
 	if param == "" && r.Method == http.MethodGet {
@@ -197,4 +180,30 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func (h *Handler) teamRepoActor(w http.ResponseWriter, r *http.Request) (teamrepos.Actor, bool) {
+	raw, _ := sessionTokenFromRequest(r)
+	claims, err := auth.ParseSessionToken(raw)
+	sub, _ := claims["sub"].(string)
+	sid, _ := claims["sid"].(string)
+	if err != nil || sub == "" || sub != r.Header.Get("X-User-ID") || strings.TrimSpace(sid) == "" || auth.SessionExpiry(claims).IsZero() || r.Header.Get("X-Actor-Source") != "" || middleware.IsPersonalAccessToken(r.Context()) {
+		writeError(w, 403, "user session required")
+		return teamrepos.Actor{}, false
+	}
+	ws := h.resolveWorkspaceID(r)
+	if explicit := r.Header.Get("X-Workspace-ID"); explicit != "" && explicit != ws {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return teamrepos.Actor{}, false
+	}
+	m, ok := h.requireWorkspaceMember(w, r, ws, "workspace not found")
+	if !ok {
+		return teamrepos.Actor{}, false
+	}
+	if !isWorkspaceAdmin(m) && m.Role != "member" {
+		writeError(w, 403, "workspace member required")
+		return teamrepos.Actor{}, false
+	}
+	user := teamrepos.Actor{Workspace: uuidToString(m.WorkspaceID), User: uuidToString(m.UserID), Session: sid, Member: true, Admin: isWorkspaceAdmin(m)}
+	return user, true
 }

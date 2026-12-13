@@ -727,7 +727,13 @@ func main() {
 	})
 	fileDir, repoDir := os.Getenv("MULTICA_TEAM_FILES_DIR"), os.Getenv("MULTICA_TEAM_REPO_STATE_DIR")
 	uploads := os.Getenv("LOCAL_UPLOAD_DIR")
-	if raw := os.Getenv("MULTICA_TEAM_REPO_FIXTURES"); raw != "" && os.Getenv("APP_ENV") == "development" && flags.IsEnabled(context.Background(), featureflags.TeamRepos, false) {
+	if directory := os.Getenv("MULTICA_TEAM_GITHUB_INSTALLATIONS"); directory != "" && flags.IsEnabled(context.Background(), featureflags.TeamRepos, false) {
+		if closeStores, err := openTeamGitHub(h, directory, repoDir, fileDir, uploads, nil); err != nil {
+			slog.Error("Team GitHub catalog or private storage unavailable")
+		} else {
+			defer closeStores()
+		}
+	} else if raw := os.Getenv("MULTICA_TEAM_REPO_FIXTURES"); raw != "" && os.Getenv("APP_ENV") == "development" && flags.IsEnabled(context.Background(), featureflags.TeamRepos, false) {
 		if !teamStorageSeparated(repoDir, uploads, fileDir) {
 			slog.Error("Development repository policies require separate private storage")
 		} else if err := h.OpenTeamRepos([]byte(raw), repoDir); err != nil {

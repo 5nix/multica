@@ -1,0 +1,153 @@
+package teamgithub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/multica-ai/multica/server/internal/teamrepos"
+)
+
+func (s *Service) sign() (string, error) {
+	now := s.now()
+	token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": strconv.FormatInt(s.organizationID, 10), "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(9 * time.Minute).Unix(),
+	}).SignedString(s.key)
+	if err != nil {
+		return "", teamrepos.ErrUnavailable
+	}
+	return token, nil
+}
+
+func (s *Service) send(req *http.Request, status int, dst any) error {
+	req.Header.Set("Accept", "application/json")
+	if req.URL.Host == "api.github.com" {
+		req.Header.Set("X-GitHub-Api-Version", "2026-03-10")
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := s.http.Do(req)
+	if err != nil {
+		return teamrepos.ErrUnavailable
+	}
+	defer res.Body.Close()
+	if res.StatusCode != status {
+		return teamrepos.ErrUnavailable
+	}
+	if dst == nil {
+		return nil
+	}
+	const limit = 1 << 20
+	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(b) > limit || json.Unmarshal(b, dst) != nil {
+		return teamrepos.ErrUnavailable
+	}
+	return nil
+}
+
+func validToken(v string) bool {
+	if v == "" || len(v) > 16384 {
+		return false
+	}
+	for _, ch := range v {
+		if ch < 33 || ch > 126 {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) exchange(ctx context.Context, r teamrepos.GitHubRegistration, code, verifier, refresh string) (record, error) {
+	form := url.Values{"client_id": {s.clientID}, "client_secret": {s.secret}}
+	if refresh != "" {
+		form.Set("grant_type", "refresh_token")
+		form.Set("refresh_token", refresh)
+	} else {
+		form.Set("code", code)
+		form.Set("redirect_uri", s.redirect)
+		form.Set("code_verifier", verifier)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://github.com/login/oauth/access_token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return record{}, teamrepos.ErrUnavailable
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	var v struct {
+		Error          string
+		Scope          string
+		Type           string `json:"token_type"`
+		Access         string `json:"access_token"`
+		Refresh        string `json:"refresh_token"`
+		Expires        int64  `json:"expires_in"`
+		RefreshExpires int64  `json:"refresh_token_expires_in"`
+	}
+	now := s.now()
+	if err = s.send(req, 200, &v); err != nil {
+		return record{}, err
+	}
+	if v.Error != "" || v.Scope != "" || !strings.EqualFold(v.Type, "bearer") ||
+		!validToken(v.Access) || !validToken(v.Refresh) || v.Refresh == refresh || v.Refresh == v.Access ||
+		v.Expires <= 60 || v.Expires > 28800 || v.RefreshExpires <= v.Expires || v.RefreshExpires > 366*86400 {
+		return record{}, teamrepos.ErrUnavailable
+	}
+	return record{Registration: r, Access: v.Access, Refresh: v.Refresh, Expires: now.Add(time.Duration(v.Expires) * time.Second), RefreshExpires: now.Add(time.Duration(v.RefreshExpires) * time.Second)}, nil
+}
+
+// Disconnect only this token. Revoking the application grant would also
+// disconnect other authorizations for this GitHub account.
+func (s *Service) revoke(ctx context.Context, access string) error {
+	body, _ := json.Marshal(map[string]string{"access_token": access})
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "https://api.github.com/applications/"+s.clientID+"/token", bytes.NewReader(body))
+	if err != nil {
+		return ErrRevocation
+	}
+	req.SetBasicAuth(s.clientID, s.secret)
+	if s.send(req, 204, nil) != nil {
+		return ErrRevocation
+	}
+	return nil
+}
+
+func (s *Service) InstallationToken(ctx context.Context, r teamrepos.GitHubRegistration) (string, error) {
+	e := s.authorized(r)
+	if e == nil {
+		return "", teamrepos.ErrDenied
+	}
+	signed, err := s.sign()
+	if err != nil {
+		return "", err
+	}
+	endpoint := "https://api.github.com/app/installations/" + strconv.FormatInt(r.InstallationID, 10) + "/access_tokens"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(`{"permissions":{"contents":"read"}}`))
+	if err != nil {
+		return "", teamrepos.ErrUnavailable
+	}
+	req.Header.Set("Authorization", "Bearer "+signed)
+	var out struct {
+		Token       string
+		Expires     time.Time `json:"expires_at"`
+		Permissions map[string]string
+	}
+	if err = s.send(req, 201, &out); err != nil {
+		return "", err
+	}
+	now := s.now()
+	if !validToken(out.Token) || !out.Expires.After(now) || out.Expires.After(now.Add(61*time.Minute)) || out.Permissions["contents"] != "read" {
+		return "", teamrepos.ErrUnavailable
+	}
+	for k, v := range out.Permissions {
+		if (k != "contents" && k != "metadata") || v != "read" {
+			return "", teamrepos.ErrUnavailable
+		}
+	}
+	if s.authorized(r) != e {
+		return "", teamrepos.ErrDenied
+	}
+	return out.Token, nil
+}
