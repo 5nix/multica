@@ -1,4 +1,22 @@
 {
+  "web": {
+    "files": {
+      "title": "Files",
+      "personal": "My files",
+      "project": "Project files",
+      "public": "Public resources",
+      "choose": "Choose a project",
+      "no_projects": "No projects available",
+      "retry": "Retry",
+      "failed": "Couldn’t access the file or location",
+      "move": "Move",
+      "download": "Download",
+      "upload": "Upload",
+      "destination": "Choose a destination",
+      "read_only": "Read only",
+      "empty": "No files"
+    }
+  },
   "nav": {
     "inbox": "Inbox",
     "chat": "Chat",

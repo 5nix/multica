@@ -2872,6 +2872,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			})
 
 			r.Get("/api/team/v1/quota", h.GetTeamQuota)
+			r.Get("/api/team/v1/files", h.TeamFileRequest)
+			r.Post("/api/team/v1/files", h.TeamFileRequest)
+			r.Get("/api/team/v1/files/{fileId}", h.TeamFileRequest)
+			r.Patch("/api/team/v1/files/{fileId}", h.TeamFileRequest)
+			r.Delete("/api/team/v1/files/{fileId}", h.TeamFileRequest)
 			r.Get("/api/team/v1/quota/usage", h.GetTeamQuotaUsage)
 
 			// Dashboard — workspace-wide token + run-time rollups for the

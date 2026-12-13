@@ -1,4 +1,22 @@
 {
+  "web": {
+    "files": {
+      "title": "文件",
+      "personal": "我的文件",
+      "project": "项目文件",
+      "public": "公共资料",
+      "choose": "选择项目",
+      "no_projects": "暂无可选项目",
+      "retry": "重试",
+      "failed": "无法访问文件或位置",
+      "move": "移动",
+      "download": "下载",
+      "upload": "上传",
+      "destination": "选择目标位置",
+      "read_only": "只读",
+      "empty": "暂无文件"
+    }
+  },
   "nav": {
     "inbox": "收件箱",
     "chat": "聊天",

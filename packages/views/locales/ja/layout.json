@@ -1,4 +1,22 @@
 {
+  "web": {
+    "files": {
+      "title": "ファイル",
+      "personal": "マイファイル",
+      "project": "プロジェクトファイル",
+      "public": "公開資料",
+      "choose": "プロジェクトを選択",
+      "no_projects": "選択できるプロジェクトはありません",
+      "retry": "再試行",
+      "failed": "ファイルまたは場所にアクセスできません",
+      "move": "移動",
+      "download": "ダウンロード",
+      "upload": "アップロード",
+      "destination": "移動先を選択",
+      "read_only": "読み取り専用",
+      "empty": "ファイルはありません"
+    }
+  },
   "nav": {
     "inbox": "インボックス",
     "chat": "チャット",

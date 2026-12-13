@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	TeamFiles = "team_files"
 	// TeamQuota exposes a read-only workspace summary for registered subscriptions.
 	TeamQuota = "team_quota"
 	// BillingWorkspaceSubscriptions gates the workspace-scoped entitlement,

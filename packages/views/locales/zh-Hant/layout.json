@@ -1,4 +1,22 @@
 {
+  "web": {
+    "files": {
+      "title": "檔案",
+      "personal": "我的檔案",
+      "project": "專案檔案",
+      "public": "公共資料",
+      "choose": "選擇專案",
+      "no_projects": "沒有可選的專案",
+      "retry": "重試",
+      "failed": "無法存取檔案或位置",
+      "move": "移動",
+      "download": "下載",
+      "upload": "上傳",
+      "destination": "選擇目標位置",
+      "read_only": "唯讀",
+      "empty": "尚無檔案"
+    }
+  },
   "nav": {
     "inbox": "收件箱",
     "chat": "聊天",

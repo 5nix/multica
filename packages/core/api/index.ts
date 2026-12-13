@@ -17,6 +17,7 @@ export type {
   ClientRuntimeSnapshot,
   ClientUsageRequest,
 } from "./client";
+export type { TeamFile, TeamFileScope } from "./team-files";
 export { parseWithFallback, setSchemaLogger } from "./schema";
 export type { ParseOptions } from "./schema";
 export { DuplicateIssueErrorBodySchema, parseAccountDeletionBlockers, parseAccountDeletionChanged } from "./schemas";

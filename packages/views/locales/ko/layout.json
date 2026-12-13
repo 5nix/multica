@@ -1,4 +1,22 @@
 {
+  "web": {
+    "files": {
+      "title": "파일",
+      "personal": "내 파일",
+      "project": "프로젝트 파일",
+      "public": "공개 자료",
+      "choose": "프로젝트 선택",
+      "no_projects": "선택할 프로젝트가 없습니다",
+      "retry": "다시 시도",
+      "failed": "파일 또는 위치에 접근할 수 없습니다",
+      "move": "이동",
+      "download": "다운로드",
+      "upload": "업로드",
+      "destination": "이동할 위치 선택",
+      "read_only": "읽기 전용",
+      "empty": "파일이 없습니다"
+    }
+  },
   "nav": {
     "inbox": "인박스",
     "chat": "채팅",

@@ -1,4 +1,22 @@
 {
+  "web": {
+    "files": {
+      "title": "Arquivos",
+      "personal": "Meus arquivos",
+      "project": "Arquivos do projeto",
+      "public": "Recursos públicos",
+      "choose": "Escolher projeto",
+      "no_projects": "Nenhum projeto disponível",
+      "retry": "Tentar novamente",
+      "failed": "Não foi possível acessar o arquivo ou local",
+      "move": "Mover",
+      "download": "Baixar",
+      "upload": "Enviar",
+      "destination": "Escolher destino",
+      "read_only": "Somente leitura",
+      "empty": "Nenhum arquivo"
+    }
+  },
   "nav": {
     "inbox": "Caixa de entrada",
     "chat": "Chat",

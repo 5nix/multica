@@ -342,6 +342,7 @@ import type {
 import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug } from "../platform/workspace-storage";
+import { TeamFileListSchema, TeamFileSchema, teamFilesPath, type TeamFile, type TeamFileScope } from "./team-files";
 import { parseWithFallback } from "./schema";
 import { parseTeamQuota, parseTeamQuotaUsage } from "../runtimes/team-quota-schema";
 import { getApiRequestObserver } from "./request-observer";
@@ -4729,6 +4730,57 @@ export class ApiClient {
       { logs: [], clients: [], has_more: false },
       { endpoint: "GET /api/mcp/logs" },
     ) as ListMcpCallLogsResponse;
+  }
+
+  // Team Files
+  async listTeamFiles(
+    workspaceId: string,
+    scope: TeamFileScope,
+  ): Promise<{ files: TeamFile[]; can_write: boolean }> {
+    const raw = await this.fetch<unknown>(teamFilesPath(scope), {
+      headers: workspaceHeader({ workspaceId }),
+    });
+    return parseWithFallback(raw, TeamFileListSchema, { files: [], can_write: false }, {
+      endpoint: "GET /api/team/v1/files",
+    });
+  }
+
+  async uploadTeamFile(workspaceId: string, scope: TeamFileScope, file: File): Promise<TeamFile> {
+    const body = new FormData();
+    body.append("file", file);
+    const res = await this.fetchRaw(teamFilesPath(scope), {
+      method: "POST",
+      headers: workspaceHeader({ workspaceId }),
+      body,
+    });
+    return parseWithFallback(await res.json(), TeamFileSchema, { id: "", name: "", size: 0, scope }, {
+      endpoint: "POST /api/team/v1/files",
+    });
+  }
+
+  async downloadTeamFile(workspaceId: string, id: string): Promise<Blob> {
+    const res = await this.fetchRaw(`/api/team/v1/files/${encodeURIComponent(id)}`, {
+      headers: workspaceHeader({ workspaceId }),
+    });
+    return res.blob();
+  }
+
+  async moveTeamFile(workspaceId: string, id: string, scope: TeamFileScope): Promise<TeamFile> {
+    const raw = await this.fetch<unknown>(`/api/team/v1/files/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: workspaceHeader({ workspaceId }),
+      body: JSON.stringify(scope),
+    });
+    return parseWithFallback(raw, TeamFileSchema, { id: "", name: "", size: 0, scope }, {
+      endpoint: "PATCH /api/team/v1/files/{id}",
+    });
+  }
+
+  async deleteTeamFile(workspaceId: string, id: string): Promise<void> {
+    await this.fetchRaw(`/api/team/v1/files/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: workspaceHeader({ workspaceId }),
+    });
   }
 
   // File Upload & Attachments

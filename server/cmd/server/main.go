@@ -22,6 +22,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/dbstartup"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/integrations/wecom"
@@ -724,6 +725,13 @@ func main() {
 		LLMMaxRetries:       llmMaxRetries,
 		LLMDisableThinking:  llmDisableThinking,
 	})
+	if dir := os.Getenv("MULTICA_TEAM_FILES_DIR"); dir != "" && flags.IsEnabled(context.Background(), featureflags.TeamFiles, false) {
+		if err := h.OpenTeamFiles(dir); err != nil {
+			slog.Error("Team file storage unavailable")
+		} else {
+			defer h.TeamFiles.Close()
+		}
+	}
 	// member_delegation_day exists only for self-host telemetry; DO_NOT_TRACK
 	// stops writing it as well as sending the snapshot.
 	h.TaskService.RecordMemberActivity = telemetryConfig.Enabled
