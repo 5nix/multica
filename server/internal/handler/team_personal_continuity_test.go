@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/teamfiles"
@@ -163,5 +164,71 @@ func TestTeamPersonalContinuityProjectFile(t *testing.T) {
 				t.Fatalf("old selection returned %d bytes after project access resumed: %v", len(data), err)
 			}
 		})
+	}
+}
+
+// A first grant has no watch row for an in-flight revocation to delete.
+// Complete both sides of that interleaving before making any resource read.
+func TestTeamPersonalContinuityConcurrentFirstGrant(t *testing.T) {
+	x := newPersonalFixture(t)
+	ctx := context.WithValue(t.Context(), teamFileUserKey{}, testUserID)
+	project := dbfx.Project(t, "Concurrent selection", testutil.Cols{"visibility": "private"})
+	addProjectMemberRow(t, project, testUserID)
+	h := testHandler
+	file, err := h.TeamFiles.Upload(ctx, testWorkspaceID, teamfiles.Scope{Kind: teamfiles.Project, ProjectID: project}, "input.txt", []byte("first grant"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.OpenPersonalRun(ctx, x.claim, x.permit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	path := "/api/team/v1/files/" + file.ID + "/tasks"
+	selectFile := func() int {
+		get := withURLParam(newRequest(http.MethodGet, path, nil), "fileId", file.ID)
+		addFileTaskSession(t, get, testUserID)
+		var resp struct{ Tasks []fileTaskOption }
+		testutil.Call(t, h.TeamFileTasks, get).Want(200).JSON(&resp)
+		if len(resp.Tasks) != 1 || resp.Tasks[0].ID != x.claim.Task || resp.Tasks[0].Selected {
+			t.Fatal("expected one unselected task")
+		}
+		put := withURLParam(newRequest(http.MethodPut, path+"/"+x.claim.Task, map[string]any{
+			"expected_user_id": testUserID, "selected": true, "version": resp.Tasks[0].Version,
+		}), "fileId", file.ID)
+		addFileTaskSession(t, put, testUserID)
+		chi.RouteContext(put.Context()).URLParams.Add("taskId", x.claim.Task)
+		bounded, cancel := context.WithTimeout(put.Context(), 3*time.Second)
+		defer cancel()
+		reply := testutil.Call(t, h.TeamFileTasks, put.WithContext(bounded))
+		if bounded.Err() != nil {
+			t.Fatal("selection waited on revocation")
+		}
+		return reply.Code
+	}
+	tx, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if tag, err := tx.Exec(ctx, "DELETE FROM project_member WHERE project_id=$1 AND user_id=$2", project, testUserID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove project member: %v, %v", tag, err)
+	}
+	status := selectFile()
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	addProjectMemberRow(t, project, testUserID)
+	if data, err := run.ReadFile(ctx, file.ID); !errors.Is(err, teamfiles.ErrDenied) || len(data) != 0 {
+		t.Fatalf("concurrent selection returned HTTP %d and restored %d bytes after readmission: %v", status, len(data), err)
+	}
+	if status != http.StatusNotFound {
+		t.Fatalf("expected denial during membership removal, got HTTP %d", status)
+	}
+	if status := selectFile(); status != http.StatusNoContent {
+		t.Fatalf("fresh selection returned HTTP %d", status)
+	}
+	if data, err := run.ReadFile(ctx, file.ID); err != nil || string(data) != "first grant" {
+		t.Fatalf("fresh consent failed: %v", err)
 	}
 }
