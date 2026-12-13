@@ -122,6 +122,8 @@ func (p *provider) RoundTrip(r *http.Request) (*http.Response, error) {
 	} else if strings.HasPrefix(r.URL.Path, "/user") && auth != fmt.Sprintf("Bearer access-private-%d", p.refresh.Load()) {
 		p.t.Error("wrong personal credential")
 	}
+	const teamRepo = `{"id":7,"owner":{"id":2,"login":"TeamAccount","type":"Organization"},"name":"Team","full_name":"TeamAccount/Team","permissions":{"pull":true}}`
+	const userRepo = `{"id":8,"owner":{"id":1,"login":"PrivateAccount","type":"User"},"name":"Private","full_name":"PrivateAccount/Private","permissions":{"pull":true}}`
 	switch r.Method + " " + r.URL.RequestURI() {
 	case "GET /user":
 		return reply(200, `{"id":1,"type":"User"}`), nil
@@ -140,9 +142,19 @@ func (p *provider) RoundTrip(r *http.Request) (*http.Response, error) {
 		if auth != "Bearer short-installation" {
 			p.t.Error("wrong organization credential")
 		}
-		return reply(200, `{"total_count":1,"repositories":[{"id":7,"owner":{"id":2},"name":"Team"}]}`), nil
+		return reply(200, `{"total_count":1,"repositories":[`+teamRepo+`]}`), nil
 	case "GET /user/installations/11/repositories?per_page=100&page=1":
-		return reply(200, `{"total_count":1,"repositories":[{"id":8,"owner":{"id":1},"name":"Private"}]}`), nil
+		return reply(200, `{"total_count":1,"repositories":[`+userRepo+`]}`), nil
+	case "GET /repos/TeamAccount/Team":
+		if auth != "Bearer short-installation" {
+			p.t.Error("wrong organization credential")
+		}
+		return reply(200, teamRepo), nil
+	case "GET /repos/PrivateAccount/Private":
+		if auth != fmt.Sprintf("Bearer access-private-%d", p.refresh.Load()) {
+			p.t.Error("wrong personal credential")
+		}
+		return reply(200, userRepo), nil
 	case "DELETE /applications/client-1/token":
 		id, secret, ok := r.BasicAuth()
 		var body map[string]string

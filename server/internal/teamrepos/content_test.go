@@ -25,7 +25,7 @@ type fileTransport struct {
 }
 
 func (s *fileTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !strings.HasPrefix(r.URL.Path, "/repositories/") {
+	if !strings.HasPrefix(r.URL.Path, "/repos/") {
 		return s.githubStub.RoundTrip(r)
 	}
 	key := strings.TrimPrefix(r.URL.RequestURI(), s.prefix)
@@ -47,10 +47,10 @@ func fileFixture(t *testing.T, org bool) (*fixture, *fileTransport, Principal) {
 	c, s, p, o := githubFixture(t)
 	f := setup()
 	f.actor.User, f.actor.Workspace = p.User, p.Workspace
-	id, kind, token := int64(2), "User", "fixture-user"
+	id, prefix, token, detail := int64(2), "/repos/alice/First", "fixture-user", s.detail
 	if org {
 		p = o
-		id, kind, token = 42, "Organization", "fixture-install"
+		id, prefix, token, detail = 42, "/repos/acme/Shared", "fixture-install", sharedRepo
 		f.actor.Admin = true
 	}
 	f.install.Scope = p.Scope
@@ -58,8 +58,8 @@ func fileFixture(t *testing.T, org bool) (*fixture, *fileTransport, Principal) {
 	f.binding.RepositoryID, f.binding.PersonalConsent, f.binding.OrganizationApproved = id, !org, org
 	f.Service = New(f, c)
 	f.change(t, 0, Select, id)
-	tr := &fileTransport{githubStub: s, prefix: fmt.Sprintf("/repositories/%d", id), token: token, status: 200, objects: map[string]string{
-		"":                         fmt.Sprintf(`{"id":%d,"owner":{"id":%d,"type":"%s"}}`, id, p.AccountID, kind),
+	tr := &fileTransport{githubStub: s, prefix: prefix, token: token, status: 200, objects: map[string]string{
+		"":                         detail,
 		"/git/commits/" + commitID: `{"sha":"` + commitID + `","tree":{"sha":"` + rootID + `"}}`,
 		"/git/trees/" + rootID:     `{"sha":"` + rootID + `","truncated":false,"tree":[{"path":"dir","type":"tree","mode":"040000","sha":"` + dirID + `"}]}`,
 		"/git/trees/" + dirID:      `{"sha":"` + dirID + `","truncated":false,"tree":[{"path":"file","type":"blob","mode":"100644","sha":"` + blobID + `","size":6}]}`,
@@ -108,7 +108,16 @@ func TestReadFileBindingAndProviderChanges(t *testing.T) {
 			tr.installation = strings.Replace(tr.installation, `"read"`, `"none"`, 1)
 		},
 		"selection": func(_ *fixture, tr *fileTransport) { tr.repos = `{"total_count":0,"repositories":[]}` },
-		"transfer":  func(_ *fixture, tr *fileTransport) { tr.objects[""] = `{"id":2,"owner":{"id":2,"type":"User"}}` },
+		"rename": func(_ *fixture, tr *fileTransport) {
+			tr.repos = strings.ReplaceAll(tr.repos, "First", "New")
+			tr.prefix = "/repos/alice/New"
+			tr.objects[""] = repoJSON(2, "New")
+		},
+		"reuse": func(_ *fixture, tr *fileTransport) { tr.objects[""] = repoJSON(8, "First") },
+		"pull": func(_ *fixture, tr *fileTransport) {
+			tr.objects[""] = strings.Replace(tr.objects[""], "true", "false", 1)
+		},
+		"transfer": func(_ *fixture, tr *fileTransport) { tr.objects[""] = `{"id":2,"owner":{"id":2,"type":"User"}}` },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, tr, _ := fileFixture(t, false)
@@ -150,7 +159,10 @@ func TestReadFileWrongObjects(t *testing.T) {
 	)
 	for _, tc := range []struct{ name, key, from, to string }{
 		{"repository", "", `"id":2`, `"id":3`},
-		{"pull revoked", "", `"id":2`, `"id":2,"permissions":{"pull":false}`},
+		{"pull revoked", "", `"pull":true`, `"pull":false`},
+		{"missing permission", "", `,"permissions":{"pull":true}`, ""},
+		{"renamed", "", "First", "Other"},
+		{"owner changed", "", "alice", "different"},
 		{"commit", "/git/commits/" + commitID, commitID, dirID},
 		{"tree", root, rootID, dirID},
 		{"truncated", dir, "false", "true"},
@@ -224,8 +236,8 @@ func TestReadFileAll(t *testing.T) {
 	f, tr, _ := fileFixture(t, false)
 	f.change(t, 1, Enable)
 	f.binding.RepositoryID = 3
-	tr.prefix = "/repositories/3"
-	tr.objects[""] = strings.Replace(tr.objects[""], `"id":2`, `"id":3`, 1)
+	tr.prefix = "/repos/alice/Second"
+	tr.objects[""] = repoJSON(3, "Second")
 	data, err := f.ReadFile(t.Context(), f.binding.Claim, 3, commitID, "dir/file")
 	if err != nil || string(data) != "hello\n" {
 		t.Fatal("new repository unavailable")
@@ -235,5 +247,25 @@ func TestReadFileAll(t *testing.T) {
 	data, err = f.ReadFile(t.Context(), f.binding.Claim, 3, commitID, "dir/file")
 	if err != ErrDenied || data != nil {
 		t.Fatal("selection narrowing ignored")
+	}
+}
+
+func TestReadFileRecheckUnavailable(t *testing.T) {
+	for _, status := range []int{302, 429, 503, -1} {
+		f, tr, _ := fileFixture(t, false)
+		tr.onBlob = func() { tr.githubStub.status = status }
+		data, err := f.ReadFile(t.Context(), f.binding.Claim, 2, commitID, "dir/file")
+		if err != ErrUnavailable || data != nil {
+			t.Fatal("file released without a complete recheck")
+		}
+	}
+}
+
+func TestReadFileListingWithoutPermissions(t *testing.T) {
+	f, tr, _ := fileFixture(t, false)
+	tr.repos = strings.ReplaceAll(tr.repos, `,"permissions":{"pull":true}`, "")
+	data, err := f.ReadFile(t.Context(), f.binding.Claim, 2, commitID, "dir/file")
+	if err != nil || string(data) != "hello\n" {
+		t.Fatal("missing optional listing permissions blocked verified read")
 	}
 }

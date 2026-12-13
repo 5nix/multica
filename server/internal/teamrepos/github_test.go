@@ -25,6 +25,7 @@ func TestNarrowedInstallationInvalidatesAll(t *testing.T) {
 type githubStub struct {
 	t                                      *testing.T
 	user, installation, org, repos, second string
+	detail, secondInstall                  string
 	status                                 int
 	tokenErr                               error
 	requests                               int
@@ -60,6 +61,16 @@ func (s *githubStub) RoundTrip(r *http.Request) (*http.Response, error) {
 		body = s.user
 	case "/user/installations?per_page=100&page=1":
 		body = s.installation
+	case "/user/installations?per_page=100&page=2":
+		body = s.secondInstall
+	case "/repos/alice/First":
+		body = s.detail
+	case "/repos/alice/Second":
+		body = repoJSON(3, "Second")
+	case "/repos/alice/Added":
+		body = repoJSON(101, "Added")
+	case "/repos/acme/Shared":
+		token, body = "fixture-install", sharedRepo
 	case "/user/installations/10/repositories?per_page=100&page=1":
 		body = s.repos
 		status = s.status
@@ -68,7 +79,7 @@ func (s *githubStub) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "/app/installations/20":
 		token, body = "fixture-app", s.org
 	case "/installation/repositories?per_page=100&page=1":
-		token, body = "fixture-install", `{"total_count":1,"repositories":[{"id":42,"name":"Shared","owner":{"id":2}}]}`
+		token, body = "fixture-install", `{"total_count":1,"repositories":[`+sharedRepo+`]}`
 	default:
 		s.t.Fatalf("unexpected route %s", r.URL.Path)
 	}
@@ -81,15 +92,21 @@ func (s *githubStub) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Location": {"https://example.invalid/"}}}, nil
 }
 
+const sharedRepo = `{"id":42,"name":"Shared","full_name":"acme/Shared","owner":{"id":2,"type":"Organization","login":"acme"},"permissions":{"pull":true}}`
+
+func repoJSON(id int64, name string) string {
+	return fmt.Sprintf(`{"id":%d,"name":"%s","full_name":"alice/%s","owner":{"login":"alice","type":"User","id":1},"permissions":{"pull":true}}`, id, name, name)
+}
+
 func githubFixture(t *testing.T) (*GitHubCatalog, *githubStub, GitHubRegistration, GitHubRegistration) {
 	t.Helper()
 	const ws = "11111111-1111-4111-8111-111111111111"
 	personal := GitHubRegistration{Principal: Principal{Scope{ws, Personal, 1, 10}, "22222222-2222-4222-8222-222222222222"}, AppID: 5, Account: "sample"}
 	org := GitHubRegistration{Principal: Principal{Scope: Scope{ws, Organization, 2, 20}}, AppID: 6, Account: "team", OrganizationApproved: true}
-	s := &githubStub{t: t, user: `{"id":1,"type":"User"}`, status: 200,
+	s := &githubStub{t: t, user: `{"id":1,"type":"User"}`, status: 200, detail: repoJSON(2, "First"),
 		installation: `{"total_count":1,"installations":[{"id":10,"app_id":5,"account":{"id":1,"type":"User"},"repository_selection":"all","suspended_at":null,"permissions":{"contents":"read"}}]}`,
 		org:          `{"id":20,"app_id":6,"account":{"id":2,"type":"Organization"},"repository_selection":"selected","suspended_at":null,"permissions":{"contents":"write"}}`,
-		repos:        `{"total_count":2,"repositories":[{"id":2,"name":"First","owner":{"id":1}},{"id":3,"name":"Second","owner":{"id":1}}]}`}
+		repos:        `{"total_count":2,"repositories":[` + repoJSON(2, "First") + `,` + repoJSON(3, "Second") + `]}`}
 	c, err := NewGitHubCatalog([]GitHubRegistration{personal, org}, s, s)
 	want(t, err, nil)
 	return c, s, personal, org
@@ -154,10 +171,10 @@ func TestGitHubPages(t *testing.T) {
 	c, s, p, _ := githubFixture(t)
 	var rows []string
 	for i := 1; i <= 100; i++ {
-		rows = append(rows, fmt.Sprintf(`{"id":%d,"name":"sample","owner":{"id":1}}`, i))
+		rows = append(rows, repoJSON(int64(i), fmt.Sprintf("sample%d", i)))
 	}
 	s.repos = `{"total_count":101,"repositories":[` + strings.Join(rows, ",") + `]}`
-	s.second = `{"total_count":101,"repositories":[{"id":101,"name":"Added","owner":{"id":1}}]}`
+	s.second = `{"total_count":101,"repositories":[` + repoJSON(101, "Added") + `]}`
 	first, next, err := c.Search(ctx, p.Principal, "ADD", "")
 	want(t, err, nil)
 	if len(first) != 0 || next != "2" {
@@ -174,6 +191,16 @@ func TestGitHubPages(t *testing.T) {
 	want(t, err, nil)
 	_, err = c.Repository(ctx, p.Principal, 102, Read)
 	want(t, err, ErrDenied)
+	s.second = `{"total_count":101,"repositories":[` + repoJSON(1, "Added") + `]}`
+	_, err = c.Repository(ctx, p.Principal, 1, Read)
+	want(t, err, ErrUnavailable)
+	_, err = c.readableBatch(ctx, p.Principal, []int64{1}, false)
+	want(t, err, ErrUnavailable)
+	_, _, err = c.Search(ctx, p.Principal, "", "2")
+	want(t, err, ErrUnavailable)
+	s.second = `{"total_count":101,"repositories":[` + repoJSON(101, "Sample1") + `]}`
+	_, err = c.Repository(ctx, p.Principal, 1, Read)
+	want(t, err, ErrUnavailable)
 	s.second = `{"total_count":100,"repositories":[]}`
 	_, err = c.Repository(ctx, p.Principal, 101, Read)
 	want(t, err, ErrUnavailable)
@@ -219,7 +246,7 @@ func TestGitHubPolicyRestartAndFailures(t *testing.T) {
 	s.status = 200
 	s.repos = `{"total_count":2,"repositories":[]}`
 	fail()
-	s.repos = `{"total_count":1,"repositories":[{"id":2,"name":"First","owner":{"id":1}}]}`
+	s.repos = `{"total_count":1,"repositories":[` + repoJSON(2, "First") + `]}`
 	s.tokenErr = errors.New("fixture-user")
 	_, err = c.Installation(ctx, p.Principal)
 	if err != ErrUnavailable {
@@ -248,4 +275,39 @@ func TestGitHubMalformedResponses(t *testing.T) {
 		_, err := c.Installation(t.Context(), p.Principal)
 		want(t, err, ErrUnavailable)
 	}
+}
+
+func TestGitHubRepoIdentity(t *testing.T) {
+	for name, change := range map[string]func(*githubStub){
+		"reuse":          func(s *githubStub) { s.detail = repoJSON(4, "First") },
+		"renamed":        func(s *githubStub) { s.detail = repoJSON(2, "Renamed") },
+		"no pull":        func(s *githubStub) { s.detail = strings.Replace(s.detail, "true", "false", 1) },
+		"list no pull":   func(s *githubStub) { s.repos = strings.Replace(s.repos, "true", "false", 1) },
+		"path":           func(s *githubStub) { s.repos = strings.ReplaceAll(s.repos, "First", "../other") },
+		"owner":          func(s *githubStub) { s.repos = strings.ReplaceAll(s.repos, "alice", "a%2fb") },
+		"duplicate name": func(s *githubStub) { s.repos = strings.ReplaceAll(s.repos, "Second", "first") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, s, p, _ := githubFixture(t)
+			change(s)
+			if ids, err := c.readableBatch(t.Context(), p.Principal, []int64{2}, false); err == nil || ids != nil {
+				t.Fatal("unverified selection accepted")
+			}
+			if repo, err := c.Repository(t.Context(), p.Principal, 2, Read); err == nil || repo.ID != 0 {
+				t.Fatal("unverified repository accepted")
+			}
+		})
+	}
+}
+
+func TestGitHubDuplicateInstallation(t *testing.T) {
+	c, s, p, _ := githubFixture(t)
+	var rows []string
+	for i := 1; i <= 99; i++ {
+		rows = append(rows, fmt.Sprintf(`{"id":%d}`, 100+i))
+	}
+	s.installation = strings.Replace(strings.Replace(s.installation, "count\":1", "count\":101", 1), "]}", ","+strings.Join(rows, ",")+"]}", 1)
+	s.secondInstall = `{"total_count":101,"installations":[{"id":10}]}`
+	_, err := c.Installation(t.Context(), p.Principal)
+	want(t, err, ErrUnavailable)
 }

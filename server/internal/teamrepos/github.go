@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -172,8 +173,9 @@ func unambiguousJSON(data []byte) bool {
 }
 
 type githubAccount struct {
-	ID   int64
-	Type string
+	Login string
+	ID    int64
+	Type  string
 }
 
 type githubInstallation struct {
@@ -216,6 +218,8 @@ func (c *GitHubCatalog) personalInstallation(ctx context.Context, r GitHubRegist
 	if user.ID != r.AccountID || user.Type != "User" {
 		return githubInstallation{}, ErrDenied
 	}
+	seen := make(map[int64]bool)
+	var match githubInstallation
 	total := -1
 	for page := 1; ; page++ {
 		var list struct {
@@ -231,14 +235,18 @@ func (c *GitHubCatalog) personalInstallation(ctx context.Context, r GitHubRegist
 		}
 		total = *list.Total
 		for _, i := range list.Installations {
-			if !validID(i.ID) {
+			if !validID(i.ID) || seen[i.ID] {
 				return githubInstallation{}, ErrUnavailable
 			}
+			seen[i.ID] = true
 			if i.ID == r.InstallationID {
-				return i, nil
+				match = i
 			}
 		}
 		if !more {
+			if match.ID != 0 {
+				return match, nil
+			}
 			return githubInstallation{}, ErrDenied
 		}
 	}
@@ -302,30 +310,38 @@ func (c *GitHubCatalog) access(ctx context.Context, p Principal) (Installation, 
 	return i, token, nil
 }
 
-func (c *GitHubCatalog) walk(ctx context.Context, p Principal, page int, visit func(Repository), done func() bool) (string, error) {
-	_, token, err := c.access(ctx, p)
-	if err != nil {
-		return "", err
-	}
-	return c.walkWithToken(ctx, p, token, page, visit, done)
+type githubRepository struct {
+	ID          int64
+	Name        string
+	FullName    string `json:"full_name"`
+	Owner       githubAccount
+	Permissions *struct{ Pull bool }
 }
 
+func (r githubRepository) path() string { return "/repos/" + r.FullName }
+
+var ownerSegment = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+var repoSegment = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
 // A public repository may be visible outside the selected installation.
-func (c *GitHubCatalog) walkWithToken(ctx context.Context, p Principal, token string, page int, visit func(Repository), done func() bool) (string, error) {
+// Authorization scans every page, even after a match, to reject inconsistent listings.
+func (c *GitHubCatalog) walkWithToken(ctx context.Context, p Principal, token string, searchPage int, visit func(githubRepository)) (string, error) {
 	path := "/user/installations/" + strconv.FormatInt(p.InstallationID, 10) + "/repositories"
 	if p.Source == Organization {
 		path = "/installation/repositories"
 	}
 	seen := make(map[int64]bool)
+	names := make(map[string]bool)
+	kind := "User"
+	if p.Source == Organization {
+		kind = "Organization"
+	}
+	login := ""
 	total := -1
-	for ; ; page++ {
+	for page := 1; ; page++ {
 		var list struct {
 			Total        *int `json:"total_count"`
-			Repositories []struct {
-				ID    int64
-				Name  string
-				Owner githubAccount
-			}
+			Repositories []githubRepository
 		}
 		if err := c.get(ctx, paged(path, page), token, &list); err != nil {
 			return "", err
@@ -336,19 +352,23 @@ func (c *GitHubCatalog) walkWithToken(ctx context.Context, p Principal, token st
 		}
 		total = *list.Total
 		for _, repo := range list.Repositories {
-			if !validID(repo.ID) || !validID(repo.Owner.ID) || strings.TrimSpace(repo.Name) == "" || seen[repo.ID] {
+			name := strings.ToLower(repo.Name)
+			if !validID(repo.ID) || !validID(repo.Owner.ID) || !ownerSegment.MatchString(repo.Owner.Login) || !repoSegment.MatchString(repo.Name) || name == "." || name == ".." || repo.FullName != repo.Owner.Login+"/"+repo.Name || seen[repo.ID] || names[name] {
 				return "", ErrUnavailable
 			}
-			if repo.Owner.ID != p.AccountID {
+			if repo.Owner.ID != p.AccountID || repo.Owner.Type != kind || login != "" && login != repo.Owner.Login {
 				return "", ErrDenied
 			}
-			seen[repo.ID] = true
-			visit(Repository{Scope: p.Scope, ID: repo.ID, Name: repo.Name})
+			login = repo.Owner.Login
+			seen[repo.ID], names[name] = true, true
+			if (searchPage == 0 || page == searchPage) && (repo.Permissions == nil || repo.Permissions.Pull) {
+				visit(repo)
+			}
 		}
 		if !more {
 			return "", nil
 		}
-		if done() {
+		if page == searchPage {
 			return strconv.Itoa(page + 1), nil
 		}
 	}
@@ -365,11 +385,15 @@ func (c *GitHubCatalog) Search(ctx context.Context, p Principal, q, cursor strin
 	}
 	q = strings.ToLower(strings.TrimSpace(q))
 	var result []Repository
-	next, err := c.walk(ctx, p, page, func(r Repository) {
+	_, token, err := c.access(ctx, p)
+	if err != nil {
+		return nil, "", err
+	}
+	next, err := c.walkWithToken(ctx, p, token, page, func(r githubRepository) {
 		if strings.Contains(strings.ToLower(r.Name), q) {
-			result = append(result, r)
+			result = append(result, Repository{Scope: p.Scope, ID: r.ID, Name: r.Name})
 		}
-	}, func() bool { return true })
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -384,51 +408,77 @@ func (c *GitHubCatalog) Repository(ctx context.Context, p Principal, id int64, o
 	if err != nil {
 		return Repository{}, err
 	}
-	return c.repositoryWithToken(ctx, p, id, token)
-}
-
-func (c *GitHubCatalog) repositoryWithToken(ctx context.Context, p Principal, id int64, token string) (Repository, error) {
-	var match Repository
-	_, err := c.walkWithToken(ctx, p, token, 1, func(r Repository) {
-		if r.ID == id {
-			match = r
-		}
-	}, func() bool { return match.ID != 0 })
+	r, err := c.repositoryWithToken(ctx, p, id, token)
 	if err != nil {
 		return Repository{}, err
 	}
+	return Repository{Scope: p.Scope, ID: r.ID, Name: r.Name}, nil
+}
+
+func (c *GitHubCatalog) checkRepository(ctx context.Context, token string, listed githubRepository) error {
+	var repo githubRepository
+	if err := c.get(ctx, listed.path(), token, &repo); err != nil {
+		return err
+	}
+	if repo.ID != listed.ID || repo.Owner != listed.Owner || repo.Name != listed.Name || repo.FullName != listed.FullName || repo.Permissions == nil || !repo.Permissions.Pull {
+		return ErrDenied
+	}
+	return nil
+}
+
+func (c *GitHubCatalog) repositoryWithToken(ctx context.Context, p Principal, id int64, token string) (githubRepository, error) {
+	var match githubRepository
+	_, err := c.walkWithToken(ctx, p, token, 0, func(r githubRepository) {
+		if r.ID == id {
+			match = r
+		}
+	})
+	if err != nil {
+		return githubRepository{}, err
+	}
 	if match.ID == 0 {
-		return Repository{}, ErrDenied
+		return githubRepository{}, ErrDenied
+	}
+	if err = c.checkRepository(ctx, token, match); err != nil {
+		return githubRepository{}, err
 	}
 	return match, nil
 }
 
 func (c *GitHubCatalog) readableBatch(ctx context.Context, p Principal, ids []int64, skipDenied bool) ([]int64, error) {
-	found := make(map[int64]bool, len(ids))
+	found := make(map[int64]githubRepository, len(ids))
 	for _, id := range ids {
 		if !validID(id) {
 			return nil, ErrDenied
 		}
-		found[id] = false
+		found[id] = githubRepository{}
 	}
-	remaining := len(found)
-	_, err := c.walk(ctx, p, 1, func(r Repository) {
-		if _, ok := found[r.ID]; ok {
-			found[r.ID] = true
-			remaining--
-		}
-	}, func() bool { return remaining == 0 })
+	_, token, err := c.access(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	if remaining != 0 && !skipDenied {
-		return nil, ErrDenied
+	_, err = c.walkWithToken(ctx, p, token, 0, func(r githubRepository) {
+		if _, ok := found[r.ID]; ok {
+			found[r.ID] = r
+		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	var result []int64
 	for _, id := range ids {
-		if found[id] {
-			result = append(result, id)
+		r := found[id]
+		err = ErrDenied
+		if r.ID != 0 {
+			err = c.checkRepository(ctx, token, r)
 		}
+		if skipDenied && err == ErrDenied {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, id)
 	}
 	return result, nil
 }

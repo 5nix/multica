@@ -233,6 +233,8 @@ func teamRepoRequestAs(t *testing.T, user, id, query string, body any) *http.Req
 	return r
 }
 
+const personalRepoJSON = `{"id":101,"name":"First","full_name":"sample/First","owner":{"login":"sample","id":11,"type":"User"},"permissions":{"pull":true}}`
+
 type repoSettingsProvider struct {
 	t            *testing.T
 	status       int
@@ -270,7 +272,9 @@ func (p *repoSettingsProvider) RoundTrip(r *http.Request) (*http.Response, error
 			body = strings.Replace(body, `"all"`, `"selected"`, 1)
 		}
 	case "/user/installations/1/repositories":
-		body = `{"total_count":1,"repositories":[{"id":101,"name":"First","owner":{"id":11}}]}`
+		body = `{"total_count":1,"repositories":[` + personalRepoJSON + `]}`
+	case "/repos/sample/First":
+		body = personalRepoJSON
 	default:
 		p.t.Fatal("unexpected endpoint")
 	}

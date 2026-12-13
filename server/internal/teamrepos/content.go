@@ -48,14 +48,14 @@ func (s *Service) ReadFile(ctx context.Context, claim Claim, id int64, commit, p
 	if err != nil {
 		return nil, err
 	}
-	installation, token, err := c.fileAccess(ctx, a)
+	access, token, err := c.fileAccess(ctx, a)
 	if err != nil {
 		return nil, err
 	}
 	if err = s.confirm(ctx, a); err != nil {
 		return nil, err
 	}
-	data, err := c.readBlob(ctx, token, id, commit, parts)
+	data, err := c.readBlob(ctx, token, access.path, commit, parts)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func (s *Service) ReadFile(ctx context.Context, claim Claim, id int64, commit, p
 	if err != nil {
 		return nil, err
 	}
-	if current != installation {
+	if current != access {
 		return nil, ErrDenied
 	}
 	if err = s.confirm(ctx, a); err != nil {
@@ -75,37 +75,25 @@ func (s *Service) ReadFile(ctx context.Context, claim Claim, id int64, commit, p
 	return data, nil
 }
 
-func (c *GitHubCatalog) fileAccess(ctx context.Context, a authorization) (Installation, string, error) {
+type fileGrant struct {
+	installation Installation
+	path         string
+}
+
+func (c *GitHubCatalog) fileAccess(ctx context.Context, a authorization) (fileGrant, string, error) {
 	p := a.principal
 	i, token, err := c.access(ctx, p)
 	if err != nil {
-		return Installation{}, "", err
+		return fileGrant{}, "", err
 	}
 	if a.all && !i.All {
-		return Installation{}, "", ErrDenied
+		return fileGrant{}, "", ErrDenied
 	}
-	if _, err = c.repositoryWithToken(ctx, p, a.RepositoryID, token); err != nil {
-		return Installation{}, "", err
+	repo, err := c.repositoryWithToken(ctx, p, a.RepositoryID, token)
+	if err != nil {
+		return fileGrant{}, "", err
 	}
-	var repo struct {
-		ID          int64
-		Owner       githubAccount
-		Permissions *struct{ Pull bool }
-	}
-	if err = c.get(ctx, "/repositories/"+strconv.FormatInt(a.RepositoryID, 10), token, &repo); err != nil {
-		return Installation{}, "", err
-	}
-	kind := "User"
-	if p.Source == Organization {
-		kind = "Organization"
-	}
-	if repo.Permissions != nil && !repo.Permissions.Pull {
-		return Installation{}, "", ErrDenied
-	}
-	if repo.ID != a.RepositoryID || repo.Owner.ID != p.AccountID || repo.Owner.Type != kind {
-		return Installation{}, "", ErrDenied
-	}
-	return i, token, nil
+	return fileGrant{i, repo.path()}, token, nil
 }
 
 type treeEntry struct {
@@ -113,8 +101,8 @@ type treeEntry struct {
 	Size                  *int
 }
 
-func (c *GitHubCatalog) readBlob(ctx context.Context, token string, id int64, commit string, parts []string) ([]byte, error) {
-	prefix := "/repositories/" + strconv.FormatInt(id, 10) + "/git/"
+func (c *GitHubCatalog) readBlob(ctx context.Context, token, repoPath, commit string, parts []string) ([]byte, error) {
+	prefix := repoPath + "/git/"
 	var object struct {
 		SHA  string
 		Tree struct{ SHA string }

@@ -20,7 +20,7 @@ type personalRepoRemote struct {
 }
 
 func (p *personalRepoRemote) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !strings.HasPrefix(r.URL.Path, "/repositories/") {
+	if !strings.HasPrefix(r.URL.Path, "/repos/sample/First/git/") {
 		return p.repoSettingsProvider.RoundTrip(r)
 	}
 	if r.URL.Host != "api.github.com" || r.Header.Get("Authorization") != "Bearer fixture-user" || r.Method != http.MethodGet {
@@ -30,13 +30,11 @@ func (p *personalRepoRemote) RoundTrip(r *http.Request) (*http.Response, error) 
 	const blob = "ce013625030ba8dba906f756967f9e9ca394464a"
 	var body string
 	switch r.URL.Path {
-	case "/repositories/101":
-		body = `{"id":101,"owner":{"id":11,"type":"User"},"permissions":{"pull":true}}`
-	case "/repositories/101/git/commits/" + personalCommit:
+	case "/repos/sample/First/git/commits/" + personalCommit:
 		body = `{"sha":"` + personalCommit + `","tree":{"sha":"` + tree + `"}}`
-	case "/repositories/101/git/trees/" + tree:
+	case "/repos/sample/First/git/trees/" + tree:
 		body = `{"sha":"` + tree + `","truncated":false,"tree":[{"type":"blob","mode":"100644","path":"sample","size":6,"sha":"` + blob + `"}]}`
-	case "/repositories/101/git/blobs/" + blob:
+	case "/repos/sample/First/git/blobs/" + blob:
 		body = `{"sha":"` + blob + `","size":6,"encoding":"base64","content":"aGVsbG8K"}`
 		if p.onBlob != nil {
 			p.onBlob()
