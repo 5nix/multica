@@ -162,6 +162,15 @@ func TestTeamOutputPrivacySharedChat(t *testing.T) {
 	})
 }
 
+func readChatTaskAttachment(t *testing.T, agent, task, file string, want int) {
+	t.Helper()
+	req := newRequestAs(testUserID, http.MethodGet, "/api/attachments/"+file, nil)
+	req.Header.Set("X-Actor-Source", "task_token")
+	req.Header.Set("X-Agent-ID", agent)
+	req.Header.Set("X-Task-ID", task)
+	testutil.Call(t, testHandler.GetAttachmentByID, withURLParam(req, "id", file)).Want(want)
+}
+
 func TestTeamOutputPrivacyChatTaskToken(t *testing.T) {
 	f := newFallbackChat(t, false)
 	useThumbnailTestStorage(t)
@@ -169,17 +178,11 @@ func TestTeamOutputPrivacyChatTaskToken(t *testing.T) {
 	other := dbfx.ChatSession(t, f.agent, testutil.Cols{"creator_id": testUserID})
 	foreign := seedRunningChatTask(t, f.agent, other)
 	file := seedAgentChatAttachment(t, f.agent, f.session, own)
-	read := func(task string) *testutil.Response {
-		req := newRequestAs(testUserID, http.MethodGet, "/api/attachments/"+file, nil)
-		req.Header.Set("X-Actor-Source", "task_token")
-		req.Header.Set("X-Agent-ID", f.agent)
-		req.Header.Set("X-Task-ID", task)
-		return testutil.Call(t, testHandler.GetAttachmentByID, withURLParam(req, "id", file))
-	}
-	read(own).Want(200)
-	read(foreign).Want(404)
+	readChatTaskAttachment(t, f.agent, own, file, 200)
+	readChatTaskAttachment(t, f.agent, foreign, file, 404)
+	readChatTaskAttachment(t, testUserID, own, file, 404)
 	dbfx.Exec(t, "UPDATE agent_task_queue SET status='completed', completed_at=now() WHERE id=$1", own)
-	read(own).Want(404)
+	readChatTaskAttachment(t, f.agent, own, file, 404)
 }
 
 func TestTeamOutputPrivacyIssueAttachmentBoundary(t *testing.T) {
@@ -202,4 +205,94 @@ func TestTeamOutputPrivacyIssueAttachmentBoundary(t *testing.T) {
 	req.Header.Set("X-User-ID", uuidToString(f.member.UserID))
 	req.URL.RawQuery = "issue_id=" + issue.ID + "&chat_session_id=" + f.session
 	testutil.Call(t, testHandler.UploadFile, req).Want(http.StatusBadRequest)
+}
+
+func TestTeamOutputPrivacyChatAttachmentTurns(t *testing.T) {
+	f, session, first := newFallbackQueueChat(t)
+	store := useThumbnailTestStorage(t)
+	draft := func(name string) string {
+		t.Helper()
+		id := seedPreviewAttachment(t, store, "chat/"+name, name, "text/plain", []byte(name))
+		dbfx.Exec(t, "UPDATE attachment SET chat_session_id=$2 WHERE id=$1", id, session)
+		return id
+	}
+	read := func(task, file string, want int) {
+		t.Helper()
+		readChatTaskAttachment(t, f.agent, task, file, want)
+	}
+	oldInput := draft("first.txt")
+	dbfx.Exec(t, "UPDATE attachment SET chat_message_id=(SELECT id FROM chat_message WHERE task_id=$2 AND role='user') WHERE id=$1", oldInput, first.id)
+	f.deliver(t, first, f.backup, false)
+	if _, err := testHandler.TaskService.StartTask(t.Context(), parseUUID(first.id)); err != nil {
+		t.Fatal(err)
+	}
+	oldOutput := seedAgentChatAttachment(t, f.agent, session, first.id)
+	read(first.id, oldInput, 200)
+	read(first.id, oldOutput, 200)
+	if _, err := testHandler.TaskService.CompleteTask(t.Context(), parseUUID(first.id), completeResult(t, "first reply"), "backup-session", "/tmp/backup-chat", "", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	f.recoverPrimary(t)
+	input := draft("second.txt")
+	second := sendChatGuidance(t, session, map[string]any{"content": "second turn", "attachment_ids": []string{input}})
+	f.deliver(t, nativeFallbackTask{id: second.TaskID}, f.primary, true)
+	read(second.TaskID, input, 200)
+	if _, err := testHandler.TaskService.StartTask(t.Context(), parseUUID(second.TaskID), service.TaskStartCapabilities{Supplement: true}); err != nil {
+		t.Fatal(err)
+	}
+	output := seedAgentChatAttachment(t, f.agent, session, second.TaskID)
+	guidance := draft("guidance.txt")
+	sent := sendChatGuidance(t, session, map[string]any{"steer": true, "content": "more detail", "attachment_ids": []string{guidance}})
+	if !sent.Steered || sent.TaskID != second.TaskID {
+		t.Fatal("expected guidance on the running primary turn")
+	}
+	for _, file := range []string{input, output, guidance} {
+		read(second.TaskID, file, 200)
+		read(first.id, file, 404)
+	}
+	read(first.id, oldOutput, 404)
+	read(second.TaskID, oldOutput, 404)
+	read(second.TaskID, oldInput, 404)
+	read(second.TaskID, draft("unsent.txt"), 404)
+	history := draft("history.txt")
+	message := dbfx.Insert(t, "chat_message", testutil.Cols{"chat_session_id": session, "role": "user", "content": "earlier context"})
+	dbfx.Exec(t, "UPDATE attachment SET chat_message_id=$2 WHERE id=$1", history, message)
+	read(second.TaskID, history, 404)
+	other := dbfx.ChatSession(t, f.agent)
+	dbfx.Exec(t, "UPDATE chat_message SET chat_session_id=$2 WHERE id=$1", second.MessageID, other)
+	read(second.TaskID, input, 404)
+	dbfx.Exec(t, "UPDATE chat_message SET chat_session_id=$2 WHERE id=$1", second.MessageID, session)
+	read(second.TaskID, input, 200)
+	dbfx.Exec(t, "UPDATE attachment SET uploader_id=$2 WHERE id=$1", output, testUserID)
+	read(second.TaskID, output, 404)
+	dbfx.Exec(t, "UPDATE agent_task_queue SET chat_input_task_id=$2 WHERE id=$1", second.TaskID, first.id)
+	read(second.TaskID, oldInput, 404)
+	read(second.TaskID, input, 404)
+	dbfx.Exec(t, "UPDATE agent_task_queue SET chat_input_task_id=NULL WHERE id=$1", second.TaskID)
+	read(second.TaskID, input, 404)
+	dbfx.Exec(t, "UPDATE agent_task_queue SET chat_input_task_id=id, context='{\"chat_input_actor_type\":\"agent\"}' WHERE id=$1", second.TaskID)
+	read(second.TaskID, input, 404)
+}
+
+func TestTeamOutputPrivacyChatAttachmentRetry(t *testing.T) {
+	f, session, first := newFallbackQueueChat(t)
+	store := useThumbnailTestStorage(t)
+	input := seedPreviewAttachment(t, store, "chat/retry.txt", "retry.txt", "text/plain", []byte("input"))
+	dbfx.Exec(t, "UPDATE attachment SET chat_session_id=$2, chat_message_id=(SELECT id FROM chat_message WHERE task_id=$3 AND role='user') WHERE id=$1", input, session, first.id)
+	output := seedAgentChatAttachment(t, f.agent, session, first.id)
+	dbfx.Exec(t, "UPDATE agent_task_queue SET status='failed', completed_at=now() WHERE id=$1", first.id)
+	retry, err := testHandler.Queries.CreateRetryTask(t.Context(), db.CreateRetryTaskParams{ID: parseUUID(first.id)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbfx.Exec(t, "UPDATE agent_task_queue SET status='running', started_at=now() WHERE id=$1", retry.ID)
+	read := func(file string, want int) {
+		t.Helper()
+		readChatTaskAttachment(t, f.agent, uuidToString(retry.ID), file, want)
+	}
+	read(input, 200)
+	read(output, 404)
+	dbfx.Exec(t, "UPDATE agent_task_queue SET retry_of_task_id=NULL WHERE id=$1", retry.ID)
+	read(input, 404)
 }
