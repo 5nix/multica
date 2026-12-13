@@ -77,7 +77,7 @@ func TestTeamFallbackClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			direct := <-bodies
-			assertFailureClaim(t, direct, Task{StartClaimSupported: report.kind == terminalTaskReportFail && report.runtimeID != "", RuntimeID: report.runtimeID, DispatchedAt: report.dispatchedAt})
+			assertTerminalClaim(t, direct, Task{StartClaimSupported: report.runtimeID != "", RuntimeID: report.runtimeID, DispatchedAt: report.dispatchedAt})
 			if tc.change == nil || tc.name == "scratch" || tc.name == "release only" || tc.name == "different claim" {
 				want := map[string]any{"runtime_id": "runtime", "dispatched_at": "2026-01-02T03:04:05.123456+08:00", "process_stopped": true, "writer_released": true}
 				if tc.name == "scratch" {
@@ -133,7 +133,7 @@ func TestTeamFallbackClient(t *testing.T) {
 	}
 }
 
-func assertFailureClaim(t *testing.T, body map[string]any, task Task) {
+func assertTerminalClaim(t *testing.T, body map[string]any, task Task) {
 	t.Helper()
 	runtime, hasRuntime := body["runtime_id"]
 	dispatch, hasDispatch := body["dispatched_at"]
@@ -171,8 +171,79 @@ func TestTeamFallbackUntrackedFailureReplay(t *testing.T) {
 		t.Fatalf("pending=%d delivered=%d requests=%d", pending, delivered, len(bodies))
 	}
 	direct, replay := <-bodies, <-bodies
-	assertFailureClaim(t, direct, task)
+	assertTerminalClaim(t, direct, task)
 	if _, ok := direct["execution_release"]; ok || !reflect.DeepEqual(replay, direct) {
 		t.Fatalf("direct=%v replay=%v", direct, replay)
+	}
+}
+
+func TestTeamFallbackCompletionReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		legacy, reject bool
+	}{
+		{name: "stale acknowledgement"},
+		{name: "legacy record", legacy: true},
+		{name: "quarantine", reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := Task{ID: "task", StartClaimSupported: !tc.legacy, RuntimeID: "runtime", DispatchedAt: "2026-01-02T03:04:05.123456+08:00"}
+			var requests []map[string]any
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				requests = append(requests, body)
+				paths = append(paths, req.URL.Path)
+				if req.URL.Path == "/api/daemon/tasks/task/complete" && (len(requests) < 3 || tc.reject) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":"ignored"}`))
+			}))
+			defer srv.Close()
+			cfg := Config{WorkspacesRoot: t.TempDir(), ServerBaseURL: srv.URL}
+			now := time.Now()
+			d := &Daemon{client: NewClient(srv.URL), logger: slog.Default(), terminalReports: newTerminalReportStore(cfg), terminalReportNow: func() time.Time { return now }}
+			d.reportTaskResult(t.Context(), task, TaskResult{Status: "completed", Comment: "result", SessionID: "session"}, d.logger)
+			d.terminalReports = newTerminalReportStore(cfg)
+			if pending, delivered := d.replayPendingTerminalReports(t.Context()); pending != 1 || delivered != 0 {
+				t.Fatalf("second rejection: pending=%d delivered=%d", pending, delivered)
+			}
+			now = now.Add(terminalReportPermanentRejectionAge)
+			wantDelivered := 1
+			if tc.reject {
+				wantDelivered = 0
+			}
+			if pending, delivered := d.replayPendingTerminalReports(t.Context()); pending != 0 || delivered != wantDelivered {
+				t.Fatalf("final attempt: pending=%d delivered=%d", pending, delivered)
+			}
+			if pending, delivered := d.replayPendingTerminalReports(t.Context()); pending != 0 || delivered != 0 {
+				t.Fatalf("pending=%d delivered=%d", pending, delivered)
+			}
+			srv.Close()
+			want := 3
+			if tc.reject {
+				want++
+			}
+			if len(requests) != want {
+				t.Fatalf("paths=%v", paths)
+			}
+			for i, body := range requests {
+				assertTerminalClaim(t, body, task)
+				if _, ok := body["execution_release"]; ok {
+					t.Fatalf("unexpected release: %v", body)
+				}
+				if i < 3 {
+					if paths[i] != "/api/daemon/tasks/task/complete" || body["output"] != "result" || body["session_id"] != "session" || !reflect.DeepEqual(body, requests[0]) {
+						t.Fatalf("completion %d: %v", i, body)
+					}
+				} else if paths[i] != "/api/daemon/tasks/task/fail" {
+					t.Fatalf("compensation: %v", paths)
+				}
+			}
+		})
 	}
 }

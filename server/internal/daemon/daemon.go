@@ -7162,8 +7162,7 @@ func (d *Daemon) reportTaskResult(ctx context.Context, task Task, result TaskRes
 	}
 }
 
-// Keep the original claim even for completions in case quarantine later
-// requires a compensating failure. The completion request itself is unchanged.
+// Capture the original claim once for direct delivery, replay and compensation.
 func (d *Daemon) reportClaimedTask(ctx context.Context, task Task, report terminalTaskReport) error {
 	report.taskID = task.ID
 	if task.StartClaimSupported && strings.TrimSpace(task.RuntimeID) != "" {
@@ -7268,7 +7267,7 @@ func (d *Daemon) sendTerminalTaskReport(ctx context.Context, report terminalTask
 	}
 	switch report.kind {
 	case terminalTaskReportComplete:
-		return d.client.completeTaskWithRetrySchedule(ctx, report.taskID, report.output, report.branchName, report.sessionID, report.workDir, report.sessionRolloutMissing, report.retiredSessionID, report.durableWorkDir, schedule)
+		return d.client.completeTaskWithRetrySchedule(ctx, report, schedule)
 	case terminalTaskReportFail:
 		return d.client.failTaskWithRetrySchedule(ctx, report, schedule)
 	default:

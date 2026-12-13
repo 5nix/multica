@@ -439,11 +439,38 @@ func (s *terminalReportStore) recoverTempFiles(entries []os.DirEntry) error {
 	return errors.Join(errs...)
 }
 
+// A replay snapshot can outlive its file. Under the store lock, verify that
+// the task ID still names the same claim and payload before changing it.
+func (s *terminalReportStore) matchingRecord(item pendingTerminalTaskReport) (persistedTerminalTaskReport, error) {
+	if item.fileName != terminalReportFileName(item.report.taskID) {
+		return persistedTerminalTaskReport{}, errors.New("terminal report does not match task id")
+	}
+	body, err := os.ReadFile(filepath.Join(s.dir, item.fileName))
+	if err != nil {
+		return persistedTerminalTaskReport{}, fmt.Errorf("read terminal report: %w", err)
+	}
+	record, err := decodePersistedTerminalReport(body)
+	if err != nil {
+		return persistedTerminalTaskReport{}, fmt.Errorf("decode terminal report: %w", err)
+	}
+	report, err := record.terminalReport()
+	if err != nil {
+		return persistedTerminalTaskReport{}, fmt.Errorf("validate terminal report: %w", err)
+	}
+	if !sameTerminalReport(report, item.report) {
+		return persistedTerminalTaskReport{}, errors.New("terminal report no longer matches queued payload")
+	}
+	return record, nil
+}
+
 func (s *terminalReportStore) acknowledge(item pendingTerminalTaskReport) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if item.fileName != terminalReportFileName(item.report.taskID) {
-		return errors.New("terminal report acknowledgement does not match task id")
+	if _, err := s.matchingRecord(item); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	}
 	path := filepath.Join(s.dir, item.fileName)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -485,20 +512,9 @@ func (s *terminalReportStore) recordPermanentRejection(item pendingTerminalTaskR
 		return false, err
 	}
 	path := filepath.Join(s.dir, item.fileName)
-	body, err := os.ReadFile(path)
+	record, err := s.matchingRecord(item)
 	if err != nil {
-		return false, fmt.Errorf("read rejected terminal report: %w", err)
-	}
-	record, err := decodePersistedTerminalReport(body)
-	if err != nil {
-		return false, fmt.Errorf("decode rejected terminal report: %w", err)
-	}
-	report, err := record.terminalReport()
-	if err != nil {
-		return false, fmt.Errorf("validate rejected terminal report: %w", err)
-	}
-	if item.fileName != terminalReportFileName(report.taskID) || !sameTerminalReport(report, item.report) {
-		return false, errors.New("rejected terminal report no longer matches queued payload")
+		return false, err
 	}
 
 	now = now.UTC()
@@ -532,7 +548,7 @@ func (s *terminalReportStore) recordPermanentRejection(item pendingTerminalTaskR
 			return false, fmt.Errorf("existing failed terminal report is unreadable: %w", decodeErr)
 		}
 		existingReport, decodeErr := existing.terminalReport()
-		if decodeErr != nil || !sameTerminalReport(existingReport, report) {
+		if decodeErr != nil || !sameTerminalReport(existingReport, item.report) {
 			return false, errors.New("failed terminal report conflicts with queued payload")
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

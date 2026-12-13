@@ -559,31 +559,15 @@ func lockFailureReport(ctx context.Context, q *db.Queries, id pgtype.UUID, repor
 		}
 		runtime, stamp = release.RuntimeID, release.DispatchedAt
 	}
-	runtimeID, err := util.ParseUUID(runtime)
-	if err != nil {
-		return ErrClaimGenerationSuperseded
-	}
-	at, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil {
-		return ErrClaimGenerationSuperseded
-	}
-	if release != nil {
-		releasedAt, err := time.Parse(time.RFC3339Nano, release.DispatchedAt)
-		if err != nil || !releasedAt.Equal(at) || release.RuntimeID != runtime {
-			return ErrClaimGenerationSuperseded
-		}
-	}
-	current, err := q.LockFailureDispatch(ctx, db.LockFailureDispatchParams{
-		ID: id, RuntimeID: runtimeID, DispatchedAt: pgtype.Timestamptz{Time: at, Valid: true},
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrClaimGenerationSuperseded
-	}
+	current, err := lockTerminalDispatch(ctx, q, id, runtime, stamp)
 	if err != nil {
 		return err
 	}
-	if !current.DispatchedAt.Time.Equal(at) || (release != nil && current.Status != "running") {
-		return ErrClaimGenerationSuperseded
+	if release != nil {
+		releasedAt, err := time.Parse(time.RFC3339Nano, release.DispatchedAt)
+		if err != nil || !releasedAt.Equal(current.DispatchedAt.Time) || release.RuntimeID != runtime || current.Status != "running" {
+			return ErrClaimGenerationSuperseded
+		}
 	}
 	// Preserve the path already pinned by the execution. A contradictory
 	// terminal path can record failure but cannot authorize another attempt.

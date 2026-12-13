@@ -5183,6 +5183,38 @@ func (s *TaskService) CompleteTask(ctx context.Context, taskID pgtype.UUID, resu
 // must only run them when transitioned is true; a replay against an already
 // terminal task is still an idempotent success but must not emit them again.
 func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgtype.UUID, result []byte, sessionID, workDir, branchName string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string) (*db.AgentTaskQueue, bool, error) {
+	return s.CompleteReportedTask(ctx, taskID, TerminalDispatch{}, result, sessionID, workDir, branchName, sessionRolloutMissing, retiredSessionID, durableWorkDir)
+}
+
+// TerminalDispatch identifies a daemon report without adding transport data
+// to the stored task result. Older daemons omit both fields.
+type TerminalDispatch struct {
+	RuntimeID    string `json:"runtime_id,omitempty"`
+	DispatchedAt string `json:"dispatched_at,omitempty"`
+}
+
+func lockTerminalDispatch(ctx context.Context, q *db.Queries, id pgtype.UUID, runtime, stamp string) (db.LockFailureDispatchRow, error) {
+	var zero db.LockFailureDispatchRow
+	runtimeID, err := util.ParseUUID(runtime)
+	if err != nil {
+		return zero, ErrClaimGenerationSuperseded
+	}
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil || at.Nanosecond()%1000 != 0 {
+		return zero, ErrClaimGenerationSuperseded
+	}
+	current, err := q.LockFailureDispatch(ctx, db.LockFailureDispatchParams{
+		ID: id, RuntimeID: runtimeID, DispatchedAt: pgtype.Timestamptz{Time: at, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !current.DispatchedAt.Time.Equal(at)) {
+		return zero, ErrClaimGenerationSuperseded
+	}
+	return current, err
+}
+
+// CompleteReportedTask verifies the original delivery under the terminal
+// transaction lock, before recording output or updating session pointers.
+func (s *TaskService) CompleteReportedTask(ctx context.Context, taskID pgtype.UUID, dispatch TerminalDispatch, result []byte, sessionID, workDir, branchName string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string) (*db.AgentTaskQueue, bool, error) {
 	var task db.AgentTaskQueue
 	var change *qoderIssueChange
 	// chatAssistantMsg is the single assistant outcome row written for a chat
@@ -5193,6 +5225,11 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 	if err := s.runInTx(ctx, func(qtx *db.Queries) error {
 		if err := lockChatSessionForTaskWrite(ctx, qtx, taskID); err != nil {
 			return err
+		}
+		if dispatch != (TerminalDispatch{}) {
+			if _, err := lockTerminalDispatch(ctx, qtx, taskID, dispatch.RuntimeID, dispatch.DispatchedAt); err != nil {
+				return err
+			}
 		}
 		t, err := qtx.CompleteAgentTask(ctx, db.CompleteAgentTaskParams{
 			ID:                    taskID,
@@ -5260,8 +5297,8 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 		// … WHERE status = 'running' returns no rows in that case.
 		// Treat it as an idempotent success — same pattern as CancelTask.
 		if existing, lookupErr := s.Queries.GetAgentTask(ctx, taskID); lookupErr == nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				slog.Info("complete task: already finalized",
+			if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrClaimGenerationSuperseded) {
+				slog.Info("complete task: already finalized or superseded",
 					"task_id", util.UUIDToString(taskID),
 					"current_status", existing.Status,
 					"agent_id", util.UUIDToString(existing.AgentID),

@@ -594,3 +594,28 @@ func TestRunBatchPollerReleasesSlotAfterTerminalRetryExhaustion(t *testing.T) {
 		t.Fatalf("pending reports = %+v, want only exhausted task t1", items)
 	}
 }
+
+func TestTerminalReportLateAcknowledgementPreservesNewClaim(t *testing.T) {
+	store := newTerminalReportStore(Config{WorkspacesRoot: t.TempDir()})
+	report := terminalTaskReport{kind: terminalTaskReportComplete, taskID: "task", runtimeID: "runtime", dispatchedAt: "2026-01-02T03:04:05Z"}
+	if err := store.enqueue(report); err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.list()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items=%v err=%v", items, err)
+	}
+	old := items[0]
+	if err := store.acknowledge(old); err != nil {
+		t.Fatal(err)
+	}
+	report.dispatchedAt = "2026-01-02T03:04:06Z"
+	if err := store.enqueue(report); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.acknowledge(old)
+	items, err = store.list()
+	if err != nil || len(items) != 1 || items[0].report != report {
+		t.Fatalf("new claim lost: items=%v err=%v", items, err)
+	}
+}

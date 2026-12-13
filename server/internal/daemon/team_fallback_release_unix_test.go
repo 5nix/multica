@@ -108,7 +108,7 @@ done
 			default:
 				t.Fatal("missing failure report")
 			}
-			assertFailureClaim(t, body, task)
+			assertTerminalClaim(t, body, task)
 			if result.WorkDir == "" || body["work_dir"] != result.WorkDir || body["no_tool_calls_started"] != true {
 				t.Fatalf("work dir = %q, failure report = %v", result.WorkDir, body)
 			}
