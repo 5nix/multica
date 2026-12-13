@@ -327,6 +327,12 @@ func (s *Service) Finish(ctx context.Context, scope Scope, token string, confirm
 }
 
 func (s *Service) readable(ctx context.Context, p Principal, ids []int64, skipDenied bool) ([]int64, error) {
+	// An installation listing can validate the entire selection in one pass.
+	if batch, ok := s.github.(interface {
+		readableBatch(context.Context, Principal, []int64, bool) ([]int64, error)
+	}); ok && len(ids) > 0 {
+		return batch.readableBatch(ctx, p, ids, skipDenied)
+	}
 	var valid []int64
 	for _, id := range ids {
 		err := s.check(ctx, p, id, Read)

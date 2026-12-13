@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -41,21 +42,7 @@ func TestTeamReposManagement(t *testing.T) {
 	}
 	const base = "/api/team/v1/repositories"
 	request := func(user, id, query string, body any) *http.Request {
-		t.Helper()
-		method, path := "GET", base
-		if body != nil {
-			method = "PUT"
-		}
-		if id != "" {
-			path += "/" + id
-		}
-		r := withURLParam(newRequestAs(user, method, path+query, body), "installationId", id)
-		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": user, "sid": "example", "exp": time.Now().Add(time.Hour).Unix()}).SignedString(auth.JWTSecret())
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.AddCookie(&http.Cookie{Name: auth.AuthCookieName, Value: token})
-		return r
+		return teamRepoRequestAs(t, user, id, query, body)
 	}
 	call := func(r *http.Request) *testutil.Response {
 		t.Helper()
@@ -223,6 +210,103 @@ func TestTeamReposSynthetic(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = c.Write(t.Context(), teamrepos.Binding{}, teamrepos.Push); !errors.Is(err, teamrepos.ErrDenied) {
+		t.Fatal(err)
+	}
+}
+
+func teamRepoRequestAs(t *testing.T, user, id, query string, body any) *http.Request {
+	const base = "/api/team/v1/repositories"
+	t.Helper()
+	method, path := "GET", base
+	if body != nil {
+		method = "PUT"
+	}
+	if id != "" {
+		path += "/" + id
+	}
+	r := withURLParam(newRequestAs(user, method, path+query, body), "installationId", id)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": user, "sid": "example", "exp": time.Now().Add(time.Hour).Unix()}).SignedString(auth.JWTSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.AddCookie(&http.Cookie{Name: auth.AuthCookieName, Value: token})
+	return r
+}
+
+type repoSettingsProvider struct {
+	t      *testing.T
+	status int
+	calls  int
+}
+
+func (p *repoSettingsProvider) UserToken(context.Context, teamrepos.GitHubRegistration) (string, error) {
+	return "fixture-user", nil
+}
+func (p *repoSettingsProvider) AppJWT(context.Context, teamrepos.GitHubRegistration) (string, error) {
+	p.t.Fatal("unexpected app credential")
+	return "", teamrepos.ErrDenied
+}
+func (p *repoSettingsProvider) InstallationToken(context.Context, teamrepos.GitHubRegistration) (string, error) {
+	p.t.Fatal("unexpected installation credential")
+	return "", teamrepos.ErrDenied
+}
+func (p *repoSettingsProvider) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.calls++
+	if r.URL.Host != "api.github.com" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer fixture-user" {
+		p.t.Fatal("unexpected request")
+	}
+	var body string
+	switch r.URL.Path {
+	case "/user":
+		body = `{"id":11,"type":"User"}`
+	case "/user/installations":
+		body = `{"total_count":1,"installations":[{"id":1,"app_id":7,"account":{"id":11,"type":"User"},"repository_selection":"all","suspended_at":null,"permissions":{"contents":"read"}}]}`
+	case "/user/installations/1/repositories":
+		body = `{"total_count":1,"repositories":[{"id":101,"name":"First","owner":{"id":11}}]}`
+	default:
+		p.t.Fatal("unexpected endpoint")
+	}
+	return &http.Response{StatusCode: p.status, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestTeamReposGitHubCatalog(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	owner := createPlainMember(t, uuid.NewString()+"@multica.test")
+	provider := &repoSettingsProvider{t: t, status: 200}
+	scope := teamrepos.Scope{Workspace: testWorkspaceID, Source: teamrepos.Personal, AccountID: 11, InstallationID: 1}
+	catalog, err := teamrepos.NewGitHubCatalog([]teamrepos.GitHubRegistration{{Principal: teamrepos.Principal{Scope: scope, User: owner}, Account: "sample", AppID: 7}}, provider, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := testHandler.TeamRepos
+	if err = testHandler.OpenTeamRepoCatalog(catalog, t.TempDir()+"/policies"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testHandler.TeamRepos.Close(); testHandler.TeamRepos = old })
+	call := func(user, id string, body any) *testutil.Response {
+		return testutil.Call(t, testHandler.TeamRepoRequest, teamRepoRequestAs(t, user, id, "", body))
+	}
+	withFeatureFlag(t, testHandler, featureflags.TeamRepos, false)
+	call(owner, "", nil).Want(404)
+	withFeatureFlag(t, testHandler, featureflags.TeamRepos, true)
+	call(testUserID, "1", nil).Want(404)
+	if provider.calls != 0 {
+		t.Fatal("unauthorized remote request")
+	}
+	call(owner, "1", nil).Want(200)
+	call(owner, "1", map[string]any{"change": "select", "version": 0, "ids": []int{101}}).Want(204)
+	call(owner, "1", map[string]any{"change": "enable", "version": 1}).Want(204)
+	provider.status = 429
+	call(owner, "1", map[string]any{"change": "disable", "version": 2}).Want(503)
+	provider.status = 200
+	var out struct{ Installations []repoSettings }
+	call(owner, "", nil).Want(200).JSON(&out)
+	if len(out.Installations) != 1 || !out.Installations[0].All || out.Installations[0].Version != 2 || !slices.Equal(out.Installations[0].Selected, []int64{101}) {
+		t.Fatal(out)
+	}
+	if _, err = testHandler.TeamRepos.Resolve(t.Context(), teamrepos.Claim{}, teamrepos.Read); !errors.Is(err, teamrepos.ErrDenied) {
 		t.Fatal(err)
 	}
 }

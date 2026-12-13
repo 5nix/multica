@@ -18,7 +18,7 @@ import (
 
 type TeamRepoAdapter struct {
 	h       *Handler
-	catalog *teamrepos.Synthetic
+	catalog teamrepos.Catalog
 	service *teamrepos.Service
 }
 
@@ -27,11 +27,20 @@ func (h *Handler) OpenTeamRepos(raw []byte, dir string) error {
 	if err != nil {
 		return err
 	}
+	return h.OpenTeamRepoCatalog(catalog, dir)
+}
+
+// OpenTeamRepoCatalog installs the settings provider during server startup.
+func (h *Handler) OpenTeamRepoCatalog(catalog teamrepos.Catalog, dir string) error {
+	if catalog == nil {
+		return teamrepos.ErrDenied
+	}
 	a := &TeamRepoAdapter{h: h, catalog: catalog}
-	a.service, err = teamrepos.NewLocal(a, catalog, dir)
+	service, err := teamrepos.NewLocal(a, catalog, dir)
 	if err != nil {
 		return err
 	}
+	a.service = service
 	h.TeamRepos = a
 	return nil
 }
@@ -74,6 +83,8 @@ type repoSettings struct {
 
 func teamRepoError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, teamrepos.ErrUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "repository provider unavailable")
 	case errors.Is(err, teamrepos.ErrExpand):
 		writeJSON(w, 409, map[string]string{"error": "installation expansion required", "reason_code": "github_installation_expansion_required"})
 	case errors.Is(err, teamrepos.ErrStale):
@@ -124,6 +135,9 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			policy, installation, err := a.service.Settings(ctx, scope)
+			if errors.Is(err, teamrepos.ErrDenied) {
+				continue
+			}
 			if err != nil {
 				teamRepoError(w, err)
 				return
@@ -168,7 +182,7 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		token, err := a.service.Begin(ctx, scope, *body.Version, body.Change, body.IDs)
 		if errors.Is(err, teamrepos.ErrExpand) {
-			// The local catalog has no external consent flow. Consume the pending intent.
+			// This endpoint has no external consent flow. Consume the pending intent.
 			if cancelErr := a.service.Finish(ctx, scope, token, false); cancelErr != nil {
 				err = cancelErr
 			}

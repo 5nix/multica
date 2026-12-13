@@ -49,8 +49,12 @@ func (s *Service) authorize(ctx context.Context, claim Claim, id int64, op Opera
 	if !v.All && !slices.Contains(v.Selected, id) {
 		return Binding{}, ErrDenied
 	}
-	if _, err = s.installation(ctx, p); err != nil {
+	installation, err := s.installation(ctx, p)
+	if err != nil {
 		return Binding{}, err
+	}
+	if v.All && !installation.All {
+		return Binding{}, ErrDenied
 	}
 	if err = s.check(ctx, p, id, op); err != nil {
 		return Binding{}, err
