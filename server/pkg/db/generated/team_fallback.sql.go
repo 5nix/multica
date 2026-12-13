@@ -193,7 +193,7 @@ func (q *Queries) GetTeamFallbackConfig(ctx context.Context, arg GetTeamFallback
 }
 
 const getTeamTaskFallback = `-- name: GetTeamTaskFallback :one
-SELECT task_id, workspace_id, agent_id, owner_id, root_task_id, version, candidates, row_index, retries, waiting, reason, release_runtime_id, release_dispatched_at FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2
+SELECT task_id, workspace_id, agent_id, owner_id, root_task_id, version, candidates, row_index, retries, waiting, reason, release_runtime_id, release_dispatched_at, quota_wait FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2
 `
 
 type GetTeamTaskFallbackParams struct {
@@ -218,6 +218,7 @@ func (q *Queries) GetTeamTaskFallback(ctx context.Context, arg GetTeamTaskFallba
 		&i.Reason,
 		&i.ReleaseRuntimeID,
 		&i.ReleaseDispatchedAt,
+		&i.QuotaWait,
 	)
 	return i, err
 }
@@ -558,8 +559,9 @@ func (q *Queries) SetTeamFallbackReleaseGrant(ctx context.Context, arg SetTeamFa
 
 const setTeamTaskFallback = `-- name: SetTeamTaskFallback :one
 WITH selected AS (
-    UPDATE team_task_fallback f SET row_index = $4, waiting = $5, retries = $6, reason = $7
-    WHERE f.task_id = $8 AND f.agent_id = $3 AND f.workspace_id = $9
+    UPDATE team_task_fallback f SET row_index = $4, waiting = $5, retries = $6, reason = $7,
+        quota_wait = COALESCE($8::jsonb, '{}'::jsonb)
+    WHERE f.task_id = $9 AND f.agent_id = $3 AND f.workspace_id = $10
     RETURNING f.task_id
 )
 UPDATE agent_task_queue q SET runtime_id = $1,
@@ -581,6 +583,7 @@ type SetTeamTaskFallbackParams struct {
 	Waiting     bool        `json:"waiting"`
 	Retries     int32       `json:"retries"`
 	Reason      string      `json:"reason"`
+	QuotaWait   []byte      `json:"quota_wait"`
 	TaskID      pgtype.UUID `json:"task_id"`
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
@@ -594,6 +597,7 @@ func (q *Queries) SetTeamTaskFallback(ctx context.Context, arg SetTeamTaskFallba
 		arg.Waiting,
 		arg.Retries,
 		arg.Reason,
+		arg.QuotaWait,
 		arg.TaskID,
 		arg.WorkspaceID,
 	)

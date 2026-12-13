@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/teamfallback"
+	"github.com/multica-ai/multica/server/internal/teamquota"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -170,6 +172,13 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 	}
 	now := time.Now()
 	start := int(f.RowIndex)
+	var holds map[int][]teamquota.QuotaHold
+	if len(f.QuotaWait) > 0 && !bytes.Equal(f.QuotaWait, []byte("{}")) {
+		if json.Unmarshal(f.QuotaWait, &holds) != nil || holds == nil {
+			return pgtype.UUID{}, errFallbackDenied
+		}
+	}
+	dirty := false
 	firstAuthorized, chosen := -1, -1
 	for i := start; i < len(targets); i++ {
 		target := &targets[i]
@@ -220,7 +229,19 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		if sample.WorkspaceID != a.WorkspaceID {
 			sample = db.RuntimeRateLimit{}
 		}
-		if s.TeamQuota.Exhausted(a.WorkspaceID, id, rt.Provider, target.Model, sample.Snapshot, sample.UpdatedAt.Time, now) {
+		pending := s.TeamQuota.PendingQuota(a.WorkspaceID, id, rt.Provider, target.Model, sample.Snapshot, sample.UpdatedAt.Time, now, holds[i])
+		if !slices.Equal(holds[i], pending) {
+			dirty = true
+			if len(pending) == 0 {
+				delete(holds, i)
+			} else {
+				if holds == nil {
+					holds = make(map[int][]teamquota.QuotaHold)
+				}
+				holds[i] = pending
+			}
+		}
+		if len(pending) > 0 {
 			continue
 		}
 		chosen = i
@@ -239,6 +260,19 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		f.RowIndex = int32(chosen)
 		f.Retries = 0
 	}
+	// The cursor never moves back. Discard evidence for rows left behind.
+	for index := range holds {
+		if index < int(f.RowIndex) {
+			delete(holds, index)
+			dirty = true
+		}
+	}
+	if dirty {
+		f.QuotaWait, err = json.Marshal(holds)
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+	}
 	return util.ParseUUID(targets[f.RowIndex].RuntimeID)
 }
 
@@ -256,7 +290,7 @@ func saveFallbackSelection(ctx context.Context, q *db.Queries, t db.AgentTaskQue
 	// A new chat row starts on the agent default, which need not be the
 	// runtime that completed the previous turn. Check that history at claim.
 	fresh := t.RetryOfTaskID.Valid || (!t.ChatSessionID.Valid && (t.RuntimeID != id || f.RowIndex > 0))
-	return q.SetTeamTaskFallback(ctx, db.SetTeamTaskFallbackParams{TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, RuntimeID: id, RowIndex: f.RowIndex, Waiting: f.Waiting, Retries: f.Retries, Reason: f.Reason, Fresh: fresh})
+	return q.SetTeamTaskFallback(ctx, db.SetTeamTaskFallbackParams{TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, RuntimeID: id, RowIndex: f.RowIndex, Waiting: f.Waiting, Retries: f.Retries, Reason: f.Reason, QuotaWait: f.QuotaWait, Fresh: fresh})
 }
 
 func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, notices *inbox.Deferred) (db.AgentTaskQueue, error) {
@@ -366,11 +400,12 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 			}
 			before := f.RowIndex
 			waiting := f.Waiting
+			previousHolds := f.QuotaWait
 			id, err := s.chooseFallback(ctx, q, a, &f, targets, live, fallbackRefresh)
 			if err != nil {
 				return err
 			}
-			if f.RowIndex == before && f.Waiting == waiting {
+			if f.RowIndex == before && f.Waiting == waiting && bytes.Equal(f.QuotaWait, previousHolds) {
 				return nil
 			}
 			updated, err := saveFallbackSelection(ctx, q, t, f, id, false)

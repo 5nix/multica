@@ -22,7 +22,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11);
 
 -- name: SetTeamTaskFallback :one
 WITH selected AS (
-    UPDATE team_task_fallback f SET row_index = @row_index, waiting = @waiting, retries = @retries, reason = @reason
+    UPDATE team_task_fallback f SET row_index = @row_index, waiting = @waiting, retries = @retries, reason = @reason,
+        quota_wait = COALESCE(sqlc.narg(quota_wait)::jsonb, '{}'::jsonb)
     WHERE f.task_id = @task_id AND f.agent_id = @agent_id AND f.workspace_id = @workspace_id
     RETURNING f.task_id
 )

@@ -2318,6 +2318,7 @@ type TeamTaskFallback struct {
 	Reason              string             `json:"reason"`
 	ReleaseRuntimeID    pgtype.UUID        `json:"release_runtime_id"`
 	ReleaseDispatchedAt pgtype.Timestamptz `json:"release_dispatched_at"`
+	QuotaWait           []byte             `json:"quota_wait"`
 }
 
 type TeamTemplateReview struct {

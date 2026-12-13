@@ -90,3 +90,41 @@ func TestRoutingBinding(t *testing.T) {
 		t.Fatal("unexpected consent or registration boundary")
 	}
 }
+
+func TestPendingQuotaScopedRecovery(t *testing.T) {
+	r, bindings, reports, now := routingInputs(t)
+	b := bindings[5]
+	check := func(model string, at time.Time, prior []QuotaHold, want int) []QuotaHold {
+		t.Helper()
+		got := r.PendingQuota(b.WorkspaceID, b.RuntimeID, b.Provider, model, nil, at, at, prior)
+		if len(got) != want {
+			t.Fatalf("%s: holds=%v want=%d", model, got, want)
+		}
+		return got
+	}
+	update := func(i int, value float64, at time.Time) {
+		t.Helper()
+		report := reports[i]
+		report.UsedPercent = &value
+		report.ObservedAt = at
+		if !r.Apply([32]byte{}, []Report{report}, at) {
+			t.Fatal("sample rejected")
+		}
+	}
+	prior := check("Pro", now, nil, 1)
+	next := now.Add(time.Minute)
+	update(11, 100, next)
+	both := check("Pro", next, prior, 2)
+	check("Flash", next, both, 2)
+	check("Flash", next, nil, 0)
+	later := next.Add(MaxAge)
+	check("Pro", later, both, 2)
+	check("Pro", later, nil, 0)
+	update(10, 1, later)
+	weekly := check("Pro", later, both, 1)
+	if weekly[0].Kind != "weekly" || both[0] != prior[0] {
+		t.Fatal("lost weekly hold or mutated earlier evidence")
+	}
+	update(11, 0, later)
+	check("Pro", later, weekly, 0)
+}

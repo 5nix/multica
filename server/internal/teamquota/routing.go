@@ -3,6 +3,7 @@ package teamquota
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,47 @@ import (
 // Exhausted reports only confirmed exhaustion. The caller scopes the native
 // snapshot to the current runtime and workspace independently of probe access.
 func (r *Registry) Exhausted(workspace, runtime pgtype.UUID, provider, model string, nativeJSON []byte, received, now time.Time) bool {
+	for _, w := range r.routingWindows(workspace, runtime, provider, model, nativeJSON, received, now) {
+		if w.State == "exhausted" {
+			return true
+		}
+	}
+	return false
+}
+
+// QuotaHold records an observed limit, not a duration or predicted reset.
+type QuotaHold struct {
+	Kind       string    `json:"kind"`
+	Group      string    `json:"group,omitempty"`
+	ObservedAt time.Time `json:"observed_at"`
+}
+
+// PendingQuota releases each hold only on a strictly newer positive reading
+// for that same window. A new request has no holds, so unknown remains usable.
+func (r *Registry) PendingQuota(workspace, runtime pgtype.UUID, provider, model string, nativeJSON []byte, received, now time.Time, prior []QuotaHold) []QuotaHold {
+	holds := slices.Clone(prior)
+	for _, w := range r.routingWindows(workspace, runtime, provider, model, nativeJSON, received, now) {
+		i := slices.IndexFunc(holds, func(h QuotaHold) bool { return h.Kind == w.Kind && h.Group == w.Group })
+		if i >= 0 && !w.ObservedAt.After(holds[i].ObservedAt) {
+			continue
+		}
+		switch w.State {
+		case "exhausted":
+			if i < 0 {
+				holds = append(holds, QuotaHold{Kind: w.Kind, Group: w.Group, ObservedAt: w.ObservedAt})
+			} else {
+				holds[i].ObservedAt = w.ObservedAt
+			}
+		case "available", "not_started":
+			if i >= 0 {
+				holds = slices.Delete(holds, i, i+1)
+			}
+		}
+	}
+	return holds
+}
+
+func (r *Registry) routingWindows(workspace, runtime pgtype.UUID, provider, model string, nativeJSON []byte, received, now time.Time) []Window {
 	var samples []Sample
 	var since time.Time
 	var group string
@@ -37,12 +79,9 @@ func (r *Registry) Exhausted(workspace, runtime pgtype.UUID, provider, model str
 	if len(nativeJSON) != 0 && !received.Before(since) {
 		samples = appendRoutingNative(samples, nativeJSON, since, received, now)
 	}
-	for _, w := range Aggregate(samples, now) {
-		if w.State == "exhausted" && appliesToModel(w, provider, model, group) {
-			return true
-		}
-	}
-	return false
+	return slices.DeleteFunc(Aggregate(samples, now), func(w Window) bool {
+		return !appliesToModel(w, provider, model, group)
+	})
 }
 
 var claudeFamily = regexp.MustCompile(`^(?:claude-)?(?:[0-9]+[.-])*(opus|sonnet)(?:[.-][0-9]+)*(?:\[1m\])?$`)
