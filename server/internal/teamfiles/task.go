@@ -5,17 +5,20 @@ import "context"
 // TaskAuthorizer is optional. ResolveTask must verify active task ownership,
 // current initiator membership, node registration, isolation, generation and
 // the complete output audience. For reads it must also authenticate the
-// caller as that exact active attempt. Never accept these fields from a client.
+// caller as that exact active attempt. Set AudienceIncludesGuests if any
+// guest can see the output and return an error if the audience is unknown.
+// Never accept these fields from a client.
 type TaskAuthorizer interface {
 	ResolveTask(ctx context.Context, workspace, task string, read bool) (Attempt, error)
 }
 
 type Attempt struct {
-	Initiator          Member
-	Task, Node         string
-	Generation         uint64
-	Synthetic, Managed bool
-	Audience           Scope
+	Initiator              Member
+	Task, Node             string
+	Generation             uint64
+	Synthetic, Managed     bool
+	Audience               Scope
+	AudienceIncludesGuests bool
 }
 
 // Selection is an in-process reference, never a serialized bearer credential.
@@ -25,7 +28,7 @@ type Selection struct {
 	attempt      Attempt
 }
 
-func (s *Service) resolve(ctx context.Context, ws, task, id string, read bool) (Selection, error) {
+func (s *Service) resolve(ctx context.Context, ws, task string, r record, read bool) (Selection, error) {
 	auth, ok := s.auth.(TaskAuthorizer)
 	if !ok || task == "" || ws == "" {
 		return Selection{}, ErrDenied
@@ -34,8 +37,8 @@ func (s *Service) resolve(ctx context.Context, ws, task, id string, read bool) (
 	if err != nil || a.Task != task || a.Initiator.Workspace != ws || a.Node == "" || a.Generation == 0 || !a.Synthetic || !a.Managed {
 		return Selection{}, ErrDenied
 	}
-	r, err := s.lookup(ctx, a.Initiator, id, false)
-	if err != nil {
+	m, err := s.current(ctx, ws)
+	if err != nil || m != a.Initiator || a.AudienceIncludesGuests || !s.accessible(ctx, m, r, false) {
 		return Selection{}, ErrDenied
 	}
 	switch a.Audience.Kind {
@@ -43,48 +46,42 @@ func (s *Service) resolve(ctx context.Context, ws, task, id string, read bool) (
 		if a.Audience.ProjectID != "" {
 			return Selection{}, ErrDenied
 		}
-	case Project:
-		if r.Scope.Kind == Personal || (r.Scope.Kind == Project && r.Scope != a.Audience) || !s.allowed(ctx, a.Initiator, a.Audience, false) {
-			return Selection{}, ErrDenied
-		}
-	case Public:
+	case Project, Public:
 		if r.Scope != a.Audience {
 			return Selection{}, ErrDenied
 		}
 	default:
 		return Selection{}, ErrDenied
 	}
-	return Selection{s, id, r.Revision, a}, nil
+	return Selection{s, r.ID, r.Revision, a}, nil
 }
 
 func (s *Service) Select(ctx context.Context, ws, task, id string) (Selection, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m, err := s.current(ctx, ws)
+	o, err := s.lock(ws, id)
 	if err != nil {
 		return Selection{}, err
 	}
-	ref, err := s.resolve(ctx, ws, task, id, false)
-	if err != nil || m != ref.attempt.Initiator {
-		return Selection{}, ErrDenied
-	}
-	return ref, nil
+	defer o.mu.Unlock()
+	return s.resolve(ctx, ws, task, o.record, false)
 }
 
 func (s *Service) ReadTask(ctx context.Context, ref Selection) ([]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if ref.service != s {
 		return nil, ErrDenied
 	}
+	o, err := s.lock(ref.attempt.Initiator.Workspace, ref.id)
+	if err != nil {
+		return nil, err
+	}
+	defer o.mu.Unlock()
 	check := func() bool {
-		current, err := s.resolve(ctx, ref.attempt.Initiator.Workspace, ref.attempt.Task, ref.id, true)
+		current, err := s.resolve(ctx, ref.attempt.Initiator.Workspace, ref.attempt.Task, o.record, true)
 		return err == nil && current == ref
 	}
 	if !check() {
 		return nil, ErrDenied
 	}
-	data, err := s.read(s.files[ref.id])
+	data, err := s.read(o.record)
 	if err != nil {
 		return nil, err
 	}

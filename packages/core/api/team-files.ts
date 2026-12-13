@@ -12,6 +12,7 @@ export const TeamFileSchema = z.object({
   name: z.string(),
   size: z.number().int().nonnegative(),
   scope: TeamFileScopeSchema,
+  can_manage: z.boolean().optional().catch(false),
 });
 
 export type TeamFile = z.infer<typeof TeamFileSchema>;

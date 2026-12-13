@@ -123,7 +123,9 @@ func (h *Handler) TeamFileRequest(w http.ResponseWriter, r *http.Request) {
 			teamFileError(w, teamfiles.ErrDenied)
 			return
 		}
-		err := parseUploadForm(w, r)
+		// Spill large uploads to a temporary file instead of buffering them twice.
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadBodySize)
+		err := r.ParseMultipartForm(1 << 20)
 		if r.MultipartForm != nil {
 			defer r.MultipartForm.RemoveAll()
 		}
@@ -136,7 +138,7 @@ func (h *Handler) TeamFileRequest(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if len(r.MultipartForm.File["file"]) != 1 {
+		if len(r.MultipartForm.File) != 1 || len(r.MultipartForm.File["file"]) != 1 {
 			writeError(w, 400, "one file is required")
 			return
 		}
@@ -146,12 +148,11 @@ func (h *Handler) TeamFileRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
-		data, err := io.ReadAll(file)
-		if err != nil {
-			writeError(w, 400, "invalid file")
+		if header.Size > maxUploadSize {
+			writeError(w, 413, "file exceeds upload limit")
 			return
 		}
-		result, err := h.TeamFiles.Upload(ctx, ws, scope, header.Filename, data)
+		result, err := h.TeamFiles.UploadReader(ctx, ws, scope, header.Filename, file, header.Size)
 		if err != nil {
 			teamFileError(w, err)
 			return

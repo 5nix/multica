@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { ApiError } from "@multica/core/api";
 import { renderWithI18n } from "../test/i18n";
 import { FilesPage } from "./files-page";
@@ -28,7 +29,7 @@ vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws" }));
 vi.mock("../editor/utils/mermaid-export", () => ({ downloadBlob: mocks.download }));
 vi.mock("../layout/page-header", () => ({ PAGE_GUTTER: "", PageHeader: "header" }));
 
-const file = { id: "id", name: "sample.txt", size: 12, scope: { kind: "personal" } };
+const file = { id: "id", name: "sample.txt", size: 12, can_manage: true, scope: { kind: "personal" } };
 const api = mocks.api;
 function renderFiles() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -78,6 +79,36 @@ describe("FilesPage", () => {
     fireEvent.click(button("Download sample.txt"));
     await waitFor(() => expect(mocks.download).toHaveBeenCalledWith(blob, file.name));
     expect(api.downloadTeamFile).toHaveBeenCalledWith("ws", "id");
+  });
+
+  it("allows uploads without granting management of other members’ files", async () => {
+    api.listTeamFiles.mockResolvedValue({ files: [{ ...file, can_manage: false }], can_write: true });
+    renderFiles();
+    await screen.findByText(file.name);
+    expect(button("Upload")).toBeTruthy();
+    expect(button("Download sample.txt")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Delete|Move/ })).toBeNull();
+  });
+
+  it("keeps archived projects available for downloads only", async () => {
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByText(file.name);
+    await user.click(button("Project files"));
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Old" }));
+    await screen.findByText("Read only");
+    expect(button("Download sample.txt")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Upload|Delete|Move/ })).toBeNull();
+  });
+
+  it("allows administrators to manage public resources with server approval", async () => {
+    api.listMembers.mockResolvedValue([{ user_id: "user", role: "admin" }]);
+    renderFiles();
+    await screen.findByText(file.name);
+    fireEvent.click(button("Public resources"));
+    await screen.findByRole("button", { name: "Delete sample.txt" });
+    expect(button("Upload")).toBeTruthy();
   });
 
   it("honors a read-only server response even for an admin", async () => {

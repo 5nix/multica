@@ -24,7 +24,7 @@ import { useT } from "../i18n";
 import { PAGE_GUTTER, PageHeader } from "../layout/page-header";
 
 type Identity = { wsId: string; userId: string };
-type Choice = { value: string; label: string; scope: TeamFileScope };
+type Choice = { value: string; label: string; archived?: boolean; scope: TeamFileScope };
 
 function LocationSelect({ items, value, label, onChange }: {
   items: Choice[];
@@ -65,12 +65,12 @@ function WorkspaceFiles({ wsId, userId }: Identity) {
   const personal: Choice = { value: "personal", label: t(($) => $.web.files.personal), scope: { kind: "personal" } };
   const shared: Choice = { value: "public", label: t(($) => $.web.files.public), scope: { kind: "public" } };
   const choices: Choice[] = projects.isSuccess
-    ? projects.data.filter((p) => !isProjectArchived(p)).map((p) => ({
-        value: p.id, label: p.title, scope: { kind: "project", project_id: p.id },
+    ? projects.data.map((p) => ({
+        value: p.id, label: p.title, archived: isProjectArchived(p), scope: { kind: "project", project_id: p.id },
       }))
     : [];
   const current = kind === "project" ? choices.find((p) => p.value === projectId) : kind === "public" ? shared : personal;
-  const targets = [personal, ...choices, ...(admin ? [shared] : [])].filter((item) => item.value !== current?.value);
+  const targets = [personal, ...choices, ...(admin ? [shared] : [])].filter((item) => !item.archived && item.value !== current?.value);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader><h1 className="text-body font-medium">{t(($) => $.web.files.title)}</h1></PageHeader>
@@ -89,7 +89,7 @@ function WorkspaceFiles({ wsId, userId }: Identity) {
       </div>
       {current && (
         <FileList key={current.value} wsId={wsId} userId={userId} scope={current.scope}
-          targets={targets} writable={kind !== "public" || admin} />
+          targets={targets} writable={!current.archived && (kind !== "public" || admin)} />
       )}
     </div>
   );
@@ -204,7 +204,7 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
               <span className="text-caption text-muted-foreground tabular-nums">{formatBytes(file.size)}</span>
               <Button size="icon-sm" variant="ghost" title={download} aria-label={download + " " + file.name}
                 disabled={busy} onClick={() => operation.mutate({ kind: "download", file })}><Download /></Button>
-              {canWrite && (
+              {canWrite && file.can_manage && (
                 <>
                   {targets.length > 0 && <Button size="icon-sm" variant="ghost" title={move} aria-label={move + " " + file.name}
                     disabled={busy} onClick={() => show("move", file)}><FolderInput /></Button>}
@@ -216,7 +216,7 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
           ))}
         </AnimatePresence>
       </ul>
-      {canWrite && dialog && (
+      {canWrite && dialog && list.data.files.some((file) => file.id === dialog.file.id && file.can_manage) && (
         <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}
           onOpenChangeComplete={(next) => { if (!next) setDialog(null); }}>
           <DialogContent>

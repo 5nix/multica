@@ -87,7 +87,7 @@ func TestIsolation(t *testing.T) {
 	if err != nil || f.ID == other.ID || len(f.ID) < 20 || strings.Contains(string(b), dir) || strings.Contains(string(b), "Owner") {
 		t.Fatalf("unsafe metadata %s", b)
 	}
-	for _, name := range []string{"", "..", "../x", "a\\b", "a\nb", "/tmp/x", "C:x"} {
+	for _, name := range []string{"", "..", "../x", "a\\b", "a\nb", "/tmp/x", "C:x", "file\u202Etxt", "a\u2066b", "x\u061c"} {
 		if _, err := s.Upload(ctx, "w", mine, name, nil); err != ErrInvalid {
 			t.Fatalf("accepted %q", name)
 		}
@@ -139,7 +139,7 @@ func TestMoveAndRestart(t *testing.T) {
 	denied(t, err)
 	p.permissions["p"] = "write"
 	moved, err := s.Move(ctx, "w", f.ID, shared)
-	if err != nil || moved.ID != f.ID || moved.Scope != shared {
+	if err != nil || moved.ID != f.ID || moved.Scope != shared || !moved.CanManage {
 		t.Fatal(moved, err)
 	}
 	if err = s.Close(); err != nil {
@@ -151,6 +151,7 @@ func TestMoveAndRestart(t *testing.T) {
 	}
 	defer reopened.Close()
 	p.actor = Member{"w", "b", false}
+	moved.CanManage = false
 	files, err := reopened.List(ctx, "w", shared)
 	if err != nil || len(files) != 1 || files[0] != moved {
 		t.Fatal(files, err)
@@ -184,6 +185,7 @@ func TestTaskFencing(t *testing.T) {
 	}
 	initial := p.attempt
 	for _, change := range []func(*Attempt){
+		func(a *Attempt) { a.AudienceIncludesGuests = true },
 		func(a *Attempt) { a.Managed = false },
 		func(a *Attempt) { a.Synthetic = false },
 		func(a *Attempt) { a.Generation = 0 },

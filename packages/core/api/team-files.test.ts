@@ -42,6 +42,12 @@ it.each([null, { files: {}, can_write: true }, { files: [], can_write: "true" }]
   },
 );
 
+it("does not grant per-file management on an unknown permission", async () => {
+  mockRequest(Response.json({ files: [{ ...file, can_manage: "yes" }, file], can_write: true }));
+  const { files } = await api.listTeamFiles("ws", scope);
+  expect(files.map((item) => item.can_manage === true)).toEqual([false, false]);
+});
+
 it("uploads the file in multipart form and lets fetch set the boundary", async () => {
   const check = mockRequest(Response.json(file));
   const input = new File(["abc"], file.name);
