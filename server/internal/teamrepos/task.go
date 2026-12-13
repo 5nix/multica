@@ -14,8 +14,8 @@ const (
 )
 
 type Claim struct {
-	Workspace, Task, Project, Agent, Runtime string
-	Generation                               uint64
+	Workspace, Task, Project, Chat, Agent, Runtime string
+	Generation                                     uint64
 }
 
 // Binding is supplied only by Identity. Initiator is the current membership of
@@ -38,12 +38,15 @@ type authorization struct {
 }
 
 func (s *Service) resolveAuthorization(ctx context.Context, claim Claim, id int64, op Operation) (authorization, error) {
-	if claim.Workspace == "" || claim.Task == "" || claim.Project == "" || claim.Agent == "" || claim.Runtime == "" || claim.Generation == 0 || id <= 0 {
+	if claim.Workspace == "" || claim.Task == "" || (claim.Project == "") == (claim.Chat == "") || claim.Agent == "" || claim.Runtime == "" || claim.Generation == 0 || id <= 0 {
 		return authorization{}, ErrDenied
 	}
 	b, err := s.identity.Resolve(ctx, claim, op)
 	if err != nil {
 		return authorization{}, err
+	}
+	if claim.Chat != "" && (op != Read || b.Scope.Source != Personal) {
+		return authorization{}, ErrDenied
 	}
 	if b.Claim != claim || b.Scope.Workspace != claim.Workspace || b.RepositoryID != id || b.Operation != op {
 		return authorization{}, ErrDenied

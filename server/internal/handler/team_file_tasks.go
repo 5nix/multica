@@ -39,7 +39,7 @@ func (h *Handler) personalTasks(ws, user string) []*PersonalRun {
 	return out
 }
 
-func (r *PersonalRun) fileVersion(id, revision string) string {
+func (r *PersonalRun) resourceVersion(id, revision string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(r.version+"\x00"+id+"\x00"+revision)))
 }
 
@@ -71,6 +71,27 @@ func (h *Handler) TeamFileTasks(w http.ResponseWriter, req *http.Request) {
 		teamFileError(w, err)
 		return
 	}
+	h.resourceTasks(w, req.WithContext(ctx), ws, user, "file/"+id, revision, nil, func(r *PersonalRun) bool {
+		choice, ok := r.files[id]
+		return ok && choice.revision == revision
+	}, func(r *PersonalRun, selected bool) error {
+		if !selected {
+			delete(r.files, id)
+			return nil
+		}
+		ref, err := h.TeamFiles.SelectRevision(r.fileContext(ctx), ws, r.claim.Task, id, revision)
+		if err != nil {
+			return err
+		}
+		r.files[id] = runFile{revision: revision, ref: ref}
+		return nil
+	})
+}
+
+// Run optional remote verification outside the individual execution lock.
+// Check the version and apply the change together under that lock.
+func (h *Handler) resourceTasks(w http.ResponseWriter, req *http.Request, ws, user, id, revision string, verifyGrant func() error, selected func(*PersonalRun) bool, apply func(*PersonalRun, bool) error) {
+	ctx := req.Context()
 	runs := h.personalTasks(ws, user)
 	if req.Method == http.MethodGet {
 		items := make([]fileTaskOption, 0, len(runs))
@@ -80,9 +101,8 @@ func (h *Handler) TeamFileTasks(w http.ResponseWriter, req *http.Request) {
 				continue
 			}
 			r.mu.Lock()
-			choice, selected := r.files[id]
 			if r.authorized() {
-				items = append(items, fileTaskOption{ID: r.claim.Task, AgentName: agent.Name, Version: r.fileVersion(id, revision), Selected: selected && choice.revision == revision})
+				items = append(items, fileTaskOption{ID: r.claim.Task, AgentName: agent.Name, Version: r.resourceVersion(id, revision), Selected: selected(r)})
 			}
 			r.mu.Unlock()
 		}
@@ -102,7 +122,7 @@ func (h *Handler) TeamFileTasks(w http.ResponseWriter, req *http.Request) {
 	d := json.NewDecoder(http.MaxBytesReader(w, req.Body, 4096))
 	d.DisallowUnknownFields()
 	if d.Decode(&change) != nil || d.Decode(new(any)) != io.EOF || change.User == "" || change.Version == "" || change.Selected == nil {
-		writeError(w, 400, "invalid file selection")
+		writeError(w, 400, "invalid resource selection")
 		return
 	}
 	if change.User != user {
@@ -117,25 +137,25 @@ func (h *Handler) TeamFileTasks(w http.ResponseWriter, req *http.Request) {
 		if r.claim.Task != uuidToString(task) {
 			continue
 		}
+		if *change.Selected && verifyGrant != nil {
+			if err := verifyGrant(); err != nil {
+				teamRepoError(w, err)
+				return
+			}
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if _, err := r.validate(ctx); err != nil {
 			teamFileError(w, err)
 			return
 		}
-		if r.fileVersion(id, revision) != change.Version {
+		if r.resourceVersion(id, revision) != change.Version {
 			writeError(w, 409, "selection changed")
 			return
 		}
-		if *change.Selected {
-			ref, err := h.TeamFiles.SelectRevision(r.fileContext(ctx), ws, r.claim.Task, id, revision)
-			if err != nil {
-				teamFileError(w, err)
-				return
-			}
-			r.files[id] = runFile{revision: revision, ref: ref}
-		} else {
-			delete(r.files, id)
+		if err := apply(r, *change.Selected); err != nil {
+			teamFileError(w, err)
+			return
 		}
 		r.version = rand.Text()
 		w.WriteHeader(http.StatusNoContent)

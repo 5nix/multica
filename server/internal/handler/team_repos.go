@@ -68,10 +68,6 @@ func (a *TeamRepoAdapter) Current(ctx context.Context, scope teamrepos.Scope) (t
 	return actor, nil
 }
 
-func (*TeamRepoAdapter) Resolve(context.Context, teamrepos.Claim, teamrepos.Operation) (teamrepos.Binding, error) {
-	return teamrepos.Binding{}, teamrepos.ErrDenied
-}
-
 type repoSettings struct {
 	ID                 int64            `json:"id"`
 	Account            string           `json:"account"`

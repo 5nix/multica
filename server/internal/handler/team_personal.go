@@ -51,6 +51,7 @@ type PersonalRun struct {
 	mu                   sync.Mutex
 	version              string
 	files                map[string]runFile
+	repos                map[repoChoice]*repoConsent
 }
 
 func (h *Handler) OpenPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit) (*PersonalRun, error) {
@@ -108,6 +109,7 @@ func (r *PersonalRun) Close() {
 	r.invalidate()
 	r.mu.Lock()
 	clear(r.files)
+	clear(r.repos)
 	r.mu.Unlock()
 }
 
@@ -213,4 +215,14 @@ func (r *PersonalRun) ReadFile(ctx context.Context, id string) ([]byte, error) {
 		return nil, teamfiles.ErrDenied
 	}
 	return r.h.TeamFiles.ReadTask(r.fileContext(ctx), f.ref)
+}
+
+// CheckAccess lets the trusted tool broker fence a request before starting
+// any I/O. Each actual read also checks the specific resource on both sides.
+func (r *PersonalRun) CheckAccess(ctx context.Context) error {
+	if r == nil {
+		return teamfiles.ErrDenied
+	}
+	_, err := r.validate(ctx)
+	return err
 }

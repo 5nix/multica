@@ -2880,6 +2880,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/api/team/v1/github", h.TeamGitHubRequest)
 			r.Post("/api/team/v1/github/{installationId}/{action}", h.TeamGitHubRequest)
 			r.Get("/api/team/v1/repositories", h.TeamRepoRequest)
+			r.Get("/api/team/v1/repositories/{installationId}/tasks", h.TeamRepoTasks)
+			r.Put("/api/team/v1/repositories/{installationId}/tasks/{taskId}", h.TeamRepoTasks)
 			r.Get("/api/team/v1/repositories/{installationId}", h.TeamRepoRequest)
 			r.Put("/api/team/v1/repositories/{installationId}", h.TeamRepoRequest)
 			r.Get("/api/team/v1/files/{fileId}/tasks", h.TeamFileTasks)

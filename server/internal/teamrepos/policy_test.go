@@ -25,7 +25,7 @@ func setup() *fixture {
 	a := Actor{Workspace: "w", User: "a", Session: "s", GitHubID: 1, Member: true}
 	scope := Scope{"w", Personal, 1, 10}
 	f := &fixture{actor: a, install: Installation{scope, true, false}, repos: map[int64]Repository{},
-		binding: Binding{Claim: Claim{"w", "task", "project", "agent", "runtime", 1}, Scope: scope, Initiator: a, RepositoryID: 2, Operation: Read, PersonalConsent: true}}
+		binding: Binding{Claim: Claim{Workspace: "w", Task: "task", Project: "project", Agent: "agent", Runtime: "runtime", Generation: 1}, Scope: scope, Initiator: a, RepositoryID: 2, Operation: Read, PersonalConsent: true}}
 	f.Service = New(f, f)
 	f.add(2)
 	f.add(3)
