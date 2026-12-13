@@ -17,6 +17,7 @@ import (
 )
 
 type Binding struct {
+	Fingerprint [32]byte `json:"-"`
 	// Explicitly authorize the collector to report subscription login state.
 	LoginOwnerID pgtype.UUID `json:"login_owner_id"`
 	WorkspaceID  pgtype.UUID `json:"workspace_id"`
@@ -42,8 +43,8 @@ type bindingKey struct {
 	worker string
 }
 
-// Registry holds a bounded, process-local cache. Replacing the configuration
-// drops previous samples. Since fences native reports from earlier accounts.
+// Registry indexes trusted bindings or an immutable workspace read view.
+// Since fences native reports from earlier accounts.
 type Registry struct {
 	mu           sync.RWMutex
 	bindings     []Binding
@@ -95,6 +96,13 @@ func NewRegistry(raw []byte) (*Registry, error) {
 					return nil, errConfig
 				}
 			}
+			// A changed collector or subscription configuration must not inherit
+			// samples, even when a generation was accidentally reused.
+			canonical, err := json.Marshal(b)
+			if err != nil {
+				return nil, errConfig
+			}
+			b.Fingerprint = sha256.Sum256(append(digest[:], canonical...))
 			r.runtimeIndex[b.RuntimeID] = len(r.bindings)
 			r.index[key] = len(r.bindings)
 			r.bindings = append(r.bindings, b)
@@ -109,33 +117,92 @@ func (r *Registry) Authenticate(header string) ([32]byte, bool) {
 	return digest, ok && len(token) >= 32 && r.hosts[digest]
 }
 
-// Validate the complete batch before updating any window. The authenticated
-// collector can address only its registered workers and public group names.
-func (r *Registry) Apply(host [32]byte, reports []Report, now time.Time) bool {
+// NewView takes ownership of a workspace snapshot. It cannot authenticate
+// collectors or accept reports.
+func NewView(bindings []Binding) *Registry {
+	r := &Registry{bindings: bindings, runtimeIndex: make(map[pgtype.UUID]int, len(bindings))}
+	for i, b := range bindings {
+		r.runtimeIndex[b.RuntimeID] = i
+	}
+	return r
+}
+
+func (b *Binding) merge(s Sample) {
+	i := slices.IndexFunc(b.Samples, func(old Sample) bool { return old.Group == s.Group && old.Kind == s.Kind })
+	if i < 0 {
+		b.Samples = append(b.Samples, s)
+	} else if newer(s, b.Samples[i]) {
+		b.Samples[i] = s
+	}
+}
+
+// MergePrior preserves first receipt on ties across concurrent writers.
+// Validate persisted windows against the current public group list too.
+func (b *Binding) MergePrior(raw []byte) error {
+	var prior []Sample
+	if json.Unmarshal(raw, &prior) != nil || len(prior) > 5*(len(b.Groups)+1) {
+		return errConfig
+	}
+	incoming := b.Samples
+	b.Samples = nil
+	for _, s := range prior {
+		if s.Source != "probe" || s.ObservedAt.Before(b.Since) || !ValidSample(s, s.ObservedAt) || s.Group != "" && !slices.Contains(b.Groups, s.Group) {
+			return errConfig
+		}
+		b.merge(s)
+	}
+	for _, s := range incoming {
+		b.merge(s)
+	}
+	return nil
+}
+
+// Prepare validates all workers before a transaction touches any runtime.
+// Do not publish a sample to process-local readers before commit.
+func (r *Registry) Prepare(host [32]byte, reports []Report, now time.Time) ([]Binding, bool) {
 	if len(reports) == 0 || len(reports) > 512 {
+		return nil, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	indices := map[int]int{}
+	var batch []Binding
+	for _, report := range reports {
+		i, ok := r.index[bindingKey{host, report.Worker}]
+		if !ok {
+			return nil, false
+		}
+		b := r.bindings[i]
+		if report.Generation != b.Generation || report.ObservedAt.Before(b.Since) || !ValidSample(report.Sample, now) || (report.Source != "" && report.Source != "probe") || (report.Group != "" && !slices.Contains(b.Groups, report.Group)) {
+			return nil, false
+		}
+		j, found := indices[i]
+		if !found {
+			j = len(batch)
+			indices[i] = j
+			b.Samples = nil
+			b.Groups = slices.Clone(b.Groups)
+			batch = append(batch, b)
+		}
+		s := cloneSample(report.Sample)
+		s.Source = "probe"
+		batch[j].merge(s)
+	}
+	return batch, true
+}
+
+// Apply is the in-memory equivalent for standalone consumers.
+func (r *Registry) Apply(host [32]byte, reports []Report, now time.Time) bool {
+	batch, ok := r.Prepare(host, reports, now)
+	if !ok {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, report := range reports {
-		i, ok := r.index[bindingKey{host, report.Worker}]
-		if !ok {
-			return false
-		}
-		b := r.bindings[i]
-		if report.Generation != b.Generation || report.ObservedAt.Before(b.Since) || !ValidSample(report.Sample, now) || (report.Source != "" && report.Source != "probe") || (report.Group != "" && !slices.Contains(b.Groups, report.Group)) {
-			return false
-		}
-	}
-	for _, report := range reports {
-		b := &r.bindings[r.index[bindingKey{host, report.Worker}]]
-		s := cloneSample(report.Sample)
-		s.Source = "probe"
-		i := slices.IndexFunc(b.Samples, func(old Sample) bool { return old.Group == s.Group && old.Kind == s.Kind })
-		if i < 0 {
-			b.Samples = append(b.Samples, s)
-		} else if newer(s, b.Samples[i]) {
-			b.Samples[i] = s
+	for _, b := range batch {
+		dest := &r.bindings[r.runtimeIndex[b.RuntimeID]]
+		for _, s := range b.Samples {
+			dest.merge(s)
 		}
 	}
 	return true

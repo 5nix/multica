@@ -35,6 +35,15 @@ func (s *TaskService) fallbackEnabled(ctx context.Context) bool {
 	return s.FeatureFlags.IsEnabled(ctx, featureflags.TeamFallback, false)
 }
 
+func (s *TaskService) routingQuota(ctx context.Context, q *db.Queries, ws pgtype.UUID) (*teamquota.Registry, error) {
+	if s.TeamQuota == nil || !s.FeatureFlags.IsEnabled(ctx, featureflags.TeamQuota, false) {
+		// Preserve the native protocol's account boundary without consulting
+		// persisted collector readings when team quota is turned off.
+		return s.TeamQuota, nil
+	}
+	return TeamQuotaView(ctx, q, s.TeamQuota, ws)
+}
+
 // IsTeamFallbackTask identifies tasks that require the additional routing fence.
 // Only the marker travels with the queue row. The candidate list stays private.
 func IsTeamFallbackTask(t db.AgentTaskQueue) bool {
@@ -179,6 +188,10 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		}
 	}
 	dirty := false
+	view, err := s.routingQuota(ctx, q, a.WorkspaceID)
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
 	firstAuthorized, chosen := -1, -1
 	for i := start; i < len(targets); i++ {
 		target := &targets[i]
@@ -229,7 +242,7 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		if sample.WorkspaceID != a.WorkspaceID {
 			sample = db.RuntimeRateLimit{}
 		}
-		pending := s.TeamQuota.PendingQuota(a.WorkspaceID, id, rt.Provider, target.Model, sample.Snapshot, sample.UpdatedAt.Time, now, holds[i])
+		pending := view.PendingQuota(a.WorkspaceID, id, rt.Provider, target.Model, sample.Snapshot, sample.UpdatedAt.Time, now, holds[i])
 		if !slices.Equal(holds[i], pending) {
 			dirty = true
 			if len(pending) == 0 {
@@ -369,11 +382,21 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 		return
 	}
 	var invalid []pgtype.UUID
+	views := make(map[pgtype.UUID]*teamquota.Registry)
 	for _, p := range pending {
 		if ctx.Err() != nil {
 			return
 		}
-		if p.Permitted && !p.LoginExpired && !s.TeamQuota.Exhausted(p.WorkspaceID, p.RuntimeID, p.Provider, p.Model, p.Snapshot, p.UpdatedAt.Time, time.Now()) {
+		view, loaded := views[p.WorkspaceID]
+		if !loaded {
+			view, err = s.routingQuota(ctx, s.Queries, p.WorkspaceID)
+			if err != nil {
+				slog.Warn("could not read team quota for refresh", "error", err)
+				continue
+			}
+			views[p.WorkspaceID] = view
+		}
+		if p.Permitted && !p.LoginExpired && !view.Exhausted(p.WorkspaceID, p.RuntimeID, p.Provider, p.Model, p.Snapshot, p.UpdatedAt.Time, time.Now()) {
 			continue
 		}
 		var notices inbox.Deferred
@@ -654,7 +677,11 @@ func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentT
 			if sample.WorkspaceID != f.WorkspaceID {
 				sample = db.RuntimeRateLimit{}
 			}
-			if !s.TeamQuota.Exhausted(f.WorkspaceID, rt.ID, rt.Provider, targets[f.RowIndex].Model, sample.Snapshot, sample.UpdatedAt.Time, time.Now()) {
+			view, err := s.routingQuota(ctx, s.Queries, f.WorkspaceID)
+			if err != nil {
+				return false, err
+			}
+			if !view.Exhausted(f.WorkspaceID, rt.ID, rt.Provider, targets[f.RowIndex].Model, sample.Snapshot, sample.UpdatedAt.Time, time.Now()) {
 				return false, nil
 			}
 			reason = taskfailure.ReasonAgentProviderQuotaLimit

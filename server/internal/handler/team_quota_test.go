@@ -27,6 +27,7 @@ func TestTeamQuotaSummary(t *testing.T) {
 	used := 23.0
 	for i, p := range []string{"claude", "claude", "claude", "codex", "codex", "agy"} {
 		id := dbfx.Runtime(t, "Private machine", testutil.Cols{"provider": p})
+		dbfx.Cleanup(t, "DELETE FROM team_quota_probe WHERE runtime_id=$1", id)
 		worker := fmt.Sprintf("collector-%d", i)
 		bindings = append(bindings, teamquota.Binding{WorkspaceID: parseUUID(testWorkspaceID), RuntimeID: parseUUID(id), Provider: p, Worker: worker, Generation: 2, Since: now.Add(-time.Hour), Alias: fmt.Sprintf("Subscription %d", i), Groups: []string{"Pro", "Flash"}, ShareSummary: true})
 		groups := []string{""}

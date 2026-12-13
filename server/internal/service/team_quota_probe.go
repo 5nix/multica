@@ -1,0 +1,89 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/teamquota"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
+
+var ErrQuotaBinding = errors.New("quota subscription binding changed")
+
+// SaveTeamQuota runs inside a single transaction. Serialize on existing
+// runtime rows even for a first observation, always in runtime ID order.
+func SaveTeamQuota(ctx context.Context, q *db.Queries, batch []teamquota.Binding) error {
+	slices.SortFunc(batch, func(a, b teamquota.Binding) int { return bytes.Compare(a.RuntimeID.Bytes[:], b.RuntimeID.Bytes[:]) })
+	for _, b := range batch {
+		rt, err := q.LockAgentRuntimeForAccessChange(ctx, b.RuntimeID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err != nil || rt.WorkspaceID != b.WorkspaceID || !rt.OwnerID.Valid || rt.Provider != b.Provider || b.LoginOwnerID.Valid && rt.OwnerID != b.LoginOwnerID {
+			return ErrQuotaBinding
+		}
+		prior, err := q.GetTeamQuotaProbe(ctx, db.GetTeamQuotaProbeParams{WorkspaceID: b.WorkspaceID, RuntimeID: b.RuntimeID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if prior.Generation > b.Generation {
+			return ErrQuotaBinding
+		}
+		if prior.Generation == b.Generation {
+			if prior.OwnerID != rt.OwnerID || !bytes.Equal(prior.BindingHash, b.Fingerprint[:]) {
+				return ErrQuotaBinding
+			}
+			if err := b.MergePrior(prior.Samples); err != nil {
+				return err
+			}
+		}
+		data, err := json.Marshal(b.Samples)
+		if err != nil {
+			return err
+		}
+		if err = q.SaveTeamQuotaProbe(ctx, db.SaveTeamQuotaProbeParams{WorkspaceID: b.WorkspaceID, RuntimeID: b.RuntimeID, OwnerID: rt.OwnerID, Generation: b.Generation, BindingHash: b.Fingerprint[:], Samples: data}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TeamQuotaView reads through the caller's transaction. Old instances must
+// not reveal a newer binding's data, or re-use an earlier probe on rotation.
+func TeamQuotaView(ctx context.Context, q *db.Queries, r *teamquota.Registry, ws pgtype.UUID) (*teamquota.Registry, error) {
+	bindings := r.Snapshot(ws)
+	if len(bindings) == 0 {
+		return nil, nil
+	}
+	ids := make([]pgtype.UUID, 0, len(bindings))
+	for _, b := range bindings {
+		ids = append(ids, b.RuntimeID)
+	}
+	rows, err := q.ListTeamQuotaProbes(ctx, db.ListTeamQuotaProbesParams{WorkspaceID: ws, RuntimeIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[pgtype.UUID]db.ListTeamQuotaProbesRow, len(rows))
+	for _, row := range rows {
+		byID[row.RuntimeID] = row
+	}
+	visible := bindings[:0]
+	for _, b := range bindings {
+		row, ok := byID[b.RuntimeID]
+		if ok && row.Generation >= b.Generation {
+			if row.Generation != b.Generation || !row.OwnerMatches || !bytes.Equal(row.BindingHash, b.Fingerprint[:]) {
+				continue
+			}
+			if err := b.MergePrior(row.Samples); err != nil {
+				return nil, err
+			}
+		}
+		visible = append(visible, b)
+	}
+	return teamquota.NewView(visible), nil
+}

@@ -2302,6 +2302,15 @@ type TeamPersonalWatch struct {
 	Stamp       pgtype.UUID `json:"stamp"`
 }
 
+type TeamQuotaProbe struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	RuntimeID   pgtype.UUID `json:"runtime_id"`
+	OwnerID     pgtype.UUID `json:"owner_id"`
+	Generation  int64       `json:"generation"`
+	BindingHash []byte      `json:"binding_hash"`
+	Samples     []byte      `json:"samples"`
+}
+
 type TeamRuntimeLogin struct {
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`
 	RuntimeID   pgtype.UUID        `json:"runtime_id"`

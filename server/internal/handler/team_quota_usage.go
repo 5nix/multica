@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/service"
 )
 
 type teamQuotaUsageRow struct {
@@ -29,7 +30,12 @@ func (h *Handler) GetTeamQuotaUsage(w http.ResponseWriter, r *http.Request) {
 	var runtimes []pgtype.UUID
 	var providers []string
 	var starts []time.Time
-	for _, b := range h.TeamQuota.Snapshot(member.WorkspaceID) {
+	view, err := service.TeamQuotaView(r.Context(), h.Queries, h.TeamQuota, member.WorkspaceID)
+	if err != nil {
+		writeError(w, 500, "failed to load quota")
+		return
+	}
+	for _, b := range view.Snapshot(member.WorkspaceID) {
 		if b.ShareSummary {
 			runtimes = append(runtimes, b.RuntimeID)
 			providers = append(providers, b.Provider)

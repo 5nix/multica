@@ -831,6 +831,9 @@ WITH
 deleted_runtimes AS (
     DELETE FROM agent_runtime WHERE agent_runtime.workspace_id = $1
 ),
+deleted_quota_probes AS (
+    DELETE FROM team_quota_probe WHERE team_quota_probe.workspace_id = $1
+),
 deleted_team_login AS (
     DELETE FROM team_runtime_login WHERE team_runtime_login.workspace_id = $1
 ),

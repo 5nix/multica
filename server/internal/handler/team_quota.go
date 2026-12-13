@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/teamquota"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -48,7 +49,12 @@ func (h *Handler) GetTeamQuota(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	subscriptions := make([]quotaSubscription, 0)
-	for _, binding := range h.TeamQuota.Snapshot(member.WorkspaceID) {
+	view, err := service.TeamQuotaView(r.Context(), h.Queries, h.TeamQuota, member.WorkspaceID)
+	if err != nil {
+		writeError(w, 500, "failed to load quota")
+		return
+	}
+	for _, binding := range view.Snapshot(member.WorkspaceID) {
 		rt, err := h.Queries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{ID: binding.RuntimeID, WorkspaceID: member.WorkspaceID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
@@ -96,8 +102,29 @@ func (h *Handler) ReportTeamQuota(w http.ResponseWriter, r *http.Request) {
 	var batch struct {
 		Samples []teamquota.Report `json:"samples"`
 	}
-	if decoder.Decode(&batch) != nil || decoder.Decode(new(any)) != io.EOF || !h.TeamQuota.Apply(host, batch.Samples, time.Now()) {
+	if decoder.Decode(&batch) != nil || decoder.Decode(new(any)) != io.EOF {
 		writeError(w, 400, "invalid quota batch")
+		return
+	}
+	prepared, ok := h.TeamQuota.Prepare(host, batch.Samples, time.Now())
+	if !ok {
+		writeError(w, 400, "invalid quota batch")
+		return
+	}
+	if h.TxStarter == nil {
+		writeError(w, 503, "quota storage unavailable")
+		return
+	}
+	ctx := r.Context()
+	err := pgx.BeginFunc(ctx, h.TxStarter, func(tx pgx.Tx) error {
+		return service.SaveTeamQuota(ctx, h.Queries.WithTx(tx), prepared)
+	})
+	if errors.Is(err, service.ErrQuotaBinding) {
+		writeError(w, 400, "invalid quota batch")
+		return
+	}
+	if err != nil {
+		writeError(w, 500, "could not save quota")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
