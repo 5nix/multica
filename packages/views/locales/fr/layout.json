@@ -1,6 +1,8 @@
 {
   "web": {
     "files": {
+      "preview": "Aperçu",
+      "preview_failed": "Impossible de prévisualiser ce fichier.",
       "use_in_task": "Utiliser dans une tâche",
       "task_access": "Sélectionnez vos tâches gérées en cours pour leur donner un accès en lecture seule. La révocation ne concerne que les lectures futures.",
       "no_tasks": "Aucune tâche gérée en cours disponible",

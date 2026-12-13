@@ -1,6 +1,8 @@
 {
   "web": {
     "files": {
+      "preview": "Preview",
+      "preview_failed": "Can’t preview this file.",
       "use_in_task": "Use in task",
       "task_access": "Select your running managed tasks to give them read-only access. Revoking access only affects future reads.",
       "no_tasks": "No running managed tasks available",

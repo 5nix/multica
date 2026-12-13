@@ -325,3 +325,140 @@ describe("File task access", () => {
     expect(api.setTeamFileTask).not.toHaveBeenCalled();
   });
 });
+
+describe("File preview", () => {
+  const key = ["team-files", "ws", "user", file.scope];
+  const png = { ...file, name: "sample.PNG", size: 8 };
+  const image = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const create = vi.fn();
+  const revoke = vi.fn();
+  const open = async (name = file.name) => fireEvent.click(await screen.findByRole("button", { name: "Preview " + name }));
+
+  beforeEach(() => {
+    create.mockReturnValue("blob:preview");
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = create;
+      static revokeObjectURL = revoke;
+    });
+  });
+
+  it("reads only on demand and renders Markdown as inert text", async () => {
+    const source = "<img src='/image'> [link](/other) <script>bad()</script>";
+    const md = { ...file, name: "note.md", size: source.length };
+    api.listTeamFiles.mockResolvedValue({ files: [md], can_write: false });
+    api.downloadTeamFile.mockResolvedValue(new Blob([source]));
+    const user = userEvent.setup();
+    renderFiles();
+    const trigger = await screen.findByRole("button", { name: "Preview note.md" });
+    expect(api.downloadTeamFile).not.toHaveBeenCalled();
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog");
+    const body = await within(dialog).findByText(source);
+    expect(body.childElementCount).toBe(0);
+    expect(dialog.querySelector("img,script,a,iframe,object,embed")).toBeNull();
+    expect(api.downloadTeamFile).toHaveBeenCalledWith("ws", "id", { signal: expect.any(AbortSignal), size: source.length });
+    expect(mocks.download).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    await open(md.name);
+    await screen.findByText(source);
+    expect(api.downloadTeamFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers only downloads for active formats, unknown types and oversized files", async () => {
+    const files = ["a.svg", "a.html", "a.js", "a.pdf", "a.bin", "a.txt", "a.png"].map((name, index) => ({
+      ...file, id: String(index), name, size: name.endsWith(".png") ? 6 * 1024 * 1024 : 600 * 1024,
+    }));
+    api.listTeamFiles.mockResolvedValue({ files, can_write: false });
+    renderFiles();
+    await screen.findByText("a.svg");
+    expect(screen.queryByRole("button", { name: /^Preview/ })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Download/ })).toHaveLength(files.length);
+    expect(api.downloadTeamFile).not.toHaveBeenCalled();
+  });
+
+  it.each(["bad.png", "bad.jpg", "bad.txt"])("never embeds invalid bytes for %s", async (name) => {
+    api.listTeamFiles.mockResolvedValue({ files: [{ ...file, name }] });
+    api.downloadTeamFile.mockResolvedValue(new Blob(["<svg/>\0"]));
+    renderFiles();
+    await open(name);
+    await screen.findByRole("alert");
+    expect(create).not.toHaveBeenCalled();
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
+
+  it.each(["user", "workspace", "removed", "denied", "guest", "close"] as const)("revokes images on %s and never reopens on refresh", async (change) => {
+    api.listMembers.mockResolvedValue([{ user_id: "user", role: "member" }, { user_id: "other", role: "member" }]);
+    api.listTeamFiles.mockResolvedValue({ files: [png], can_write: true });
+    api.downloadTeamFile.mockResolvedValue(new Blob([image]));
+    const { client, rerender } = renderFiles();
+    await open(png.name);
+    expect((await screen.findByRole("img")).getAttribute("src")).toBe("blob:preview");
+    expect(create.mock.calls[0]?.[0].type).toBe("image/png");
+    if (change === "close") fireEvent.click(button("Close"));
+    else if (change === "removed") act(() => { client.setQueryData(key, { files: [] }); });
+    else if (change === "guest") act(() => { client.setQueryData(["workspaces", "ws", "members"], [{ user_id: "user", role: "guest" }]); });
+    else if (change === "denied") {
+      api.listTeamFiles.mockRejectedValueOnce(new ApiError("Denied", 403, "Forbidden"));
+      await act(() => client.invalidateQueries({ queryKey: key }));
+    } else {
+      mocks[change].mockReturnValue("other");
+      rerender(<QueryClientProvider client={client}><FilesPage /></QueryClientProvider>);
+    }
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:preview"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    if (change === "guest") await act(() => client.invalidateQueries({ queryKey: ["workspaces", "ws", "members"] }));
+    await act(() => client.invalidateQueries({ queryKey: ["team-files"] }));
+    await screen.findByText(png.name);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.downloadTeamFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases a corrupt image as soon as decoding fails", async () => {
+    api.listTeamFiles.mockResolvedValue({ files: [png] });
+    api.downloadTeamFile.mockResolvedValue(new Blob([image]));
+    renderFiles();
+    await open(png.name);
+    fireEvent.error(await screen.findByRole("img"));
+    await screen.findByRole("alert");
+    expect(revoke).toHaveBeenCalledWith("blob:preview");
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it.each(["success", "denial"])("ignores a late %s after reopening the same file", async (result) => {
+    let finish!: () => void;
+    api.listTeamFiles.mockResolvedValue({ files: [png] });
+    api.downloadTeamFile.mockReturnValueOnce(new Promise<Blob>((resolve, reject) => {
+      finish = () => result === "success" ? resolve(new Blob([image])) : reject(new ApiError("Denied", 403, "Forbidden"));
+    }))
+      .mockResolvedValueOnce(new Blob([image]));
+    renderFiles();
+    await open(png.name);
+    await screen.findByRole("status");
+    fireEvent.click(button("Close"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.downloadTeamFile.mock.calls[0]?.[2].signal.aborted).toBe(true);
+    await open(png.name);
+    await screen.findByRole("img");
+    await act(async () => finish());
+    expect(screen.getByRole("img")).toBeTruthy();
+    expect(api.listTeamFiles).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it("drops file names and the preview on a denied download", async () => {
+    const denied = new ApiError("Denied", 404, "Not found");
+    api.downloadTeamFile.mockRejectedValue(denied);
+    renderFiles();
+    await screen.findByText(file.name);
+    api.listTeamFiles.mockRejectedValue(denied);
+    await open();
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(file.name)).toBeNull();
+    expect(api.downloadTeamFile).toHaveBeenCalledTimes(1);
+  });
+});

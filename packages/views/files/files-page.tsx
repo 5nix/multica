@@ -8,6 +8,7 @@ import { UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { toast } from "sonner";
 import { api, ApiError, type TeamFile, type TeamFileScope } from "@multica/core/api";
 import { useAuthStore } from "@multica/core/auth";
+import { FileName, FilePreview, type Preview } from "./file-preview";
 import { FileTaskDialog } from "./file-task-dialog";
 import { useTeamFilesAvailable } from "./use-team-files-available";
 import { useWorkspaceId } from "@multica/core/hooks";
@@ -127,6 +128,7 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
   const client = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const [dialog, setDialog] = useState<{ kind: "move" | "delete"; file: TeamFile } | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
   const [taskFileId, setTaskFileId] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [destination, setDestination] = useState<string | null>(null);
@@ -139,6 +141,14 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
     gcTime: 0,
     refetchOnMount: "always",
   });
+  function denyPreview() {
+    setPreview(null);
+    toast.error(t(($) => $.web.files.failed));
+    void client.resetQueries({ queryKey: ["team-files", wsId, userId] });
+  }
+  if (preview && (!list.isSuccess || !list.isFetchedAfterMount || !list.data.files.includes(preview.file))) {
+    setPreview(null);
+  }
   const operation = useMutation({
     mutationFn: async (action: Action) => {
       switch (action.kind) {
@@ -204,7 +214,7 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
           {list.data.files.map((file) => (
             <FileRow key={file.id}>
               <FileText className="size-4 shrink-0 text-muted-foreground" />
-              <span title={file.name} className="min-w-0 flex-1 truncate">{file.name}</span>
+              <FileName file={file} disabled={busy} onPreview={setPreview} />
               <span className="text-caption text-muted-foreground tabular-nums">{formatBytes(file.size)}</span>
               <Button size="sm" variant="ghost" aria-label={useInTask + " " + file.name} aria-haspopup="dialog"
                 disabled={busy} onClick={() => setTaskFileId(file.id)}>{useInTask}</Button>
@@ -222,6 +232,8 @@ function FileList({ wsId, userId, scope, targets, writable }: Identity & {
           ))}
         </AnimatePresence>
       </ul>
+      {preview && <FilePreview wsId={wsId} preview={preview} onDenied={denyPreview}
+        onClosed={() => setPreview(null)} />}
       {taskFile && <FileTaskDialog key={taskFile.id} file={taskFile} wsId={wsId} userId={userId}
         onClosed={() => setTaskFileId(null)} />}
       {canWrite && dialog && list.data.files.some((file) => file.id === dialog.file.id && file.can_manage) && (

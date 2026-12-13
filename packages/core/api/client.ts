@@ -1412,12 +1412,12 @@ export class ApiClient {
     const start = Date.now();
     const method = init?.method ?? "GET";
     const recorder = getApiRequestObserver();
-    const refusal = recorder?.refuse?.({ method, path: requestPath, readOnly: init?.readOnly === true });
-    if (refusal) throw new Error(refusal);
     const templateRequest = /^\/api\/team\/v1\/agents\/[^/]+\/template$/.test(requestPath);
     const sensitive = templateRequest || requestPath.startsWith("/api/team/v1/repositories/") ||
-      /^\/api\/team\/v1\/files\/[^/]+\/tasks(?:\/|$)/.test(requestPath);
+      /^\/api\/team\/v1\/files(?:[/?]|$)/.test(requestPath);
     const path = sensitive ? "/api/team/v1/[private]" : requestPath;
+    const refusal = recorder?.refuse?.({ method, path, readOnly: init?.readOnly === true });
+    if (refusal) throw new Error(refusal);
     const observer = sensitive ? null : recorder;
 
     // Rebuilt per attempt rather than captured once: authHeaders() reads the
@@ -4919,11 +4919,38 @@ export class ApiClient {
     });
   }
 
-  async downloadTeamFile(workspaceId: string, id: string): Promise<Blob> {
+  async downloadTeamFile(
+    workspaceId: string, id: string, preview?: { signal: AbortSignal; size: number },
+  ): Promise<Blob> {
     const res = await this.fetchRaw(`/api/team/v1/files/${encodeURIComponent(id)}`, {
       headers: workspaceHeader({ workspaceId }),
+      signal: preview?.signal,
+      retryCsrf: false,
+      cache: "no-store",
+      redirect: "error",
     });
-    return res.blob();
+    if (!preview) return res.blob();
+    const invalid = new Error("Invalid file preview");
+    if (res.status !== 200 || res.headers.get("Content-Type") !== "application/octet-stream" || !res.body) {
+      await res.body?.cancel();
+      throw invalid;
+    }
+    // The download can be chunked. Bound the decoded body even without Content-Length.
+    const reader = res.body.getReader();
+    const bytes = new Uint8Array(preview.size);
+    let offset = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.length > bytes.length - offset) {
+        await reader.cancel();
+        throw invalid;
+      }
+      bytes.set(value, offset);
+      offset += value.length;
+    }
+    if (offset !== bytes.length) throw invalid;
+    return new Blob([bytes]);
   }
 
   async moveTeamFile(workspaceId: string, id: string, scope: TeamFileScope): Promise<TeamFile> {

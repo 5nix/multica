@@ -1,6 +1,8 @@
 {
   "web": {
     "files": {
+      "preview": "Visualizar",
+      "preview_failed": "Não foi possível visualizar este arquivo.",
       "use_in_task": "Usar em tarefa",
       "task_access": "Selecione suas tarefas gerenciadas em execução para dar acesso somente leitura. Revogar o acesso afeta apenas as próximas leituras.",
       "no_tasks": "Nenhuma tarefa gerenciada em execução disponível",

@@ -1,6 +1,8 @@
 {
   "web": {
     "files": {
+      "preview": "Vista previa",
+      "preview_failed": "No se puede previsualizar este archivo.",
       "use_in_task": "Usar en tarea",
       "task_access": "Selecciona tus tareas administradas en ejecución para darles acceso de solo lectura. Revocar el acceso solo afecta a las lecturas futuras.",
       "no_tasks": "No hay tareas administradas en ejecución disponibles",

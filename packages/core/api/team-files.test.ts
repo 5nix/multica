@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
+import { setApiRequestObserver } from "./request-observer";
 import { ApiClient } from "./client";
 import type { TeamFile, TeamFileScope } from "./index";
 
@@ -10,7 +11,7 @@ const file: TeamFile = { id: "f/1", name: "private #1.txt", size: 3, scope };
 const collection = `${origin}/api/team/v1/files?kind=project&project_id=p%261`;
 const item = `${origin}/api/team/v1/files/f%2F1`;
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); setApiRequestObserver(null); });
 
 function mockRequest(response: Response) {
   const request = vi.fn<typeof fetch>().mockResolvedValue(response);
@@ -140,4 +141,56 @@ it("does not retry a rejected task read in the background", async () => {
 it("rejects incomplete task responses even if the rows validate", async () => {
   mockRequest(Response.json({ tasks: [task] }, { status: 206 }));
   await expect(api.listTeamFileTasks("ws", file.id)).rejects.toThrow();
+});
+
+it("keeps authenticated previews out of recordings and rejects redirects", async () => {
+  const log = vi.fn();
+  const client = new ApiClient(origin, { logger: { info: log, warn: log, error: log, debug: log } });
+  const observer = vi.fn();
+  setApiRequestObserver({ onStart: observer, onEnd: observer });
+  const signal = new AbortController().signal;
+  const check = mockRequest(new Response(new Uint8Array([1, 2, 3]), {
+    headers: { "Content-Type": "application/octet-stream" },
+  }));
+  const blob = await client.downloadTeamFile("ws", file.id, { signal, size: 3 });
+  expect(blob.size).toBe(3);
+  expect(observer).not.toHaveBeenCalled();
+  expect(JSON.stringify(log.mock.calls)).not.toContain("f%2F1");
+  expect(check("GET", item)).toMatchObject({ cache: "no-store", redirect: "error", signal });
+});
+
+it.each([
+  [200, "text/html", "abc"],
+  [206, "application/octet-stream", "abc"],
+  [200, "application/octet-stream", "ab"],
+  [200, "application/octet-stream", "abcd"],
+] as const)("rejects unexpected preview responses %#", async (status, type, body) => {
+  mockRequest(new Response(body, { status, headers: { "Content-Type": type } }));
+  await expect(api.downloadTeamFile("ws", file.id, { size: 3, signal: new AbortController().signal })).rejects.toThrow();
+});
+
+it("cancels an oversized preview without waiting for the rest of the stream", async () => {
+  const cancel = vi.fn();
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(4)); },
+    cancel,
+  });
+  mockRequest(new Response(body, { headers: { "Content-Type": "application/octet-stream" } }));
+  await expect(api.downloadTeamFile("ws", file.id, { size: 3, signal: new AbortController().signal })).rejects.toThrow();
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it("preserves recorder refusal without exposing project or file IDs", async () => {
+  const refuse = vi.fn(() => "recording in progress");
+  const observer = vi.fn();
+  setApiRequestObserver({ refuse, onStart: observer, onEnd: observer });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.downloadTeamFile("ws", file.id)).rejects.toThrow("recording in progress");
+  await expect(api.listTeamFiles("ws", scope)).rejects.toThrow("recording in progress");
+  await expect(api.deleteTeamFile("ws", file.id)).rejects.toThrow("recording in progress");
+  expect(fetch).not.toHaveBeenCalled();
+  expect(observer).not.toHaveBeenCalled();
+  expect(refuse.mock.calls).toHaveLength(3);
+  expect(JSON.stringify(refuse.mock.calls)).not.toMatch(/f%2F1|p%261/);
 });
