@@ -201,7 +201,11 @@ func (h *Handler) teamSession(w http.ResponseWriter, r *http.Request) (workspace
 		return "", "", "", false
 	}
 	ws := h.resolveWorkspaceID(r)
-	if explicit := r.Header.Get("X-Workspace-ID"); ws == "" || (explicit != "" && explicit != ws) {
+	if ws == "" {
+		writeError(w, http.StatusBadRequest, "workspace_id is required")
+		return "", "", "", false
+	}
+	if explicit := r.Header.Get("X-Workspace-ID"); explicit != "" && explicit != ws {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return "", "", "", false
 	}
