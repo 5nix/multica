@@ -844,6 +844,25 @@ func (c *Client) FailTask(ctx context.Context, taskID, errMsg, sessionID, workDi
 	}, defaultTerminalRetrySchedule)
 }
 
+// A tool-free failure alone says nothing about process or writer ownership.
+func (report terminalTaskReport) verifiedExecutionRelease() *protocol.TaskExecutionRelease {
+	r := report.executionRelease
+	if report.kind != terminalTaskReportFail || !report.noToolCallsStarted ||
+		report.durableWorkDir != "" || report.branchName != "" ||
+		r == nil || !r.ProcessStopped || !r.WriterReleased || strings.TrimSpace(r.RuntimeID) == "" {
+		return nil
+	}
+	if report.workDir != "" || r.ScratchTaskID != "" {
+		if report.workDir == "" || r.ScratchTaskID == "" || r.ScratchTaskID != report.taskID {
+			return nil
+		}
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.DispatchedAt); err != nil {
+		return nil
+	}
+	return r
+}
+
 func (c *Client) failTaskWithRetrySchedule(ctx context.Context, report terminalTaskReport, schedule []time.Duration) error {
 	body := protocol.TaskFailRequest{
 		Error:                 report.errorMessage,
@@ -855,6 +874,7 @@ func (c *Client) failTaskWithRetrySchedule(ctx context.Context, report terminalT
 		SessionRolloutMissing: report.sessionRolloutMissing,
 		RetiredSessionID:      report.retiredSessionID,
 		NoToolCallsStarted:    report.noToolCallsStarted,
+		ExecutionRelease:      report.verifiedExecutionRelease(),
 	}
 	// Older servers automatically replay a provider_network failure. Keep the
 	// original server-error label on the wire when the turn cannot be verified.

@@ -1,0 +1,121 @@
+package daemon
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
+)
+
+func TestTeamFallbackClient(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*terminalTaskReport)
+	}{
+		{"verified", nil},
+		{"scratch", func(r *terminalTaskReport) { r.workDir = "work"; r.executionRelease.ScratchTaskID = r.taskID }},
+		{"other scratch", func(r *terminalTaskReport) { r.workDir = "work"; r.executionRelease.ScratchTaskID = "other" }},
+		{"missing scratch", func(r *terminalTaskReport) { r.executionRelease.ScratchTaskID = r.taskID }},
+		{"legacy", func(r *terminalTaskReport) { r.executionRelease = nil }},
+		{"complete", func(r *terminalTaskReport) { r.kind = terminalTaskReportComplete }},
+		{"unknown tools", func(r *terminalTaskReport) { r.noToolCallsStarted = false }},
+		{"running", func(r *terminalTaskReport) { r.executionRelease.ProcessStopped = false }},
+		{"writer held", func(r *terminalTaskReport) { r.executionRelease.WriterReleased = false }},
+		{"missing runtime", func(r *terminalTaskReport) { r.executionRelease.RuntimeID = " " }},
+		{"missing dispatch", func(r *terminalTaskReport) { r.executionRelease.DispatchedAt = "" }},
+		{"invalid dispatch", func(r *terminalTaskReport) { r.executionRelease.DispatchedAt = "invalid" }},
+		{"work dir", func(r *terminalTaskReport) { r.workDir = "work" }},
+		{"durable dir", func(r *terminalTaskReport) { r.durableWorkDir = "project" }},
+		{"branch", func(r *terminalTaskReport) { r.branchName = "feature" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := terminalTaskReport{
+				kind: terminalTaskReportFail, taskID: "task", errorMessage: "failed", noToolCallsStarted: true,
+				executionRelease: &protocol.TaskExecutionRelease{
+					RuntimeID: "runtime", DispatchedAt: "2026-01-02T03:04:05.123456+08:00",
+					ProcessStopped: true, WriterReleased: true,
+				},
+			}
+			if tc.change != nil {
+				tc.change(&report)
+			}
+			kind, err := terminalReportKindName(report.kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bodies := make(chan map[string]any, 2)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/api/daemon/tasks/task/"+kind {
+					t.Errorf("unexpected %s %s", req.Method, req.URL.Path)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				bodies <- body
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			cfg := Config{WorkspacesRoot: t.TempDir(), ServerBaseURL: srv.URL}
+			store := newTerminalReportStore(cfg)
+			d := &Daemon{client: NewClient(srv.URL), logger: slog.Default()}
+			if err := d.sendTerminalTaskReport(t.Context(), report, nil); err != nil {
+				t.Fatal(err)
+			}
+			direct := <-bodies
+			if tc.change == nil || tc.name == "scratch" {
+				want := map[string]any{"runtime_id": "runtime", "dispatched_at": "2026-01-02T03:04:05.123456+08:00", "process_stopped": true, "writer_released": true}
+				if tc.name == "scratch" {
+					want["scratch_task_id"] = report.taskID
+				}
+				if !reflect.DeepEqual(direct["execution_release"], want) || direct["no_tool_calls_started"] != true {
+					t.Fatalf("fail body = %v", direct)
+				}
+			} else if _, ok := direct["execution_release"]; ok {
+				t.Fatalf("unexpected release in %v", direct)
+			}
+
+			if tc.name == "legacy" {
+				if err := store.ensureDir(); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(store.dir, terminalReportFileName(report.taskID))
+				if err := os.WriteFile(path, []byte(`{"version":1,"kind":"fail","task_id":"task","error":"failed","no_tool_calls_started":true}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := store.enqueue(report); err != nil {
+				t.Fatal(err)
+			}
+			d.terminalReports = newTerminalReportStore(cfg)
+			if err := d.terminalReports.enqueue(report); err != nil {
+				t.Fatalf("duplicate enqueue: %v", err)
+			}
+			if tc.change == nil {
+				changed := *report.executionRelease
+				changed.RuntimeID = "other"
+				conflict := report
+				conflict.executionRelease = &changed
+				if err := store.enqueue(conflict); err == nil {
+					t.Fatal("accepted conflicting release")
+				}
+				item := pendingTerminalTaskReport{fileName: terminalReportFileName(report.taskID), report: report}
+				if _, err := store.recordPermanentRejection(item, http.StatusBadRequest, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if pending, delivered := d.replayPendingTerminalReports(t.Context()); pending != 0 || delivered != 1 {
+				t.Fatalf("pending=%d delivered=%d", pending, delivered)
+			}
+			if replay := <-bodies; !reflect.DeepEqual(replay, direct) {
+				t.Fatalf("replay = %v, direct = %v", replay, direct)
+			}
+		})
+	}
+}

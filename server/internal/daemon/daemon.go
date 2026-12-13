@@ -289,6 +289,7 @@ type terminalTaskReport struct {
 	failureReason  string
 	// noToolCallsStarted accompanies a verified Trae prompt failure.
 	noToolCallsStarted bool
+	executionRelease   *protocol.TaskExecutionRelease
 	// sessionRolloutMissing is true when the daemon withheld this task's Codex
 	// session because its rollout was not in the store (MUL-5305). The server
 	// clears the resume pointer and flags the continuity gap for the next claim.
@@ -6672,8 +6673,11 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 			if assignment, _ := localDirectoryAssignmentForTask(task, d.cfg.DaemonID); assignment != nil && !assignment.UsesWorktree() {
 				meta.LocalDirectory = true
 			}
-			if err := execenv.WriteGCMeta(result.EnvRoot, meta, taskLog); err != nil {
-				taskLog.Warn("write gc meta failed (non-fatal)", "error", err)
+			// A released root has already been stamped under its execution lock.
+			if result.executionRelease == nil {
+				if err := execenv.WriteGCMeta(result.EnvRoot, meta, taskLog); err != nil {
+					taskLog.Warn("write gc meta failed (non-fatal)", "error", err)
+				}
 			}
 			if meta.Kind == execenv.GCKindIssue && !meta.LocalDirectory {
 				d.environments.reportDeclared(ctx, task.ID, result.EnvRoot)
@@ -7146,6 +7150,7 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			branchName:            result.BranchName,
 			failureReason:         failureReason,
 			noToolCallsStarted:    result.NoToolCallsStarted,
+			executionRelease:      result.executionRelease,
 			sessionRolloutMissing: result.SessionRolloutMissing,
 			retiredSessionID:      result.RetiredSessionID,
 		}); err != nil {
@@ -8960,7 +8965,15 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("claim execution environment: %w", err)
 	}
-	defer envClaim.Release()
+	// Capture the original claim before resume handling can clear its fields.
+	originalTask := task
+	var releaseCandidate bool
+	defer func() {
+		if releaseCandidate && returnErr == nil && ctx.Err() == nil {
+			taskResult.executionRelease = d.releaseScratchExecution(originalTask, taskResult, envClaim, taskLog)
+		}
+		envClaim.Release()
+	}()
 
 	// Try to reuse the workdir from a previous task on the same (agent, issue) pair.
 	var env *execenv.Environment
@@ -10579,6 +10592,10 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// mutually exclusive by provider, so they cannot stack.
 		errMsg = annotateHermesProviderUnconfigured(errMsg, provider, env.HermesHome != "")
 		errMsg = annotateCodexRetiredCompaction(errMsg, provider)
+		releaseCandidate = provider == "traecli" && result.Status == "failed" && result.ProcessTreeStopped &&
+			noToolCallsStarted && !envReused && !env.LocalDirectory && env.LocalWorktree == nil &&
+			!usesCustomProfileCommand && len(extraArgs) == 0 && !taskSupplementNegotiated &&
+			emptyReleaseConfig(effectiveMcpConfig)
 		return TaskResult{
 			Status:             "blocked",
 			Comment:            errMsg,
@@ -11361,9 +11378,10 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	// wide enough for its worst-case exit — an in-flight tick flush plus the
 	// final one, each capped by the 5s ReportTaskMessages timeout and neither
 	// interruptible by the cancel (they post on context.Background()).
-	waitForDrain := func() {
+	waitForDrain := func() bool {
 		select {
 		case <-drainFinished:
+			return true
 		case <-time.After(10 * time.Second):
 			drainCancel()
 			select {
@@ -11371,6 +11389,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 			case <-time.After(12 * time.Second):
 				taskLog.Warn("transcript drain did not stop after cancel; completing anyway")
 			}
+			return false
 		}
 	}
 	// awaitTerminalResult gives a backend that advertises an authoritative
@@ -11425,7 +11444,9 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	select {
 	case result, ok := <-session.Result:
 		stopWatchdog()
-		waitForDrain()
+		if !waitForDrain() || drainCtx.Err() != nil {
+			result.ProcessTreeStopped = false
+		}
 		if !ok && session.CleanupRequired {
 			return cleanupUnconfirmed()
 		}

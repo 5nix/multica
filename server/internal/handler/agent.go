@@ -406,11 +406,12 @@ type AgentTaskResponse struct {
 	// cannot see (MUL-8472): only identity, status, timing and usage remain.
 	Restricted bool `json:"restricted,omitempty"`
 
-	StartClaimSupported      bool                   `json:"start_claim_supported,omitempty"`
-	CancelledByCommentChange bool                   `json:"cancelled_by_comment_change,omitempty"`
-	ReassignedToTaskID       string                 `json:"reassigned_to_task_id,omitempty"`
-	ReassignedToAgentID      string                 `json:"reassigned_to_agent_id,omitempty"`
-	CancelledBy              *TaskCancellationActor `json:"cancelled_by,omitempty"`
+	ExecutionReleaseSupported bool                   `json:"execution_release_supported,omitempty"`
+	StartClaimSupported       bool                   `json:"start_claim_supported,omitempty"`
+	CancelledByCommentChange  bool                   `json:"cancelled_by_comment_change,omitempty"`
+	ReassignedToTaskID        string                 `json:"reassigned_to_task_id,omitempty"`
+	ReassignedToAgentID       string                 `json:"reassigned_to_agent_id,omitempty"`
+	CancelledBy               *TaskCancellationActor `json:"cancelled_by,omitempty"`
 
 	ID                   string                 `json:"id"`
 	AgentID              string                 `json:"agent_id"`

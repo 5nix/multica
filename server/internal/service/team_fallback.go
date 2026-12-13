@@ -333,7 +333,7 @@ type fallbackRetry struct {
 }
 
 func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, prelaunch bool) (*fallbackRetry, error) {
-	if !s.fallbackEnabled(ctx) || !t.IssueID.Valid || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" || t.WorkDir.String != "" {
+	if !s.fallbackEnabled(ctx) || !t.IssueID.Valid || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
 		return nil, nil
 	}
 	if !prelaunch && (!t.StartedAt.Valid || !releasedForClaim(t, report.ExecutionRelease) || !report.NoToolCallsStarted || report.FailureReason == "" || report.FailureReason != t.FailureReason.String) {
@@ -369,6 +369,25 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	}
 	if !RuntimeAllowsUser(rt, a.OwnerID) || targets[f.RowIndex].RuntimeOwner != util.UUIDToString(rt.OwnerID) || targets[f.RowIndex].Provider != rt.Provider {
 		return nil, errFallbackDenied
+	}
+	// A scratch directory belongs to this attempt only. Preserve the actual
+	// path on the failed row. SetTeamTaskFallback forces a fresh successor.
+	if (!prelaunch && rt.Provider == "traecli") || t.WorkDir.String != "" || (report.ExecutionRelease != nil && report.ExecutionRelease.ScratchTaskID != "") {
+		if prelaunch || report.WorkDir == "" || report.WorkDir != t.WorkDir.String ||
+			report.ExecutionRelease.ScratchTaskID != util.UUIDToString(t.ID) ||
+			rt.Provider != "traecli" || code != taskfailure.ReasonAgentProviderNetwork.String() ||
+			!taskfailure.IsTraePromptStreamDisconnect(report.Error) || t.RerunOfTaskID.Valid ||
+			t.ChatSessionID.Valid || t.DocID.Valid || t.SquadID.Valid || t.RuleVersionID.Valid ||
+			t.ChannelContextRevision.Valid || report.RetiredSessionID != "" || report.SessionRolloutMissing {
+			return nil, nil
+		}
+		issue, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: t.IssueID, WorkspaceID: f.WorkspaceID})
+		if err != nil {
+			return nil, err
+		}
+		if issue.ProjectID.Valid {
+			return nil, nil
+		}
 	}
 	if (code == "offline" || code == string(taskfailure.ReasonRuntimeOffline)) && rt.Status != "offline" {
 		return nil, nil
@@ -412,6 +431,32 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		plan.fireAt = pgtype.Timestamptz{Time: time.Now().Add(delay), Valid: true}
 	}
 	return plan, nil
+}
+
+// Serialize a release-bearing terminal report with start and redelivery.
+// Checking only when planning the successor would still fail a newer attempt.
+func lockExecutionRelease(ctx context.Context, q *db.Queries, id pgtype.UUID, release *protocol.TaskExecutionRelease) error {
+	runtimeID, err := util.ParseUUID(release.RuntimeID)
+	if err != nil {
+		return ErrClaimGenerationSuperseded
+	}
+	at, err := time.Parse(time.RFC3339Nano, release.DispatchedAt)
+	if err != nil {
+		return ErrClaimGenerationSuperseded
+	}
+	current, err := q.LockAgentTaskStartClaim(ctx, db.LockAgentTaskStartClaimParams{
+		ID: id, RuntimeID: runtimeID, DispatchedAt: pgtype.Timestamptz{Time: at, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrClaimGenerationSuperseded
+	}
+	if err != nil {
+		return err
+	}
+	if current.Status != "running" || !current.DispatchedAt.Time.Equal(at) {
+		return ErrClaimGenerationSuperseded
+	}
+	return nil
 }
 
 func releasedForClaim(t db.AgentTaskQueue, release *protocol.TaskExecutionRelease) bool {

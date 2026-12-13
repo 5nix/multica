@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,10 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses_new","models":{"availableModels":[{"modelId":"Doubao-Seed-2.1-Pro","name":"Doubao-Seed-2.1-Pro","description":""},{"modelId":"GLM-5.2","name":"GLM-5.2","description":""}]}}}\n' "$id"
       ;;
     *'"method":"session/load"'*)
+      if [ -n "$TRAE_TEST_CHANGED_SESSION" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses_new"}}\n' "$id"
+        continue
+      fi
       [ -z "$TRAE_TEST_HISTORY" ] || printf '%s\n' "$TRAE_TEST_HISTORY"
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_loaded","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"history replay ignored"}}}}\n'
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
@@ -59,6 +64,10 @@ while IFS= read -r line; do
         printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$TRAE_TEST_ERROR"
         [ -z "$TRAE_TEST_TRAILING" ] || printf '%s\n' "$TRAE_TEST_TRAILING"
         [ -z "$TRAE_TEST_HOLD_OPEN" ] || sleep 4
+        if [ -n "$TRAE_TEST_CHILD" ]; then
+          sleep 5 </dev/null >/dev/null 2>&1 &
+          printf '%s' "$!" > "$TRAE_TEST_CHILD"
+        fi
         exit "${TRAE_TEST_EXIT:-0}"
       fi
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking about it"}}}}\n'
@@ -428,11 +437,16 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 	fake := filepath.Join(t.TempDir(), "traecli")
 	writeTestExecutable(t, fake, []byte(fakeTraecliACPScript()))
 	for _, tc := range []struct {
-		name, updates, trailing       string
-		resume, holdOpen, crash, want bool
+		name, updates, trailing                   string
+		resume, holdOpen, crash, want             bool
+		child, retry, changedSession, wantStopped bool
 	}{
-		{name: "verified clean turn", updates: usage, want: true},
-		{name: "previous turn tool replay", updates: usage, resume: true, want: true},
+		{name: "verified clean turn", updates: usage, want: true, wantStopped: true},
+		{name: "leader exited with live child", updates: usage, child: true, want: true},
+		{name: "multiple stream attempts", updates: usage, retry: true, want: true},
+		{name: "extra response", updates: usage, trailing: `{"jsonrpc":"2.0","id":99,"result":{}}`, want: true},
+		{name: "previous turn tool replay", updates: usage, resume: true, want: true, wantStopped: true},
+		{name: "resume returned another session", updates: usage, changedSession: true, want: true},
 		{name: "unfinished tool", updates: usage + "\n" + start},
 		{name: "completed tool", updates: start + "\n" + done + "\n" + usage},
 		{name: "orphan tool result", updates: usage + "\n" + done},
@@ -456,6 +470,17 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 				env["TRAE_TEST_HISTORY"] = strings.Replace(start, "ses_new", "ses_loaded", 1)
 				env["TRAE_TEST_UPDATES"] = strings.Replace(tc.updates, "ses_new", "ses_loaded", 1)
 			}
+			if tc.changedSession {
+				opts.ResumeSessionID = "ses_loaded"
+				env["TRAE_TEST_CHANGED_SESSION"] = "1"
+			}
+			if tc.child {
+				env["TRAE_TEST_CHILD"] = filepath.Join(t.TempDir(), "child.pid")
+			}
+			if tc.retry {
+				const stream = `{"trae_error_info":{"response_stream_disconnected":{"http_status_code":null}}}`
+				env["TRAE_TEST_ERROR"] = strings.Replace(failure, stream, stream+","+stream, 1)
+			}
 			if tc.crash {
 				env["TRAE_TEST_EXIT"] = "1"
 			}
@@ -473,6 +498,26 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := <-session.Result
+			if tc.child {
+				raw, err := os.ReadFile(env["TRAE_TEST_CHILD"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				pid, err := strconv.Atoi(string(raw))
+				if err != nil || pid <= 0 {
+					t.Fatalf("invalid child pid %q", raw)
+				}
+				child, err := os.FindProcess(pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := child.Kill(); err != nil {
+					t.Fatalf("expected live child: %v", err)
+				}
+			}
+			if result.ProcessTreeStopped != tc.wantStopped {
+				t.Fatalf("ProcessTreeStopped=%t, want %t, error=%q", result.ProcessTreeStopped, tc.wantStopped, result.Error)
+			}
 			if result.Status != "failed" || !strings.Contains(result.Error, "llm response empty stream") || result.NoToolCallsStarted != tc.want {
 				t.Fatalf("status=%q, no tool calls started=%t (want %t), error=%q", result.Status, result.NoToolCallsStarted, tc.want, result.Error)
 			}

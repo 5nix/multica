@@ -193,7 +193,7 @@ func nativeRelease(t *testing.T, task nativeFallbackTask) *protocol.TaskExecutio
 }
 
 func TestTeamFallbackNativeTerminalEvidence(t *testing.T) {
-	for _, tc := range []string{"released", "legacy", "writer held", "wrong generation", "prior tools", "cancel", "disabled", "no retry", "denied"} {
+	for _, tc := range []string{"released", "legacy", "writer held", "wrong generation", "wrong runtime", "prior tools", "cancel", "disabled", "no retry", "denied"} {
 		t.Run(tc, func(t *testing.T) {
 			f := newNativeFallback(t, true)
 			f.recoverPrimary(t)
@@ -210,6 +210,8 @@ func TestTeamFallbackNativeTerminalEvidence(t *testing.T) {
 				req.ExecutionRelease = nil
 			case "writer held":
 				req.ExecutionRelease.WriterReleased = false
+			case "wrong runtime":
+				req.ExecutionRelease.RuntimeID = f.backup.RuntimeID
 			case "wrong generation":
 				req.ExecutionRelease.DispatchedAt = time.Unix(1, 0).Format(time.RFC3339Nano)
 			case "prior tools":
@@ -224,9 +226,13 @@ func TestTeamFallbackNativeTerminalEvidence(t *testing.T) {
 			case "denied":
 				req.FailureReason = "agent_error.provider_auth_or_access"
 			}
+			stale := tc == "wrong generation" || tc == "wrong runtime"
 			for i := 0; i < 2; i++ {
-				_, transitioned, err := svc.FailTaskWithTransition(t.Context(), id, req)
-				if err != nil || transitioned != (i == 0 && tc != "cancel") {
+				current, transitioned, err := svc.FailTaskWithTransition(t.Context(), id, req)
+				if stale && (current == nil || current.Status != "running") {
+					t.Fatal("stale release settled the active dispatch")
+				}
+				if err != nil || transitioned != (i == 0 && tc != "cancel" && !stale) {
 					t.Fatalf("report %d transition=%v err=%v", i, transitioned, err)
 				}
 			}

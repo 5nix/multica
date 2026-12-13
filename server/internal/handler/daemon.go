@@ -4791,6 +4791,9 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		resp.InitiatorGitEmail = originator.GitEmail
 	}
 
+	resp.ExecutionReleaseSupported = fallback && resp.StartClaimSupported && runtime.Provider == "traecli" &&
+		task.IssueID.Valid && !task.RerunOfTaskID.Valid && resp.ProjectID == "" && len(resp.Repos) == 0 &&
+		resp.PriorWorkDir == "" && resp.PriorSessionID == ""
 	return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, nil
 }
 

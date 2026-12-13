@@ -434,7 +434,7 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		// the provider-error promotion below see a terminal marker.
 		drainCtx, drainCancel := context.WithTimeout(context.Background(), traecliReaderDrainGrace)
 		stopDrain := context.AfterFunc(drainCtx, cancel)
-		var noToolCallsStarted bool
+		var noToolCallsStarted, processTreeStopped bool
 		select {
 		case <-readerDone:
 			// Closing stdin lets Trae flush late notifications. A forced stop or
@@ -446,6 +446,11 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		case <-stderrDone:
 			if noToolCallsStarted {
 				noToolCallsStarted = wait() == nil && runCtx.Err() == nil && drainCtx.Err() == nil
+				// A reaped leader can leave descendants behind with all pipes closed.
+				// Check ownership before the deferred release and before cancellation.
+				processTreeStopped = noToolCallsStarted && history.singleAttempt && !resumeRejected &&
+					(opts.ResumeSessionID == "" || sessionID == opts.ResumeSessionID) &&
+					waitProcessGroupGone(cmd, 0) && runCtx.Err() == nil && drainCtx.Err() == nil
 			}
 		case <-drainCtx.Done():
 			noToolCallsStarted = false
@@ -480,6 +485,7 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		resCh <- Result{
 			Status:             finalStatus,
 			NoToolCallsStarted: noToolCallsStarted,
+			ProcessTreeStopped: processTreeStopped,
 			Output:             finalOutput,
 			Error:              finalError,
 			DurationMs:         duration.Milliseconds(),
@@ -495,8 +501,10 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 // The ACP reader owns this state. Observe frames before the lossy display stream,
 // from session/prompt through EOF, so an orphan update or a late tool start counts.
 type traePromptHistory struct {
-	sawTurn   bool
-	uncertain bool
+	sawTurn       bool
+	sawResponse   bool
+	singleAttempt bool
+	uncertain     bool
 }
 
 func (h *traePromptHistory) observe(sessionID string, frame map[string]json.RawMessage) {
@@ -509,6 +517,15 @@ func (h *traePromptHistory) observe(sessionID string, frame map[string]json.RawM
 		if frame["method"] != nil || (frame["result"] == nil && frame["error"] == nil) {
 			h.uncertain = true
 		}
+		// Only one prompt response is expected while the turn gate is open.
+		var failure struct {
+			Data struct {
+				Streams []json.RawMessage `json:"trae_stream_errors"`
+			} `json:"data"`
+		}
+		h.singleAttempt = !h.sawResponse && frame["result"] == nil &&
+			json.Unmarshal(frame["error"], &failure) == nil && len(failure.Data.Streams) == 1
+		h.sawResponse = true
 		return
 	}
 	var method string
