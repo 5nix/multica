@@ -35,6 +35,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/scheduler"
 	"github.com/multica-ai/multica/server/internal/selfhosttelemetry"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/teammanaged"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
 	"github.com/multica-ai/multica/server/pkg/llm"
@@ -725,6 +726,12 @@ func main() {
 		LLMMaxRetries:       llmMaxRetries,
 		LLMDisableThinking:  llmDisableThinking,
 	})
+	managedHosts, err := teammanaged.Parse(os.Getenv("MULTICA_TEAM_MANAGED_HOSTS"))
+	if err != nil {
+		slog.Error("Invalid managed host registry", "error", err)
+		os.Exit(1)
+	}
+	h.TeamManaged = managedHosts
 	fileDir, repoDir := os.Getenv("MULTICA_TEAM_FILES_DIR"), os.Getenv("MULTICA_TEAM_REPO_STATE_DIR")
 	uploads := os.Getenv("LOCAL_UPLOAD_DIR")
 	if directory := os.Getenv("MULTICA_TEAM_GITHUB_INSTALLATIONS"); directory != "" && flags.IsEnabled(context.Background(), featureflags.TeamRepos, false) {

@@ -880,6 +880,7 @@ type Daemon struct {
 	// lease. New sets the production default; zero-valued test daemons fall
 	// back to the same default in startTaskPrepareLeaseExtender.
 	prepareLeaseRefresh time.Duration
+	managedBuild        bool
 	// runUpdateFn executes the brew-or-download upgrade. Set to d.runUpdate by
 	// New() and overridable in tests so the auto-update poller can be exercised
 	// without touching the real network or the brew CLI.
@@ -903,6 +904,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	repoCache := repocache.New(cacheRoot, logger)
 	repoCache.SetPartialClone(cfg.RepoCachePartialClone)
 	d := &Daemon{
+		managedBuild:                cli.ManagedBuild,
 		cfg:                         cfg,
 		client:                      client,
 		repoCache:                   repoCache,
@@ -5485,6 +5487,13 @@ func (d *Daemon) reportRuntimeResultWithRetry(ctx context.Context, kind, runtime
 
 // handleUpdate performs the CLI update when triggered by the server via heartbeat.
 func (d *Daemon) handleUpdate(ctx context.Context, runtimeID string, update *PendingUpdate) {
+	if d.managedBuild {
+		d.reportUpdateResult(ctx, runtimeID, update.ID, map[string]any{
+			"status": "failed",
+			"error":  cli.ErrManagedUpdate.Error(),
+		})
+		return
+	}
 	// Desktop-managed daemons share their CLI binary with the Electron app,
 	// which is responsible for shipping and replacing it. Letting the daemon
 	// self-update would just get overwritten on the next Desktop launch and

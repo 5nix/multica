@@ -114,6 +114,9 @@ var selfReloadProbeTimeout = 10 * time.Second
 // Each tick is silent on the happy path so the log stays uncluttered for users
 // who run the daemon for weeks at a time.
 func (d *Daemon) autoUpdateLoop(ctx context.Context) {
+	if d.managedBuild {
+		return
+	}
 	if d.cfg.LaunchedBy == "desktop" {
 		d.logger.Info("auto-update: skipped (managed by Desktop)")
 		return
@@ -195,7 +198,7 @@ func (d *Daemon) autoUpdateLoop(ctx context.Context) {
 // fails today will be retried at the next tick, and we don't want a transient
 // network blip to escalate to a process-level shutdown.
 func (d *Daemon) tryAutoUpdate(ctx context.Context) {
-	if ctx.Err() != nil {
+	if d.managedBuild || ctx.Err() != nil {
 		return
 	}
 	// Don't race the server-triggered update path. If a manual update from

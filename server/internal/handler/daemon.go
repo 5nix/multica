@@ -1945,7 +1945,7 @@ func (h *Handler) processHeartbeat(ctx context.Context, runtimeID string, req pr
 
 	hasUpdate, probeUpdateErr := probeHeartbeatQueue(ctx, runtimeID, pipelinedUpdate, h.UpdateStore.HasPending)
 	switch {
-	case probeUpdateErr == nil && hasUpdate:
+	case probeUpdateErr == nil && hasUpdate && h.allowPendingCLIUpdate(ctx, runtimeID):
 		pending, popUpdateErr := h.UpdateStore.PopPending(ctx, runtimeID, req.SupportsQueuedUpdate)
 		if popUpdateErr != nil {
 			slog.Warn("update PopPending failed", "error", popUpdateErr, "runtime_id", runtimeID)
