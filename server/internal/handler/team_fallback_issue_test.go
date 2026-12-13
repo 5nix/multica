@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -15,11 +16,12 @@ import (
 // eligibility changes and claims are simulations in a test-owned schema.
 type fallbackSimulation struct {
 	schema, workspace, agent, task string
+	now                            time.Time
 }
 
 func newFallbackSimulation(t *testing.T) (fallbackSimulation, []teamfallback.Candidate) {
 	t.Helper()
-	s := fallbackSimulation{schema: pgx.Identifier{"fallback_" + uuid.NewString()}.Sanitize(), workspace: testWorkspaceID}
+	s := fallbackSimulation{now: time.Unix(100, 0), schema: pgx.Identifier{"fallback_" + uuid.NewString()}.Sanitize(), workspace: testWorkspaceID}
 	dbfx.Exec(t, "CREATE SCHEMA "+s.schema)
 	t.Cleanup(func() {
 		if _, err := testPool.Exec(context.Background(), "DROP SCHEMA "+s.schema+" CASCADE"); err != nil {
@@ -28,7 +30,7 @@ func newFallbackSimulation(t *testing.T) (fallbackSimulation, []teamfallback.Can
 	})
 	dbfx.Exec(t, `CREATE TABLE `+s.schema+`.requests (
 		task uuid PRIMARY KEY, workspace uuid NOT NULL, agent uuid NOT NULL,
-		snapshot jsonb NOT NULL, expired boolean NOT NULL DEFAULT false)`)
+		snapshot jsonb NOT NULL, expired boolean NOT NULL DEFAULT false, delivered boolean NOT NULL DEFAULT false)`)
 	dbfx.Exec(t, `CREATE TABLE `+s.schema+`.nodes (
 		workspace uuid, agent uuid, runtime uuid, authorized boolean NOT NULL,
 		online boolean NOT NULL, busy boolean NOT NULL, exhausted boolean NOT NULL,
@@ -88,9 +90,9 @@ func (s fallbackSimulation) apply(ctx context.Context, e teamfallback.Event, row
 			}
 			inserted = tag.RowsAffected() == 1
 		}
-		var expired bool
-		if err := tx.QueryRow(ctx, `SELECT snapshot,expired FROM `+s.schema+`.requests
-			WHERE task=$1 AND workspace=$2 AND agent=$3 FOR UPDATE`, s.task, s.workspace, s.agent).Scan(&c, &expired); err != nil {
+		var expired, delivered bool
+		if err := tx.QueryRow(ctx, `SELECT snapshot,expired,delivered FROM `+s.schema+`.requests
+			WHERE task=$1 AND workspace=$2 AND agent=$3 FOR UPDATE`, s.task, s.workspace, s.agent).Scan(&c, &expired, &delivered); err != nil {
 			return err
 		}
 		if e.Kind == "read" || (e.Kind == "init" && !inserted) {
@@ -98,9 +100,6 @@ func (s fallbackSimulation) apply(ctx context.Context, e teamfallback.Event, row
 		}
 		if inserted {
 			e.Kind = "select"
-		}
-		if e.Kind == "reclaim" && !expired || e.Kind == "start" && expired {
-			return teamfallback.ErrRejected
 		}
 		// Cancellation must still work after a node has been removed.
 		var live []teamfallback.Candidate
@@ -116,10 +115,10 @@ func (s fallbackSimulation) apply(ctx context.Context, e teamfallback.Event, row
 				}
 			}
 		}
-		if err := c.Apply(e, live); err != nil {
+		if err := c.ApplyObserved(e, live, teamfallback.Observation{Now: s.now, Expired: expired, Undelivered: !delivered}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE `+s.schema+`.requests SET snapshot=$2,expired=false WHERE task=$1 AND workspace=$3 AND agent=$4`, s.task, c, s.workspace, s.agent)
+		_, err := tx.Exec(ctx, `UPDATE `+s.schema+`.requests SET snapshot=$2,expired=false,delivered=$5 WHERE task=$1 AND workspace=$3 AND agent=$4`, s.task, c, s.workspace, s.agent, c.State == "running")
 		return err
 	})
 	if err != nil {
@@ -239,6 +238,9 @@ func TestTeamFallbackIssue(t *testing.T) {
 	reclaim.Kind = "reclaim"
 	a.reject(t, reclaim)
 	dbfx.Exec(t, "UPDATE "+s.schema+".requests SET expired=true WHERE task=$1", a.task)
+	dbfx.Exec(t, "UPDATE "+s.schema+".requests SET delivered=true WHERE task=$1", a.task)
+	a.reject(t, reclaim)
+	dbfx.Exec(t, "UPDATE "+s.schema+".requests SET delivered=false WHERE task=$1", a.task)
 	nodes[1].Authorized = false
 	s.setNode(t, nodes[1])
 	a.reject(t, reclaim)
@@ -330,7 +332,12 @@ func TestTeamFallbackTransitions(t *testing.T) {
 				e.Kind = "failure"
 				e.Failure = tc.failure
 				if generation+1 < tc.count {
-					c := req.expect(t, e, "ready", generation+1)
+					waiting := req.expect(t, e, "waiting", generation)
+					poll := teamfallback.Event{Kind: "select"}
+					req.now = waiting.RetryAt.Add(-time.Nanosecond)
+					req.expect(t, poll, "waiting", generation)
+					req.now = waiting.RetryAt
+					c := req.expect(t, poll, "ready", generation+1)
 					if c.Attempts[generation].Row != first {
 						t.Fatal(c)
 					}

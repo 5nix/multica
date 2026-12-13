@@ -1,7 +1,30 @@
 // Package teamfallback makes per-task routing decisions without scheduling work.
 package teamfallback
 
-import "github.com/multica-ai/multica/server/pkg/taskfailure"
+import (
+	"time"
+
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
+)
+
+const maxRetries = 2
+
+func retryDelay(retry int) time.Duration {
+	return time.Second << (retry - 1)
+}
+
+func unavailableFor(code string, node Candidate) bool {
+	switch taskfailure.Reason(code) {
+	case taskfailure.ReasonAgentProviderQuotaLimit, "provider_quota_limit":
+		// A stale or missing quota sample also clears Exhausted. Only
+		// a confirmed recovery for this generation can reopen the row.
+		return false
+	case "login_expired":
+		return node.LoginExpired
+	default:
+		return !node.Online
+	}
+}
 
 type Row struct {
 	RuntimeID     string `json:"runtime_id"`
@@ -52,22 +75,30 @@ func AfterFailure(f Failure) string {
 	if f.NoRetry || f.Retries < 0 {
 		return "stop"
 	}
+	decision := failureAction(f.Code, f.Retries)
+	if decision == "stop" {
+		return decision
+	}
+	if !f.Stopped || !f.WriterReleased || f.OutcomeUncertain {
+		return "pause"
+	}
+	return decision
+}
+
+func failureAction(code string, retries int) string {
 	decision := "advance"
-	switch taskfailure.Reason(f.Code) {
+	switch taskfailure.Reason(code) {
 	case taskfailure.ReasonAgentProviderQuotaLimit, "provider_quota_limit",
 		taskfailure.ReasonRuntimeOffline, "offline", "login_expired":
 		// Login expiry needs independent confirmation. A generic provider
 		// auth or access error can also mean permission was denied.
 	case taskfailure.ReasonAgentProviderNetwork, taskfailure.ReasonAgentProviderServerError,
 		taskfailure.ReasonAgentProviderCapacityOrRateLimit:
-		if f.Retries < 2 {
+		if retries < maxRetries {
 			decision = "retry"
 		}
 	default:
 		return "stop"
-	}
-	if !f.Stopped || !f.WriterReleased || f.OutcomeUncertain {
-		return "pause"
 	}
 	return decision
 }

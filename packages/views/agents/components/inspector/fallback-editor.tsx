@@ -148,7 +148,7 @@ function SortableRow({ id, index, canMove, canEdit, onMove, onRemove, children }
       ref={setNodeRef}
       inert={!present}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={`relative ${isDragging ? "z-10 bg-background shadow-md" : ""}`}
+      className={`relative ${isDragging ? "z-10 bg-background shadow-floating" : ""}`}
     >
       <motion.div
         initial={{ opacity: 0 }}

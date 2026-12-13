@@ -75,3 +75,21 @@ func TestAfterFailure(t *testing.T) {
 		check(Failure{Code: code, Stopped: true, WriterReleased: true, NoRetry: true}, "stop")
 	}
 }
+
+func TestRecoveryRequiresMatchingOutage(t *testing.T) {
+	offline := Candidate{Authorized: true}
+	expired := Candidate{Authorized: true, Online: true, LoginExpired: true}
+	exhausted := Candidate{Authorized: true, Online: true, Exhausted: true}
+	for code, want := range map[string]Candidate{
+		"runtime_offline":                  offline,
+		"agent_error.provider_network":     offline,
+		"login_expired":                    expired,
+		"agent_error.provider_quota_limit": {},
+	} {
+		for _, node := range []Candidate{offline, expired, exhausted, {Authorized: true, Online: true, Busy: true}} {
+			if unavailableFor(code, node) != (node == want) {
+				t.Errorf("%s: %+v", code, node)
+			}
+		}
+	}
+}
