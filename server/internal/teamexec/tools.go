@@ -3,7 +3,6 @@
 package teamexec
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -32,12 +31,14 @@ func (r record) scope(op string) string {
 // No tool exposes credentials,
 // file descriptors, store paths, or a command interpreter.
 func (a *attempt) tool(q request) (string, error) {
+	if len(q.Name) > 255 || len(q.Data) > maxToolBytes {
+		return "", denied
+	}
 	var result string
 	err := a.broker.locked(func() error {
 		r := a.issued
-		data, err := a.broker.root.ReadFile("task-" + key(r.Binding.Workspace, r.Binding.Task))
-		var current record
-		if err != nil || json.Unmarshal(data, &current) != nil || current != r || current.Status != "active" {
+		current, err := a.broker.load(r.Binding)
+		if err != nil || current != r || current.Status != "active" {
 			return denied
 		}
 		scope := r.scope(q.Op)
@@ -57,6 +58,9 @@ func (a *attempt) tool(q request) (string, error) {
 			return err
 		}
 		defer dir.Close()
+		if err := syncDir(root); err != nil {
+			return err
+		}
 		write := false
 		switch q.Op {
 		case "install":
@@ -67,8 +71,23 @@ func (a *attempt) tool(q request) (string, error) {
 		case "cache", "history", "log":
 			write = q.Data != ""
 		}
-		result, err = file(dir, q.Name, q.Data, write)
-		return err
+		if !write {
+			buf, err := readBounded(dir, q.Name, maxToolBytes)
+			result = string(buf)
+			return err
+		}
+		if info, err := dir.Lstat(q.Name); err == nil {
+			if !regular(info) || info.Size() > maxToolBytes {
+				return denied
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		// Stage outside the tool namespace, including on case-folding volumes.
+		if err := publish(root, scope+"/"+q.Name, toolStage, []byte(q.Data)); err != nil {
+			return err
+		}
+		return errors.Join(syncDir(dir), syncDir(root))
 	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fs.ErrNotExist
@@ -79,37 +98,87 @@ func (a *attempt) tool(q request) (string, error) {
 	return result, nil
 }
 
-// The fake tools support single-component regular files only. Inspect the
-// opened descriptor before reading or truncating, including hard-link count.
-func file(dir *os.Root, name, data string, write bool) (string, error) {
-	// Root may resolve an in-root symlink even with O_NOFOLLOW.
-	if info, err := dir.Lstat(name); err == nil {
-		if !info.Mode().IsRegular() {
-			return "", denied
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
-	flags := os.O_RDONLY
-	if write {
-		flags = os.O_WRONLY | os.O_CREATE
-	}
-	f, err := dir.OpenFile(name, flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+const (
+	maxToolBytes = 1 << 20
+	toolStage    = ".multica-stage"
+)
+
+func syncDir(dir *os.Root) error {
+	d, err := dir.Open(".")
 	if err != nil {
-		return "", err
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+func regular(info fs.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Sys().(*syscall.Stat_t).Nlink == 1
+}
+
+// Root can resolve in-root symlinks even with O_NOFOLLOW. Check both
+// the directory entry and the descriptor before reading any bytes.
+func readBounded(dir *os.Root, name string, limit int64) ([]byte, error) {
+	entry, err := dir.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !regular(entry) || entry.Size() > limit {
+		return nil, denied
+	}
+	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
-		return "", denied
+	if err != nil || !regular(info) || !os.SameFile(entry, info) {
+		return nil, denied
 	}
-	if write {
-		if err := f.Truncate(0); err != nil {
-			return "", err
-		}
-		_, err = f.WriteString(data)
-		return "", err
+	buf, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(buf)) != info.Size() || int64(len(buf)) > limit {
+		return nil, denied
 	}
-	buf, err := io.ReadAll(f)
-	return string(buf), err
+	return buf, nil
+}
+
+// Only the lock holder can own a stage. Never promote leftovers.
+func discardStage(dir *os.Root, name string) error {
+	info, err := dir.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !regular(info) {
+		return denied
+	}
+	return dir.Remove(name)
+}
+
+func replace(dir *os.Root, name, stage string, data []byte) error {
+	if err := publish(dir, name, stage, data); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func publish(dir *os.Root, name, stage string, data []byte) error {
+	if err := discardStage(dir, stage); err != nil {
+		return err
+	}
+	f, err := dir.OpenFile(stage, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer dir.Remove(stage)
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return dir.Rename(stage, name)
 }

@@ -5,6 +5,7 @@
 package teamexec
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"syscall"
+	"unicode/utf8"
 )
 
 var denied = errors.New("synthetic operation denied")
@@ -58,45 +60,136 @@ func (b *broker) locked(fn func() error) error {
 	return fn()
 }
 
-func (b *broker) update(id binding, change func(*record) error) error {
+const maxRecordBytes = 64 << 10
+
+func validLabel(s string) bool {
+	return len(s) > 0 && len(s) <= 1024 && utf8.ValidString(s)
+}
+
+func (id binding) valid() bool {
+	return validLabel(id.Workspace) && validLabel(id.User) && validLabel(id.Task) &&
+		validLabel(id.Repository) && validLabel(id.Base)
+}
+
+func (n node) valid() bool {
+	return validLabel(n.Subscription) && (n.Provider == "fake-a" || n.Provider == "fake-b")
+}
+
+func (r record) valid() bool {
+	if r.Generation == 0 {
+		return r.Node == (node{}) && (r.Status == "ready" || r.Status == "revoked")
+	}
+	return r.Node.valid() && (r.Status == "active" || r.Status == "lost" || r.Status == "ready" || r.Status == "revoked")
+}
+
+func digest(data []byte) []byte {
+	sum := sha256.Sum256(data)
+	return sum[:]
+}
+
+// The commit digest covers the exact canonical record. A previous copy
+// permits rollback if publication stopped between the two renames. Neither
+// file is an authority against an actor controlling the entire store.
+func (b *broker) load(id binding) (record, error) {
+	var r record
+	if !id.valid() {
+		return r, denied
+	}
 	name := "task-" + key(id.Workspace, id.Task)
+	data, err := readBounded(b.root, name, maxRecordBytes)
+	sum, sumErr := readBounded(b.root, name+".sum", sha256.Size)
+	if errors.Is(err, fs.ErrNotExist) && errors.Is(sumErr, fs.ErrNotExist) {
+		if _, e := b.root.Lstat(name + ".prev"); !errors.Is(e, fs.ErrNotExist) {
+			return r, denied
+		}
+		return r, nil
+	}
+	// An empty digest marks an interrupted first provision. Only a
+	// canonical initial record may be discarded in this state.
+	if sumErr == nil && bytes.Equal(sum, digest(nil)) {
+		if errors.Is(err, fs.ErrNotExist) {
+			return r, nil
+		}
+		initial, _ := json.Marshal(record{Binding: id, Status: "ready"})
+		if err != nil || !bytes.Equal(data, initial) {
+			return r, denied
+		}
+		return r, nil
+	}
+	if err != nil || sumErr != nil {
+		return r, denied
+	}
+	rollback := !bytes.Equal(sum, digest(data))
+	if rollback {
+		data, err = readBounded(b.root, name+".prev", maxRecordBytes)
+		if err != nil || !bytes.Equal(sum, digest(data)) {
+			return r, denied
+		}
+	}
+	if json.Unmarshal(data, &r) != nil || r.Binding != id || !r.valid() {
+		return record{}, denied
+	}
+	canonical, _ := json.Marshal(r)
+	if !bytes.Equal(data, canonical) {
+		return record{}, denied
+	}
+	if rollback {
+		if err := replace(b.root, name, name+".new", data); err != nil {
+			return record{}, err
+		}
+	}
+	if err := discardStage(b.root, name+".prev"); err != nil {
+		return record{}, err
+	}
+	return r, nil
+}
+
+func (b *broker) update(id binding, change func(*record) error) error {
 	return b.locked(func() error {
-		var r record
-		data, err := b.root.ReadFile(name)
-		if err == nil {
-			if json.Unmarshal(data, &r) != nil || r.Binding != id || r.Status == "" {
-				return denied
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
+		r, err := b.load(id)
+		if err != nil {
 			return err
 		}
+		old := r
 		if err := change(&r); err != nil {
 			return err
 		}
-		data, err = json.Marshal(r)
-		if err != nil {
+		if !r.valid() || r.Binding != id {
+			return denied
+		}
+		name := "task-" + key(id.Workspace, id.Task)
+		if err := discardStage(b.root, name+".sum.new"); err != nil {
 			return err
 		}
-		tmp := name + ".new"
-		f, err := b.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
+		if old.Status == "" {
+			if err := replace(b.root, name+".sum", name+".sum.new", digest(nil)); err != nil {
+				return err
+			}
+		} else {
+			before, _ := json.Marshal(old)
+			if err := replace(b.root, name+".prev", name+".new", before); err != nil {
+				return err
+			}
+		}
+		data, _ := json.Marshal(r)
+		if err := replace(b.root, name, name+".new", data); err != nil {
 			return err
 		}
-		defer b.root.Remove(tmp)
-		_, err = f.Write(data)
-		if closeErr := f.Close(); err != nil {
+		if err := publish(b.root, name+".sum", name+".sum.new", digest(data)); err != nil {
 			return err
-		} else if closeErr != nil {
-			return closeErr
 		}
-		return b.root.Rename(tmp, name)
+		if err := syncDir(b.root); err != nil {
+			// The rename is visible but durability is uncertain. Fence
+			// the task before releasing the directory lock.
+			return errors.Join(err, b.root.Remove(name+".sum"), syncDir(b.root))
+		}
+		// A leftover backup is also collected on the next locked load.
+		_ = discardStage(b.root, name+".prev")
+		return nil
 	})
 }
 
 func (b *broker) provision(id binding) error {
-	if id.Workspace == "" || id.User == "" || id.Base == "" || id.Repository == "" || id.Task == "" {
-		return denied
-	}
 	return b.update(id, func(r *record) error {
 		if r.Status != "" {
 			return denied
@@ -114,8 +207,7 @@ type attempt struct {
 // Only the bound attempt.tool method is passed to the synthetic model.
 func (b *broker) start(id binding, n *node, generation uint64) (*attempt, error) {
 	registered, ok := b.registered[n]
-	if !ok || n == nil || registered != *n || registered.Subscription == "" ||
-		(registered.Provider != "fake-a" && registered.Provider != "fake-b") {
+	if !ok || n == nil || registered != *n || !registered.valid() {
 		return nil, denied
 	}
 	a := &attempt{broker: b}
