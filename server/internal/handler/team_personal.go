@@ -211,10 +211,19 @@ func (r *PersonalRun) ReadFile(ctx context.Context, id string) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	f, ok := r.files[id]
-	if !ok || !r.authorized() {
+	if !ok {
 		return nil, teamfiles.ErrDenied
 	}
-	return r.h.TeamFiles.ReadTask(r.fileContext(ctx), f.ref)
+	data, err := r.h.TeamFiles.ReadTask(r.fileContext(ctx), f.ref)
+	if err != nil || !r.authorized() {
+		delete(r.files, id)
+		r.version = rand.Text()
+		if err != nil {
+			return nil, err
+		}
+		return nil, teamfiles.ErrDenied
+	}
+	return data, nil
 }
 
 // CheckAccess lets the trusted tool broker fence a request before starting

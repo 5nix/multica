@@ -189,18 +189,28 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) teamRepoActor(w http.ResponseWriter, r *http.Request) (teamrepos.Actor, bool) {
+// teamSession authenticates the caller independently of current membership.
+// Withdrawal must remain possible after a resource or role is removed.
+func (h *Handler) teamSession(w http.ResponseWriter, r *http.Request) (workspace, user, session string, ok bool) {
 	raw, _ := sessionTokenFromRequest(r)
 	claims, err := auth.ParseSessionToken(raw)
 	sub, _ := claims["sub"].(string)
 	sid, _ := claims["sid"].(string)
 	if err != nil || sub == "" || sub != r.Header.Get("X-User-ID") || strings.TrimSpace(sid) == "" || auth.SessionExpiry(claims).IsZero() || r.Header.Get("X-Actor-Source") != "" || middleware.IsPersonalAccessToken(r.Context()) {
 		writeError(w, 403, "user session required")
-		return teamrepos.Actor{}, false
+		return "", "", "", false
 	}
 	ws := h.resolveWorkspaceID(r)
-	if explicit := r.Header.Get("X-Workspace-ID"); explicit != "" && explicit != ws {
+	if explicit := r.Header.Get("X-Workspace-ID"); ws == "" || (explicit != "" && explicit != ws) {
 		writeError(w, http.StatusNotFound, "workspace not found")
+		return "", "", "", false
+	}
+	return ws, sub, sid, true
+}
+
+func (h *Handler) teamRepoActor(w http.ResponseWriter, r *http.Request) (teamrepos.Actor, bool) {
+	ws, _, sid, ok := h.teamSession(w, r)
+	if !ok {
 		return teamrepos.Actor{}, false
 	}
 	m, ok := h.requireWorkspaceMember(w, r, ws, "workspace not found")

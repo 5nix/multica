@@ -12,7 +12,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/featureflags"
-	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/teamfiles"
 )
 
@@ -50,35 +49,33 @@ func (h *Handler) TeamFileTasks(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
-	if req.Header.Get("X-Actor-Source") != "" || middleware.IsPersonalAccessToken(ctx) {
-		writeError(w, 403, "user session required")
-		return
-	}
-	ws := h.resolveWorkspaceID(req)
-	if header := req.Header.Get("X-Workspace-ID"); header != "" && header != ws {
-		writeError(w, 404, "workspace not found")
-		return
-	}
-	m, ok := h.requireWorkspaceRole(w, req, ws, "workspace not found", "owner", "admin", "member")
+	id := chi.URLParam(req, "fileId")
+	change, ok := h.taskSelection(w, req, func(r *PersonalRun, version string) bool {
+		f, ok := r.files[id]
+		if !ok || r.resourceVersion("file/"+id, f.revision) != version {
+			return false
+		}
+		delete(r.files, id)
+		return true
+	})
 	if !ok {
 		return
 	}
-	ws, user := uuidToString(m.WorkspaceID), uuidToString(m.UserID)
-	id := chi.URLParam(req, "fileId")
+	actor, ok := h.teamRepoActor(w, req)
+	if !ok {
+		return
+	}
+	ws, user := actor.Workspace, actor.User
 	ctx = context.WithValue(ctx, teamFileUserKey{}, user)
 	revision, err := h.TeamFiles.Revision(ctx, ws, id)
 	if err != nil {
 		teamFileError(w, err)
 		return
 	}
-	h.resourceTasks(w, req.WithContext(ctx), ws, user, "file/"+id, revision, nil, func(r *PersonalRun) bool {
+	h.resourceTasks(w, req.WithContext(ctx), change, ws, user, "file/"+id, revision, nil, func(r *PersonalRun) bool {
 		choice, ok := r.files[id]
 		return ok && choice.revision == revision
-	}, func(r *PersonalRun, selected bool) error {
-		if !selected {
-			delete(r.files, id)
-			return nil
-		}
+	}, func(r *PersonalRun) error {
 		ref, err := h.TeamFiles.SelectRevision(r.fileContext(ctx), ws, r.claim.Task, id, revision)
 		if err != nil {
 			return err
@@ -88,9 +85,67 @@ func (h *Handler) TeamFileTasks(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+type taskChange struct {
+	User     string `json:"expected_user_id"`
+	Version  string `json:"version"`
+	Selected *bool  `json:"selected"`
+	task     string
+}
+
+// A withdrawal needs only the authenticated owner and the exact stored
+// choice. Do not resolve the resource, contact a provider or expose task details.
+func (h *Handler) taskSelection(w http.ResponseWriter, req *http.Request, withdraw func(*PersonalRun, string) bool) (taskChange, bool) {
+	var change taskChange
+	if req.Method == http.MethodGet {
+		return change, true
+	}
+	if req.Method != http.MethodPut {
+		writeError(w, 405, "method not allowed")
+		return change, false
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, req.Body, 4096))
+	d.DisallowUnknownFields()
+	if d.Decode(&change) != nil || d.Decode(new(any)) != io.EOF || change.User == "" || change.Version == "" || change.Selected == nil {
+		writeError(w, 400, "invalid resource selection")
+		return change, false
+	}
+	task, ok := parseUUIDOrBadRequest(w, chi.URLParam(req, "taskId"), "task_id")
+	if !ok {
+		return change, false
+	}
+	change.task = uuidToString(task)
+	if *change.Selected {
+		return change, true
+	}
+	ws, sub, _, ok := h.teamSession(w, req)
+	if !ok {
+		return change, false
+	}
+	if change.User == sub {
+		for _, r := range h.personalTasks(ws, sub) {
+			if r.claim.Task != change.task {
+				continue
+			}
+			r.mu.Lock()
+			removed := withdraw(r, change.Version)
+			if removed {
+				r.version = rand.Text()
+			}
+			r.mu.Unlock()
+			if removed {
+				w.WriteHeader(http.StatusNoContent)
+				return change, false
+			}
+			break
+		}
+	}
+	writeError(w, 409, "selection changed")
+	return change, false
+}
+
 // Run optional remote verification outside the individual execution lock.
 // Check the version and apply the change together under that lock.
-func (h *Handler) resourceTasks(w http.ResponseWriter, req *http.Request, ws, user, id, revision string, verifyGrant func() error, selected func(*PersonalRun) bool, apply func(*PersonalRun, bool) error) {
+func (h *Handler) resourceTasks(w http.ResponseWriter, req *http.Request, change taskChange, ws, user, id, revision string, verifyGrant func() error, selected func(*PersonalRun) bool, apply func(*PersonalRun) error) {
 	ctx := req.Context()
 	runs := h.personalTasks(ws, user)
 	if req.Method == http.MethodGet {
@@ -110,34 +165,15 @@ func (h *Handler) resourceTasks(w http.ResponseWriter, req *http.Request, ws, us
 		writeJSON(w, 200, map[string]any{"tasks": items})
 		return
 	}
-	if req.Method != http.MethodPut {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	var change struct {
-		User     string `json:"expected_user_id"`
-		Version  string `json:"version"`
-		Selected *bool  `json:"selected"`
-	}
-	d := json.NewDecoder(http.MaxBytesReader(w, req.Body, 4096))
-	d.DisallowUnknownFields()
-	if d.Decode(&change) != nil || d.Decode(new(any)) != io.EOF || change.User == "" || change.Version == "" || change.Selected == nil {
-		writeError(w, 400, "invalid resource selection")
-		return
-	}
 	if change.User != user {
 		writeError(w, 409, "user changed")
 		return
 	}
-	task, ok := parseUUIDOrBadRequest(w, chi.URLParam(req, "taskId"), "task_id")
-	if !ok {
-		return
-	}
 	for _, r := range runs {
-		if r.claim.Task != uuidToString(task) {
+		if r.claim.Task != change.task {
 			continue
 		}
-		if *change.Selected && verifyGrant != nil {
+		if verifyGrant != nil {
 			if err := verifyGrant(); err != nil {
 				teamRepoError(w, err)
 				return
@@ -153,7 +189,7 @@ func (h *Handler) resourceTasks(w http.ResponseWriter, req *http.Request, ws, us
 			writeError(w, 409, "selection changed")
 			return
 		}
-		if err := apply(r, *change.Selected); err != nil {
+		if err := apply(r); err != nil {
 			teamFileError(w, err)
 			return
 		}

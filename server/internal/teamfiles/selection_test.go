@@ -263,3 +263,43 @@ func TestSelectionCannotBeCopiedToAnotherTask(t *testing.T) {
 	_, err = s.Restore(ctx, "w", "other", f.ID)
 	denied(t, err)
 }
+
+type liveSelectionPolicy struct{ *policy }
+
+func (liveSelectionPolicy) VerifyIsolation(context.Context, Attempt) error { return nil }
+
+func TestLivePersonalSelectionCannotRestore(t *testing.T) {
+	s, p, dir := fixture(t)
+	ctx := t.Context()
+	f := upload(t, s, mine)
+	p.attempt.Synthetic = false
+	auth := liveSelectionPolicy{p}
+	s = reopenFiles(t, s, dir, auth)
+	revision, err := s.Revision(ctx, "w", f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := s.SelectRevision(ctx, "w", "t", f.ID, revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := s.ReadTask(ctx, ref); err != nil || string(data) != "private" {
+		t.Fatal(err)
+	}
+	// Simulate a valid sidecar retained from an earlier service version.
+	name := filepath.Join(dir, selectionName(s.files[f.ID].record, "t"))
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatal("personal consent persisted")
+	}
+	data, err := json.Marshal(ref.proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFiles(t, s, dir, auth)
+	if _, err = s.Restore(ctx, "w", "t", f.ID); err == nil {
+		t.Fatal("restored a live personal grant after restart")
+	}
+}

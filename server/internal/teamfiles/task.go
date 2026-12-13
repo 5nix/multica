@@ -3,6 +3,7 @@ package teamfiles
 import (
 	"bytes"
 	"context"
+	"time"
 )
 
 // TaskAuthorizer is optional. ResolveTask must verify active task ownership,
@@ -38,6 +39,12 @@ type Selection struct {
 	id, revision string
 	attempt      Attempt
 	proof        selectionProof
+}
+
+// Personal consent belongs to the live controller. A later controller may
+// authenticate the same attempt but must obtain its own user consent.
+func (a Attempt) livePersonal() bool {
+	return !a.Synthetic && a.Audience.Kind == Personal
 }
 
 func (s *Service) resolve(ctx context.Context, ws, task string, r record, read bool) (Selection, error) {
@@ -113,6 +120,18 @@ func (s *Service) selectFile(ctx context.Context, ws, task, id, revision string)
 	if err != nil {
 		return Selection{}, err
 	}
+	if ref.attempt.livePersonal() {
+		sum, err := s.contentDigest(o.record)
+		if err != nil {
+			return Selection{}, err
+		}
+		ref.proof = selectionProof{Generation: ref.attempt.Generation, Expires: time.Now().Add(selectionLifetime).UnixNano(), Content: sum}
+		ref.proof.Binding = ref.proof.binding(o.record, ref.attempt)
+		if !s.checkReader(ctx, o.record, ref) {
+			return Selection{}, ErrDenied
+		}
+		return ref, nil
+	}
 	return s.persist(ctx, o.record, ref, nil)
 }
 
@@ -120,6 +139,9 @@ func (s *Service) checkReader(ctx context.Context, r record, ref Selection) bool
 	current, err := s.resolve(ctx, r.Workspace, ref.attempt.Task, r, true)
 	if err != nil || current.attempt != ref.attempt || current.revision != ref.revision {
 		return false
+	}
+	if ref.attempt.livePersonal() {
+		return ref.proof.valid(r, ref.attempt)
 	}
 	p, err := s.proof(selectionName(r, ref.attempt.Task))
 	return err == nil && p == ref.proof && p.valid(r, ref.attempt)

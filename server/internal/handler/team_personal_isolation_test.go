@@ -54,12 +54,14 @@ func TestTeamPersonalIsolatedRead(t *testing.T) {
 		t.Helper()
 		path := "/api/team/v1/files/" + file.ID + "/tasks"
 		get := withURLParam(newRequest(http.MethodGet, path, nil), "fileId", file.ID)
+		addFileTaskSession(t, get, testUserID)
 		var resp struct{ Tasks []fileTaskOption }
 		testutil.Call(t, h.TeamFileTasks, get).Want(200).JSON(&resp)
 		if len(resp.Tasks) != 1 || resp.Tasks[0].ID != f.claim.Task || resp.Tasks[0].Selected == selected {
 			t.Fatal("wrong task grant")
 		}
 		put := withURLParam(newRequest(http.MethodPut, path+"/"+f.claim.Task, map[string]any{"expected_user_id": testUserID, "selected": selected, "version": resp.Tasks[0].Version}), "fileId", file.ID)
+		addFileTaskSession(t, put, testUserID)
 		chi.RouteContext(put.Context()).URLParams.Add("taskId", f.claim.Task)
 		testutil.Call(t, h.TeamFileTasks, put).Want(204)
 	}

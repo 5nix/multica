@@ -109,6 +109,7 @@ func TestTeamPersonalFiles(t *testing.T) {
 			method = http.MethodPut
 		}
 		req := newRequestAs(user, method, "/api/team/v1/files/"+file.ID+"/tasks", body)
+		addFileTaskSession(t, req, user)
 		req = withURLParam(req, "fileId", file.ID)
 		if actor {
 			req.Header.Set("X-Actor-Source", "task")

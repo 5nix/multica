@@ -107,6 +107,9 @@ func (s *Service) Restore(ctx context.Context, ws, task, id string) (Selection, 
 	if err != nil {
 		return Selection{}, err
 	}
+	if ref.attempt.livePersonal() {
+		return Selection{}, ErrDenied
+	}
 	ref.proof, err = s.proof(selectionName(o.record, task))
 	if err != nil || !ref.proof.valid(o.record, ref.attempt) {
 		return Selection{}, ErrDenied
@@ -137,7 +140,7 @@ func (s *Service) Rebind(ctx context.Context, ws, task, id, previousNode string,
 	}
 	defer o.mu.Unlock()
 	ref, err := s.resolve(ctx, ws, task, o.record, true)
-	if err != nil || ref.attempt.Generation <= previousGeneration {
+	if err != nil || ref.attempt.livePersonal() || ref.attempt.Generation <= previousGeneration {
 		return Selection{}, ErrDenied
 	}
 	old := ref
