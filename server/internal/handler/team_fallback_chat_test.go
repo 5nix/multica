@@ -44,6 +44,7 @@ func (f fallbackChatFixture) send(t *testing.T, content string, want teamfallbac
 	t.Helper()
 	user := uuidToString(f.member.UserID)
 	req := newRequestAs(user, http.MethodPost, "/api/chat-sessions/"+f.session+"/messages", map[string]string{"content": content})
+	addFileTaskSession(t, req, user)
 	req = req.WithContext(middleware.SetMemberContext(req.Context(), testWorkspaceID, f.member))
 	var sent SendChatMessageResponse
 	testutil.Call(t, testHandler.SendChatMessage, withURLParam(req, "sessionId", f.session)).Want(http.StatusCreated).JSON(&sent)

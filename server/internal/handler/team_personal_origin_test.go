@@ -15,20 +15,22 @@ func TestTeamPersonalOrigin(t *testing.T) {
 		InitiatorUserID: user, OriginatorUserID: user,
 		OriginatorSource:    pgtype.Text{String: "direct_human", Valid: true},
 		TriggerEvidenceKind: pgtype.Text{String: "chat", Valid: true}, TriggerEvidenceRefID: session,
-		Context: []byte(`{"chat_input_actor_type":"member"}`),
+		Context: []byte(`{"chat_input_actor_type":"member","interactive_chat_task":"` + uuidToString(id) + `"}`),
 	}
 	if !personalChatOrigin(direct) {
 		t.Fatal("rejected original member chat")
 	}
 	routed := direct
-	routed.Context = []byte(`{"chat_input_actor_type":"member","team_fallback":true}`)
+	routed.Context = []byte(`{"chat_input_actor_type":"member","interactive_chat_task":"` + uuidToString(id) + `","team_fallback":true}`)
 	if !personalChatOrigin(routed) {
 		t.Fatal("rejected routed member chat")
 	}
 	for name, change := range map[string]func(*db.AgentTaskQueue){
-		"missing sender": func(q *db.AgentTaskQueue) { q.Context = nil },
-		"malformed":      func(q *db.AgentTaskQueue) { q.Context = []byte("{") },
-		"agent":          func(q *db.AgentTaskQueue) { q.Context = []byte(`{"chat_input_actor_type":"agent"}`) },
+		"copied context":   func(q *db.AgentTaskQueue) { q.ID = other; q.ChatInputTaskID = other },
+		"unstamped member": func(q *db.AgentTaskQueue) { q.Context = []byte(`{"chat_input_actor_type":"member"}`) },
+		"missing sender":   func(q *db.AgentTaskQueue) { q.Context = nil },
+		"malformed":        func(q *db.AgentTaskQueue) { q.Context = []byte("{") },
+		"agent":            func(q *db.AgentTaskQueue) { q.Context = []byte(`{"chat_input_actor_type":"agent"}`) },
 		"mixed context": func(q *db.AgentTaskQueue) {
 			q.Context = []byte(`{"chat_input_actor_type":"member","type":"quick_create"}`)
 		},

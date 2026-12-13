@@ -36,7 +36,9 @@ func personalChatOrigin(t db.AgentTaskQueue) bool {
 		}
 		delete(fields, "team_fallback")
 	}
-	return len(fields) == 1 && string(fields["chat_input_actor_type"]) == `"member"`
+	var original string
+	return len(fields) == 2 && string(fields["chat_input_actor_type"]) == `"member"` &&
+		json.Unmarshal(fields["interactive_chat_task"], &original) == nil && original == uuidToString(t.ID)
 }
 
 func personalChatInput(t db.AgentTaskQueue, input []db.ChatMessage) bool {

@@ -189,14 +189,22 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// teamSession authenticates the caller independently of current membership.
-// Withdrawal must remain possible after a resource or role is removed.
-func (h *Handler) teamSession(w http.ResponseWriter, r *http.Request) (workspace, user, session string, ok bool) {
+func authenticatedTeamSession(r *http.Request) (string, string, bool) {
 	raw, _ := sessionTokenFromRequest(r)
 	claims, err := auth.ParseSessionToken(raw)
 	sub, _ := claims["sub"].(string)
 	sid, _ := claims["sid"].(string)
 	if err != nil || sub == "" || sub != r.Header.Get("X-User-ID") || strings.TrimSpace(sid) == "" || auth.SessionExpiry(claims).IsZero() || r.Header.Get("X-Actor-Source") != "" || middleware.IsPersonalAccessToken(r.Context()) {
+		return "", "", false
+	}
+	return sub, sid, true
+}
+
+// teamSession authenticates the caller independently of current membership.
+// Withdrawal must remain possible after a resource or role is removed.
+func (h *Handler) teamSession(w http.ResponseWriter, r *http.Request) (workspace, user, session string, ok bool) {
+	sub, sid, valid := authenticatedTeamSession(r)
+	if !valid {
 		writeError(w, 403, "user session required")
 		return "", "", "", false
 	}
