@@ -357,3 +357,30 @@ func TestPermitEndWithoutSubsequentReads(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentityLiveChecksOnlyLocalProofs(t *testing.T) {
+	k, c := machineKey(t), machineClaim()
+	external := true
+	id := machineIdentity(t, k, func(Claim) bool {
+		if !external {
+			t.Fatal("local check invoked isolation callback")
+		}
+		return true
+	})
+	n, s := signed(t, id, k, c)
+	p, err := id.Verify(c, n, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	external = false
+	other := c
+	other.Generation++
+	copied := *p
+	if !id.Live(c, p) || id.Live(c) || id.Live(c, nil) || id.Live(other, p) || id.Live(c, p, &copied) || machineIdentity(t, k, func(Claim) bool { return true }).Live(c, p) {
+		t.Fatal("local proof check did not enforce issuer, claim and permit identity")
+	}
+	id.Revoke(c.Owner, c.Daemon)
+	if id.Live(c, p) {
+		t.Fatal("revoked proof remained live")
+	}
+}

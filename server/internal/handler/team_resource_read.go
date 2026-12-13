@@ -67,10 +67,18 @@ func (r *PersonalRun) WithResources(parent context.Context, use func(context.Con
 	if err := reader.CheckAccess(ctx); err != nil {
 		return err
 	}
+	return reader.complete()
+}
+
+func (a *resourceRead) complete() error {
+	r := a.run
 	// Serialize completion with withdrawal, including a revoke-and-grant pair.
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if ctx.Err() != nil || r.closed.Load() {
+	runs := r.h.personalRuns
+	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	if a.ctx.Err() != nil || r.closed.Load() || !runs.identity.Live(r.claim, r.permit.Load()) {
 		return teamfiles.ErrDenied
 	}
 	return nil

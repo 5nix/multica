@@ -198,17 +198,40 @@ func (i *Identity) Valid(p *Permit, c Claim) bool {
 	return i != nil && p != nil && i.issuer == p.issuer && p.Valid(c)
 }
 
+// Live checks local proof continuity after Valid has run the external checks.
+// All permits must be live at the same instant under the revocation lock.
+func (i *Identity) Live(c Claim, permits ...*Permit) bool {
+	if i == nil || i.issuer == nil || len(permits) == 0 {
+		return false
+	}
+	a := i.issuer
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	for _, p := range permits {
+		if p == nil || p.issuer != a || !a.liveLocked(p, c, now) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *issuer) liveLocked(p *Permit, c Claim, now time.Time) bool {
+	r := a.proofs[p.nonce]
+	return r != nil && r.state == granted && r.permit == p && r.claim == c && now.Before(r.expires)
+}
+
 func (p *Permit) Valid(c Claim) bool {
 	if p == nil || p.issuer == nil {
 		return false
 	}
 	a, n := p.issuer, p.nonce
 	a.mu.Lock()
-	r := a.proofs[n]
-	if r == nil || r.state != granted || r.permit != p || r.claim != c || !time.Now().Before(r.expires) {
+	if !a.liveLocked(p, c, time.Now()) {
 		a.mu.Unlock()
 		return false
 	}
+	r := a.proofs[n]
 	a.mu.Unlock()
 	ok := a.authorized(r)
 	a.mu.Lock()

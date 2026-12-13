@@ -81,7 +81,7 @@ func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *t
 	}
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
-	if runs.active[c.Task] != nil || runs.readers[c.Task] != nil || len(runs.active) >= 1024 {
+	if runs.active[c.Task] != nil || runs.readers[c.Task] != nil || len(runs.active) >= 1024 || !runs.identity.Live(c, p) {
 		return nil, teamfiles.ErrDenied
 	}
 	runs.active[c.Task] = run
@@ -115,7 +115,7 @@ func (r *PersonalRun) Renew(p *teammanaged.Permit) error {
 	runs := r.h.personalRuns
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
-	if runs.active[r.claim.Task] != r || r.closed.Load() {
+	if runs.active[r.claim.Task] != r || r.closed.Load() || !runs.identity.Live(r.claim, r.permit.Load(), p) {
 		return teamfiles.ErrDenied
 	}
 	r.permit.Store(p)
