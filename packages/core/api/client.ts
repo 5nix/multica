@@ -342,6 +342,7 @@ import type {
 import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug } from "../platform/workspace-storage";
+import { parseTeamTemplate, teamTemplatePath, templateBody, type TeamTemplateChange } from "./team-template";
 import { parseTeamGitHub, parseTeamGitHubAuthorization, teamGitHubPath } from "./team-github";
 import { parseTeamInstallations, parseTeamRepositories, type TeamRepositoryChange } from "./team-repos";
 import { parseTeamFallback, parseTeamFallbackTrace, type TeamFallback } from "./team-fallback";
@@ -1413,7 +1414,8 @@ export class ApiClient {
     const recorder = getApiRequestObserver();
     const refusal = recorder?.refuse?.({ method, path: requestPath, readOnly: init?.readOnly === true });
     if (refusal) throw new Error(refusal);
-    const sensitive = requestPath.startsWith("/api/team/v1/repositories/") ||
+    const templateRequest = /^\/api\/team\/v1\/agents\/[^/]+\/template$/.test(requestPath);
+    const sensitive = templateRequest || requestPath.startsWith("/api/team/v1/repositories/") ||
       /^\/api\/team\/v1\/files\/[^/]+\/tasks(?:\/|$)/.test(requestPath);
     const path = sensitive ? "/api/team/v1/[private]" : requestPath;
     const observer = sensitive ? null : recorder;
@@ -1491,6 +1493,7 @@ export class ApiClient {
       }
       const logLevel = res.status === 404 ? "warn" : "error";
       this.logger[logLevel](`← ${res.status} ${path}`, { rid, duration: `${Date.now() - start}ms`, error: sensitive ? undefined : message });
+      if (templateRequest) throw new ApiError("Template request failed", res.status, "");
       observer?.onEnd({ requestId: rid, status: res.status, error: message });
       throw new ApiError(message, res.status, res.statusText, body, parseRetryAfter(res.headers.get("Retry-After")));
     }
@@ -4852,6 +4855,28 @@ export class ApiClient {
   ) {
     return this.setManagedTask(workspaceId,
       `/api/team/v1/repositories/${installationId}/tasks/${encodeURIComponent(taskId)}?repository_id=${repositoryId}`, change);
+  }
+
+  async getTeamTemplate(workspaceId: string, agentId: string, signal?: AbortSignal) {
+    const response = await this.fetchRaw(teamTemplatePath(workspaceId, agentId), {
+      headers: workspaceHeader({ workspaceId }),
+      cache: "no-store",
+      redirect: "error",
+      retryCsrf: false,
+      signal,
+    });
+    return parseTeamTemplate(response);
+  }
+
+  async setTeamTemplate(workspaceId: string, agentId: string, change: TeamTemplateChange): Promise<void> {
+    const response = await this.fetchRaw(teamTemplatePath(workspaceId, agentId), {
+      method: "PUT",
+      headers: { ...workspaceHeader({ workspaceId }), "Content-Type": "application/json" },
+      body: templateBody(change),
+      redirect: "error",
+      retryCsrf: false,
+    });
+    if (response.status !== 204) throw new Error("Unconfirmed template decision");
   }
 
   private async listManagedTasks(workspaceId: string, path: string, signal?: AbortSignal): Promise<ManagedTask[]> {

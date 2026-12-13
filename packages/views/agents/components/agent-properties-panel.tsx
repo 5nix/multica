@@ -29,6 +29,7 @@ import { CHIP_CLASS } from "./inspector/chip";
 import { ModelPicker } from "./inspector/model-picker";
 import { RuntimePicker } from "./inspector/runtime-picker";
 import { ThinkingPropRow } from "./inspector/thinking-prop-row";
+import { TeamTemplateReview } from "./team-template-review";
 import { TeamExecutionFields } from "./inspector/team-fallback";
 import { useExecutionControls } from "./inspector/use-execution-controls";
 import { AgentPerformanceSummary, SuccessRate } from "./tabs/activity-tab";
@@ -231,6 +232,12 @@ export function AgentPropertiesPanel({
       </ObjectPanelSection>
 
       <div className="border-t pt-3">
+        <TeamTemplateReview
+          agent={agent}
+          wsId={wsId}
+          userId={currentUserId}
+          members={members}
+        />
         <Button
           variant="ghost"
           size="sm"

@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "Revisar plantilla",
+      "privacy": "Solo quien hace la solicitud puede ver los datos personales. La aprobación no activa la ejecución aislada.",
+      "approved": "Aprobada",
+      "pending": "Sin aprobar",
+      "unavailable": "No se puede aprobar esta configuración.",
+      "approve": "Aprobar plantilla",
+      "withdrawn": "Aprobación retirada",
+      "withdraw": "Retirar aprobación",
+      "conflict": "La plantilla cambió. Carga la última versión antes de decidir.",
+      "failed": "No se pudo verificar el estado de la plantilla. Carga la última versión."
+    }
+  },
   "page": {
     "title": "Agentes",
     "new_agent": "Nuevo agente",

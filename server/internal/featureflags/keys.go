@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	TeamFallback = "team_fallback"
-	TeamRepos    = "team_repos"
-	TeamFiles    = "team_files"
+	TeamTemplates = "team_templates"
+	TeamFallback  = "team_fallback"
+	TeamRepos     = "team_repos"
+	TeamFiles     = "team_files"
 	// TeamQuota exposes a read-only workspace summary for registered subscriptions.
 	TeamQuota = "team_quota"
 	// BillingWorkspaceSubscriptions gates the workspace-scoped entitlement,
@@ -74,6 +75,7 @@ const (
 )
 
 var frontendPublicFlags = []string{
+	TeamTemplates,
 	TeamFallback,
 	TeamQuota,
 	BillingWorkspaceSubscriptions,

@@ -2320,6 +2320,15 @@ type TeamTaskFallback struct {
 	ReleaseDispatchedAt pgtype.Timestamptz `json:"release_dispatched_at"`
 }
 
+type TeamTemplateReview struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+	Version     int64              `json:"version"`
+	ReviewedBy  pgtype.UUID        `json:"reviewed_by"`
+	ReviewedAt  pgtype.Timestamptz `json:"reviewed_at"`
+	Fingerprint string             `json:"fingerprint"`
+}
+
 type ThemeStoreDownload struct {
 	ThemeID   string             `json:"theme_id"`
 	Downloads int64              `json:"downloads"`

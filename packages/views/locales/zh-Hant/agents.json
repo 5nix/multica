@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "審核範本",
+      "privacy": "只有申請人能查看個人資料。核准範本不會啟用隔離執行。",
+      "approved": "已核准",
+      "pending": "未核准",
+      "unavailable": "目前的設定無法核准。",
+      "approve": "核准範本",
+      "withdrawn": "已撤回核准",
+      "withdraw": "撤回核准",
+      "conflict": "範本已變更，請載入最新版本後重新審核。",
+      "failed": "無法確認範本狀態，請載入最新版本。"
+    }
+  },
   "page": {
     "title": "AI 代理",
     "new_agent": "新建 AI 代理",

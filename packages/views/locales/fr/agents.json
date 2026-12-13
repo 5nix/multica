@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "Examiner le modèle",
+      "privacy": "Seule la personne à l’origine de la demande peut voir les données personnelles. L’approbation n’active pas l’exécution isolée.",
+      "approved": "Approuvé",
+      "pending": "Non approuvé",
+      "unavailable": "Cette configuration ne peut pas être approuvée.",
+      "approve": "Approuver le modèle",
+      "withdrawn": "Approbation retirée",
+      "withdraw": "Retirer l’approbation",
+      "conflict": "Le modèle a changé. Chargez la dernière version avant de décider.",
+      "failed": "Impossible de vérifier l’état du modèle. Chargez la dernière version."
+    }
+  },
   "page": {
     "title": "Agents",
     "new_agent": "Nouvel agent",

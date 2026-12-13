@@ -147,7 +147,9 @@ func (q *Queries) DeleteWorkspaceAdministration(ctx context.Context, workspaceID
 }
 
 const deleteWorkspaceAgents = `-- name: DeleteWorkspaceAgents :exec
-WITH routes AS (
+WITH reviews AS (
+    DELETE FROM team_template_review WHERE team_template_review.workspace_id = $1
+), routes AS (
     DELETE FROM team_task_fallback WHERE team_task_fallback.workspace_id = $1
 ), preferences AS (
     DELETE FROM team_agent_fallback WHERE team_agent_fallback.workspace_id = $1

@@ -30,6 +30,8 @@ const appsApi = vi.hoisted(() => ({
 }));
 
 const fallback = vi.hoisted(() => ({
+  getTeamTemplate: vi.fn(),
+  setTeamTemplate: vi.fn(),
   getTeamFallback: vi.fn(),
   updateTeamFallback: vi.fn(),
   desktop: vi.fn(() => false),
@@ -119,8 +121,9 @@ function renderPanel(
     agent = agentOn(bound),
     canEdit = true,
     userId = "user-1",
+    role = "member",
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  }: { agent?: Agent; canEdit?: boolean; userId?: string; client?: QueryClient } = {},
+  }: { agent?: Agent; role?: MemberWithUser["role"]; canEdit?: boolean; userId?: string; client?: QueryClient } = {},
 ) {
   const onUpdate = vi.fn(async () => {});
   const onEditAccess = vi.fn();
@@ -135,7 +138,7 @@ function renderPanel(
         runtimes={[claude, qoder]}
         presence={null}
         owner={owner}
-        members={[owner]}
+        members={[owner, { ...owner, user_id: userId, workspace_id: "workspace-1", role }]}
         currentUserId={userId}
         canEdit={canEdit}
         onUpdate={onUpdate}
@@ -163,6 +166,8 @@ beforeEach(() => {
   pickers.model = null;
   activityRef.current = new Map();
   mockInitiateListModels.mockReset();
+  fallback.getTeamTemplate.mockReset();
+  fallback.setTeamTemplate.mockReset();
   fallback.getTeamFallback.mockReset();
   fallback.updateTeamFallback.mockReset();
   fallback.desktop.mockReturnValue(false);
@@ -475,5 +480,113 @@ describe("team fallback in the properties panel", () => {
     renderPanel(claude, { userId: "user-2", client });
     expect(screen.queryByTestId("runtime-picker")).toBeNull();
     await screen.findByText("Runtime");
+  });
+});
+
+describe("shared agent template review", () => {
+  const review = "Review template";
+  const snapshot = {
+    version: 3, approved: false, eligible: true, fingerprint: "digest",
+    instructions: "<img src=x>\n**exact text**",
+    rows: [
+      { runtime_id: "node", runtime_name: "Server runtime", model: "Server model", thinking_level: "high" },
+      { runtime_id: "backup", runtime_name: "Backup runtime", model: "Backup model", thinking_level: "low" },
+    ],
+  };
+
+  it.each(["off", "desktop", "member", "guest", "private", "wrong workspace"])("hides review for %s", (reason) => {
+    if (reason !== "off") configStore.getState().setFeatureFlags({ team_templates: true });
+    fallback.desktop.mockReturnValue(reason === "desktop");
+    renderPanel(claude, {
+      role: reason === "member" || reason === "guest" ? reason : "admin",
+      agent: agentOn(claude, {
+        permission_mode: reason === "private" ? "private" : "public_to",
+        workspace_id: reason === "wrong workspace" ? "other" : "workspace-1",
+      }),
+    });
+    expect(screen.queryByText(review)).toBeNull();
+    expect(fallback.getTeamTemplate).not.toHaveBeenCalled();
+  });
+
+  it("approves only the displayed server snapshot and stops on conflict", async () => {
+    configStore.getState().setFeatureFlags({ team_templates: true });
+    fallback.getTeamTemplate.mockResolvedValue(snapshot);
+    fallback.setTeamTemplate.mockRejectedValue(new ApiError("private", 409, "Conflict"));
+    renderPanel(claude, { role: "admin", canEdit: false, agent: agentOn(claude, { instructions: "draft" }) });
+    expect(fallback.getTeamTemplate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText(review));
+    expect((await screen.findByText(/exact text/)).textContent).toBe(snapshot.instructions);
+    expect(screen.queryByText("draft")).toBeNull();
+    const rows = screen.getAllByRole("row");
+    expect(rows[1]).toHaveTextContent(/Server runtime.*Server model.*high/);
+    expect(rows[2]).toHaveTextContent(/Backup runtime.*Backup model.*low/);
+    expect(fallback.setTeamTemplate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Approve template"));
+    await screen.findByRole("alert");
+    expect(fallback.setTeamTemplate).toHaveBeenCalledWith("workspace-1", "agent-1", {
+      version: 3, expected_user_id: "user-1", approved: true, fingerprint: "digest",
+    });
+    expect(fallback.setTeamTemplate).toHaveBeenCalledTimes(1);
+    expect(fallback.getTeamTemplate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Approve template")).toBeNull();
+    expect(screen.queryByText("private")).toBeNull();
+    fallback.getTeamTemplate.mockResolvedValue({ ...snapshot, approved: true, version: 4 });
+    fireEvent.click(screen.getByText("Load latest"));
+    await screen.findByText("Approved");
+    expect(screen.queryByText("Approve template")).toBeNull();
+    expect(fallback.setTeamTemplate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fetch as the previous reviewer when a pending decision settles after switching accounts", async () => {
+    configStore.getState().setFeatureFlags({ team_templates: true });
+    const decision = Promise.withResolvers<void>();
+    fallback.getTeamTemplate.mockResolvedValue(snapshot);
+    fallback.setTeamTemplate.mockReturnValue(decision.promise);
+    const { client } = renderPanel(claude, { role: "admin" });
+    fireEvent.click(screen.getByText(review));
+    const approve = await screen.findByText("Approve template");
+    fireEvent.click(approve);
+    await waitFor(() => expect(approve).toBeDisabled());
+    fireEvent.click(approve);
+    cleanup();
+    renderPanel(claude, { role: "owner", userId: "user-3", client });
+    await act(async () => {
+      decision.resolve();
+      await decision.promise;
+    });
+    expect(fallback.setTeamTemplate).toHaveBeenCalledTimes(1);
+    expect(fallback.getTeamTemplate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/exact text/)).toBeNull();
+    fallback.getTeamTemplate.mockResolvedValue({ ...snapshot, instructions: "new account" });
+    fireEvent.click(screen.getByText(review));
+    await screen.findByText("new account");
+    expect(screen.queryByText(/exact text/)).toBeNull();
+  });
+
+  it("cancels the snapshot when the feature is disabled", async () => {
+    configStore.getState().setFeatureFlags({ team_templates: true });
+    fallback.getTeamTemplate.mockReturnValue(new Promise(() => {}));
+    renderPanel(claude, { role: "owner" });
+    fireEvent.click(screen.getByText(review));
+    await waitFor(() => expect(fallback.getTeamTemplate).toHaveBeenCalledTimes(1));
+    const signal = fallback.getTeamTemplate.mock.calls[0]?.[2];
+    act(() => configStore.getState().setFeatureFlags({ team_templates: false }));
+    expect(signal.aborted).toBe(true);
+    expect(screen.queryByText(review)).toBeNull();
+  });
+
+  it("lets an owner withdraw an old approval after eligibility is lost", async () => {
+    configStore.getState().setFeatureFlags({ team_templates: true });
+    fallback.getTeamTemplate.mockResolvedValue({ eligible: false, version: 5, approved: false });
+    fallback.setTeamTemplate.mockResolvedValue(undefined);
+    renderPanel(claude, { role: "owner" });
+    fireEvent.click(screen.getByText(review));
+    fireEvent.click(await screen.findByText("Withdraw approval"));
+    await waitFor(() => expect(fallback.setTeamTemplate).toHaveBeenCalledWith("workspace-1", "agent-1", {
+      version: 5, expected_user_id: "user-1", approved: false,
+    }));
+    await screen.findByText("Approval withdrawn");
+    expect(screen.queryByText("Withdraw approval")).toBeNull();
+    expect(screen.queryByText("Approve template")).toBeNull();
   });
 });

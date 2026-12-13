@@ -1,3 +1,4 @@
+export type { TeamTemplate, TeamTemplateChange } from "./team-template";
 export type { TeamFallback } from "./team-fallback";
 export type { TeamInstallation, TeamRepositoryChange } from "./team-repos";
 export {

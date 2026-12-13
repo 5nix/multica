@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "审核模板",
+      "privacy": "个人数据仅申请者可见。批准模板不会启用隔离执行。",
+      "approved": "已批准",
+      "pending": "未批准",
+      "unavailable": "当前配置无法批准。",
+      "approve": "批准模板",
+      "withdrawn": "已撤回批准",
+      "withdraw": "撤回批准",
+      "conflict": "模板已更改，请加载最新版本后重新审核。",
+      "failed": "无法确认模板状态，请加载最新版本。"
+    }
+  },
   "page": {
     "title": "智能体",
     "new_agent": "新建智能体",

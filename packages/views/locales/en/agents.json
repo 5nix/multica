@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "Review template",
+      "privacy": "Only the requester can see personal data. Approval does not enable isolated execution.",
+      "approved": "Approved",
+      "pending": "Not approved",
+      "unavailable": "This configuration cannot be approved.",
+      "approve": "Approve template",
+      "withdrawn": "Approval withdrawn",
+      "withdraw": "Withdraw approval",
+      "conflict": "The template changed. Load the latest version before deciding.",
+      "failed": "Could not verify the template status. Load the latest version."
+    }
+  },
   "page": {
     "title": "Agents",
     "new_agent": "New agent",
