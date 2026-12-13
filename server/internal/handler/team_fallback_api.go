@@ -23,14 +23,43 @@ type fallbackConfig struct {
 	Rows    []teamfallback.Row `json:"rows"`
 }
 
-func (h *Handler) TeamFallbackConfig(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
+type fallbackRowsInput []teamfallback.Row
+
+func (rows *fallbackRowsInput) UnmarshalJSON(data []byte) error {
+	var input []map[string]*string
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	if len(input) < 1 || len(input) > 32 {
+		return errFallbackInvalid
+	}
+	result := make(fallbackRowsInput, len(input))
+	for i, row := range input {
+		runtimeID, model, level := row["runtime_id"], row["model"], row["thinking_level"]
+		if len(row) != 3 || runtimeID == nil || model == nil || level == nil {
+			return errFallbackInvalid
+		}
+		result[i] = teamfallback.Row{RuntimeID: *runtimeID, Model: *model, ThinkingLevel: *level}
+	}
+	*rows = result
+	return nil
+}
+
+func (h *Handler) requireFallbackSession(w http.ResponseWriter, r *http.Request) bool {
 	if !h.FeatureFlags.IsEnabled(r.Context(), featureflags.TeamFallback, false) {
 		http.NotFound(w, r)
-		return
+		return false
 	}
 	if r.Header.Get("X-Actor-Source") != "" || middleware.IsPersonalAccessToken(r.Context()) {
 		writeError(w, 403, "user session required")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) TeamFallbackConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if !h.requireFallbackSession(w, r) {
 		return
 	}
 	a, ok := h.loadAgentForUser(w, r, chi.URLParam(r, "agentId"))
@@ -49,12 +78,8 @@ func (h *Handler) TeamFallbackConfig(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 	case http.MethodPut:
 		var body struct {
-			Version *int64 `json:"version"`
-			Rows    []struct {
-				RuntimeID     string  `json:"runtime_id"`
-				Model         *string `json:"model"`
-				ThinkingLevel *string `json:"thinking_level"`
-			} `json:"rows"`
+			Version *int64            `json:"version"`
+			Rows    fallbackRowsInput `json:"rows"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 		dec.DisallowUnknownFields()
@@ -63,13 +88,7 @@ func (h *Handler) TeamFallbackConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		next.Version = *body.Version
-		for _, row := range body.Rows {
-			if row.Model == nil || row.ThinkingLevel == nil {
-				writeError(w, 400, "model and thinking_level are required")
-				return
-			}
-			next.Rows = append(next.Rows, teamfallback.Row{RuntimeID: row.RuntimeID, Model: *row.Model, ThinkingLevel: *row.ThinkingLevel})
-		}
+		next.Rows = body.Rows
 	default:
 		writeError(w, 405, "method not allowed")
 		return
@@ -165,7 +184,7 @@ func (h *Handler) authorizeFallback(w http.ResponseWriter, r *http.Request, tx p
 			return false
 		}
 		target := fallbackTarget{runtime: rt}
-		if r.Method == http.MethodPut {
+		if r.Method != http.MethodGet {
 			if snapshot, _ := h.currentModelCatalog(ctx, row.RuntimeID, rt.Provider); snapshot != nil {
 				target.models = snapshot.Models
 			}

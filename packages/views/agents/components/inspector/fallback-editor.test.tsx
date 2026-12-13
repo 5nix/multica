@@ -58,13 +58,14 @@ const runtimes = [
 ];
 const row = (runtime_id: string): FallbackRow => ({ runtime_id, model: "shared", thinking_level: "high" });
 
-function mount(initial: FallbackRow[], canEdit = true, controlled = true) {
+function mount(initial: FallbackRow[], canEdit = true, controlled = true, options: { hidePrimary?: boolean; maxRows?: number } = {}) {
   const client = new QueryClient();
   const changed = vi.fn();
   function Editor() {
     const [value, setValue] = useState(initial);
     return (
       <FallbackEditor
+        {...options}
         value={value}
         onChange={(next) => {
           changed(next);
@@ -96,6 +97,17 @@ describe("FallbackEditor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add fallback" }));
     expect(changed).toHaveBeenCalledWith(["", "a"].map((runtime_id) => ({ runtime_id, model: "", thinking_level: "" })));
     expect(screen.queryByRole("button", { name: /Remove row/ })).toBeNull();
+  });
+
+  it("leaves the native primary in place and counts it toward the limit", () => {
+    const changed = mount([row("a")], true, true, { hidePrimary: true, maxRows: 2 });
+    expect(discover).not.toHaveBeenCalled();
+    const add = screen.getByRole("button", { name: "Add fallback" });
+    fireEvent.click(add);
+    expect(add.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(add);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed.mock.calls[0]?.[0][0]).toEqual(row("a"));
   });
 
   it("adds an unused accessible runtime and removes only the fallback", () => {

@@ -35,6 +35,8 @@ type PickerProps = {
 
 export type FallbackEditorProps = PickerProps & {
   value: readonly FallbackRow[];
+  hidePrimary?: boolean;
+  maxRows?: number;
   onChange: (rows: FallbackRow[]) => void;
 };
 
@@ -46,7 +48,7 @@ export function newFallbackRow(rows: readonly FallbackRow[], runtimes: AgentRunt
   return emptyRow(runtime?.id);
 }
 
-export function FallbackEditor({ value, onChange, runtimes, canEdit, ...props }: FallbackEditorProps) {
+export function FallbackEditor({ value, onChange, runtimes, canEdit, hidePrimary = false, maxRows = 32, ...props }: FallbackEditorProps) {
   const { t } = useT("agents");
   const primary = value[0] ?? emptyRow();
   const rows = value.length ? value : [primary];
@@ -66,6 +68,7 @@ export function FallbackEditor({ value, onChange, runtimes, canEdit, ...props }:
   }
 
   function add() {
+    if (!editable || rows.length >= maxRows) return;
     nextKey.current = Math.max(nextKey.current, rows.length + 1);
     setKeys([...ids, nextKey.current++]);
     onChange([...rows, newFallbackRow(rows, options, props.currentUserId)]);
@@ -74,15 +77,24 @@ export function FallbackEditor({ value, onChange, runtimes, canEdit, ...props }:
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-1">
-        <RowPickers
-          {...props}
-          runtimes={editable ? options : runtimes}
-          canEdit={editable}
-          row={primary}
-          onChange={(next) => onChange([next, ...rows.slice(1)])}
-        />
+        {!hidePrimary && (
+          <RowPickers
+            {...props}
+            runtimes={editable ? options : runtimes}
+            canEdit={editable}
+            row={primary}
+            onChange={(next) => onChange([next, ...rows.slice(1)])}
+          />
+        )}
         {editable && (
-          <IconButton ref={addButton} type="button" size="icon-xs" label={t(($) => $.inspector.fallback_add)} onClick={add}>
+          <IconButton
+            ref={addButton}
+            type="button"
+            size="icon-xs"
+            disabled={rows.length >= maxRows}
+            label={t(($) => $.inspector.fallback_add)}
+            onClick={add}
+          >
             <Plus />
           </IconButton>
         )}

@@ -58,6 +58,7 @@ export function AgentConfigurationPanel({
   runtimeSwitchPending = false,
   runtimeSwitchInFlight = false,
   runtimeSummary,
+  fallbackEditor,
 }: {
   draft: AgentDraft;
   onChange: (draft: AgentDraft) => void;
@@ -81,6 +82,7 @@ export function AgentConfigurationPanel({
   /** Replaces the runtime picker when the runtime was chosen in an earlier
    *  step and changing it means going back there. */
   runtimeSummary?: ReactNode;
+  fallbackEditor?: ReactNode;
 }) {
   const { t } = useT("agents");
   const conversationStartersSupported = useConfigStore(
@@ -291,6 +293,7 @@ export function AgentConfigurationPanel({
             disabled={runtimeLocked}
             onChange={onChange}
           />
+          {fallbackEditor}
         </SettingsCard>
       </SettingsSection>
 

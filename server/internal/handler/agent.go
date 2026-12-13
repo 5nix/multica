@@ -1521,6 +1521,7 @@ type CreateAgentRequest struct {
 	MaxConcurrentTasks int32                      `json:"max_concurrent_tasks"`
 	Model              string                     `json:"model"`
 	ThinkingLevel      string                     `json:"thinking_level"`
+	FallbackRows       fallbackRowsInput          `json:"fallback_rows,omitempty"`
 	ServiceTier        string                     `json:"service_tier"`
 	// ComposioToolkitAllowlist seeds the per-task overlay gate (MUL-3869). On
 	// create only the calling user can be the owner, so we accept the field
@@ -1598,6 +1599,16 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	ownerID, ok := requireUserID(w, r)
 	if !ok {
 		return
+	}
+
+	if req.FallbackRows != nil {
+		if !h.requireFallbackSession(w, r) {
+			return
+		}
+		if len(req.FallbackRows) < 2 {
+			writeError(w, http.StatusBadRequest, "fallback_rows must include a primary and at least one alternate")
+			return
+		}
 	}
 
 	if req.Name == "" {
@@ -1874,6 +1885,20 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("create agent failed", append(logger.RequestAttrs(r), "error", err, "workspace_id", workspaceID)...)
 		writeError(w, http.StatusInternalServerError, "failed to create agent")
 		return
+	}
+	if req.FallbackRows != nil {
+		next := fallbackConfig{Rows: req.FallbackRows}
+		if next.Rows[0] != fallbackPrimary(created) {
+			writeError(w, http.StatusBadRequest, "first fallback row must match the agent runtime, model and thinking level")
+			return
+		}
+		if !h.authorizeFallback(w, r, tx, created, member, fallbackConfig{}, next) {
+			return
+		}
+		if err := saveFallback(r.Context(), tx, created, &next); err != nil {
+			fallbackAccessError(w, err)
+			return
+		}
 	}
 	if err := replaceInvocationTargetsWithQueries(r.Context(), qtx, created.ID, parseUUID(ownerID), perm.targets); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save agent access")
