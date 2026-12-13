@@ -270,11 +270,15 @@ func TestClaimTasksForRuntimes_EmptyReclaimDefersHintForRetry(t *testing.T) {
 		t.Fatalf("precondition due runtimes = %v, want [%s]", due, rt1)
 	}
 
+	// Redis stores retry scores in whole milliseconds. Bound the score by
+	// the actual claim call at that precision, even on a sub-millisecond pass.
+	earliest := time.Now().Add(ReclaimCheckRetryInterval).UnixMilli()
 	if claimed, _, err := svc.ClaimTasksForRuntimes(ctx, []pgtype.UUID{runtimeID}, 5); err != nil {
 		t.Fatalf("batch claim: %v", err)
 	} else if len(claimed) != 0 {
 		t.Fatalf("claimed tasks with offline runtime: %v", claimed)
 	}
+	latest := time.Now().Add(ReclaimCheckRetryInterval).UnixMilli()
 	var status string
 	if err := pool.QueryRow(ctx, `SELECT status FROM agent_task_queue WHERE id = $1`, taskID).Scan(&status); err != nil {
 		t.Fatalf("read task after empty reclaim: %v", err)
@@ -287,10 +291,10 @@ func TestClaimTasksForRuntimes_EmptyReclaimDefersHintForRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read deferred hint: %v", err)
 	}
-	retryAt := time.UnixMilli(int64(score))
-	if retryAt.Before(now.Add(ReclaimCheckRetryInterval)) || retryAt.After(time.Now().Add(ReclaimCheckRetryInterval+time.Second)) {
-		t.Fatalf("retry hint = %v, want approximately one retry interval after the check", retryAt)
+	if score < float64(earliest) || score > float64(latest) {
+		t.Fatalf("retry score = %v, want between %d and %d milliseconds", score, earliest, latest)
 	}
+	retryAt := time.UnixMilli(int64(score))
 	if due := svc.ReclaimCheck.DueRuntimeIDs(ctx, []string{rt1}, retryAt.Add(-time.Millisecond)); len(due) != 0 {
 		t.Fatalf("hint retriggered before retry deadline: %v", due)
 	}
