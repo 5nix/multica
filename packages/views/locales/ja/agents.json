@@ -149,6 +149,10 @@
     "id_copied_toast": "エージェント ID をコピーしました"
   },
   "inspector": {
+    "fallback_load_error": "実行設定を読み込めませんでした。",
+    "fallback_save_error": "実行設定を保存できませんでした。",
+    "fallback_conflict": "実行設定が変更されました。最新版を読み込むと下書きは破棄されます。",
+    "fallback_reload": "最新版を読み込む",
     "fallback_add": "予備の設定を追加",
     "fallback_move": "ドラッグまたは上下の矢印キーで {{position}} 行目を移動",
     "fallback_remove": "{{position}} 行目を削除",

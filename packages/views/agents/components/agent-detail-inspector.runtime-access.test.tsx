@@ -2,7 +2,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { configStore } from "@multica/core/config";
 import type {
   Agent,
   AgentRuntime,
@@ -10,11 +11,13 @@ import type {
 } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
 
+const getTeamFallback = vi.hoisted(() => vi.fn());
 const mockInitiateListModels = vi.hoisted(() => vi.fn());
 const mockGetListModelsResult = vi.hoisted(() => vi.fn());
 
 vi.mock("@multica/core/api", () => ({
   api: {
+    getTeamFallback,
     initiateListModels: (...args: unknown[]) =>
       mockInitiateListModels(...args),
     getListModelsResult: (...args: unknown[]) =>
@@ -99,6 +102,19 @@ describe("AgentDetailInspector runtime access", () => {
   afterEach(() => {
     cleanup();
     queryClient.clear();
+    configStore.getState().setFeatureFlags({});
+  });
+
+  it("keeps profile editing without a second execution form for multiple rows", async () => {
+    configStore.getState().setFeatureFlags({ team_fallback: true });
+    const row = { runtime_id: privateRuntime.id, model: "", thinking_level: "" };
+    getTeamFallback.mockResolvedValue({ version: 2, rows: [row, { ...row, model: "other" }] });
+    renderInspector("admin-1");
+    await waitFor(() => expect(getTeamFallback).toHaveBeenCalledWith("workspace-1", "agent-1"));
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(screen.queryByTestId("runtime-picker")).toBeNull();
+    expect(screen.getByLabelText("Name")).toBeEnabled();
+    expect(screen.getByLabelText("Description")).toBeEnabled();
   });
 
   it("does not discover models for another member's private runtime", async () => {

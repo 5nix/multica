@@ -2,7 +2,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { workspaceKeys } from "@multica/core/workspace/queries";
+import { ApiError } from "@multica/core/api";
 import type { AgentActivity } from "@multica/core/agents";
 import { configStore } from "@multica/core/config";
 import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
@@ -27,11 +29,19 @@ const appsApi = vi.hoisted(() => ({
   listAppCatalog: vi.fn(),
 }));
 
-vi.mock("@multica/core/api", () => ({
+const fallback = vi.hoisted(() => ({
+  getTeamFallback: vi.fn(),
+  updateTeamFallback: vi.fn(),
+  desktop: vi.fn(() => false),
+}));
+vi.mock("../../platform/local-directory", () => ({ isDesktopShell: fallback.desktop }));
+vi.mock("@multica/core/api", async (importOriginal) => ({
+  ApiError: (await importOriginal<typeof import("@multica/core/api")>()).ApiError,
   api: {
     initiateListModels: (...args: unknown[]) => mockInitiateListModels(...args),
     getListModelsResult: vi.fn(),
     ...appsApi,
+    ...fallback,
   },
 }));
 vi.mock("@multica/core/hooks", () => ({
@@ -108,14 +118,16 @@ function renderPanel(
   {
     agent = agentOn(bound),
     canEdit = true,
-  }: { agent?: Agent; canEdit?: boolean } = {},
+    userId = "user-1",
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  }: { agent?: Agent; canEdit?: boolean; userId?: string; client?: QueryClient } = {},
 ) {
   const onUpdate = vi.fn(async () => {});
   const onEditAccess = vi.fn();
   const onOpenSettings = vi.fn();
   renderWithI18n(
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={client}
     >
       <AgentPropertiesPanel
         agent={agent}
@@ -124,7 +136,7 @@ function renderPanel(
         presence={null}
         owner={owner}
         members={[owner]}
-        currentUserId="user-1"
+        currentUserId={userId}
         canEdit={canEdit}
         onUpdate={onUpdate}
         onEditAccess={onEditAccess}
@@ -132,7 +144,7 @@ function renderPanel(
       />
     </QueryClientProvider>,
   );
-  return { onUpdate, onEditAccess, onOpenSettings };
+  return { onUpdate, onEditAccess, onOpenSettings, client };
 }
 
 function activityToday(total: number, completed: number, failed: number): AgentActivity {
@@ -151,6 +163,9 @@ beforeEach(() => {
   pickers.model = null;
   activityRef.current = new Map();
   mockInitiateListModels.mockReset();
+  fallback.getTeamFallback.mockReset();
+  fallback.updateTeamFallback.mockReset();
+  fallback.desktop.mockReturnValue(false);
   configStore.getState().setFeatureFlags({ [COMPOSIO_MCP_APPS_FLAG]: false });
 });
 afterEach(cleanup);
@@ -333,5 +348,103 @@ describe("AgentPropertiesPanel Apps line", () => {
     renderPanel(qoder);
 
     expect(screen.queryByText("Apps")).not.toBeInTheDocument();
+  });
+});
+
+describe("team fallback in the properties panel", () => {
+  const first = { runtime_id: claude.id, model: "", thinking_level: "" };
+  const second = { ...first, model: "second" };
+  const third = { ...first, model: "third" };
+  const single = { version: 1, rows: [first] };
+  const multiple = { version: 2, rows: [first, second, third] };
+  const enable = () => configStore.getState().setFeatureFlags({ team_fallback: true });
+  const button = (name: string) => screen.getByRole("button", { name });
+
+  it.each(["disabled", "desktop", "read-only", "qoder"])("keeps native fields for %s", (mode) => {
+    if (mode !== "disabled") enable();
+    fallback.desktop.mockReturnValue(mode === "desktop");
+    renderPanel(mode === "qoder" ? qoder : claude, { canEdit: mode !== "read-only" });
+    expect(screen.getByText("Runtime")).toBeInTheDocument();
+    expect(fallback.getTeamFallback).not.toHaveBeenCalled();
+  });
+
+  it("keeps native single edits and saves additions, edits, order and removal with pinned versions", async () => {
+    enable();
+    fallback.getTeamFallback.mockResolvedValue(single);
+    fallback.updateTeamFallback.mockResolvedValueOnce(multiple)
+      .mockResolvedValueOnce({ version: 3, rows: [first, third, second] })
+      .mockResolvedValueOnce({ version: 4, rows: [first] });
+    const { onUpdate } = renderPanel(claude);
+    await screen.findByText("Runtime");
+    expect(fallback.getTeamFallback).toHaveBeenCalledWith("workspace-1", "agent-1");
+    pickers.model?.onChange("native");
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    fireEvent.click(button("Add fallback"));
+    expect(screen.queryByText("Runtime")).toBeNull();
+    act(() => pickers.model?.onChange("second"));
+    fireEvent.click(button("Add fallback"));
+    act(() => pickers.model?.onChange("third"));
+    fireEvent.click(button("Save"));
+    await waitFor(() => expect(fallback.updateTeamFallback).toHaveBeenCalledWith(
+      "workspace-1", "agent-1", { version: 1, rows: multiple.rows },
+    ));
+    const move = await screen.findByRole("button", { name: /^Move row 3/ });
+    fireEvent.keyDown(move, { key: "ArrowUp" });
+    fireEvent.click(button("Save"));
+    await waitFor(() => expect(fallback.updateTeamFallback).toHaveBeenLastCalledWith(
+      "workspace-1", "agent-1", { version: 2, rows: [first, third, second] },
+    ));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove row 3" }));
+    fireEvent.click(button("Remove row 2"));
+    fireEvent.click(button("Save"));
+    await screen.findByText("Runtime");
+    expect(fallback.updateTeamFallback).toHaveBeenLastCalledWith(
+      "workspace-1", "agent-1", { version: 3, rows: [first] },
+    );
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("refetches on conflict and requires discarding the stale draft before further saves", async () => {
+    enable();
+    fallback.getTeamFallback.mockResolvedValueOnce(multiple).mockResolvedValue({ ...single, version: 3 });
+    fallback.updateTeamFallback.mockRejectedValue(new ApiError("conflict", 409, "Conflict"));
+    renderPanel(claude);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove row 3" }));
+    fireEvent.click(button("Save"));
+    await screen.findByText(/Execution settings changed/);
+    expect(fallback.getTeamFallback).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    fireEvent.click(button("Load latest"));
+    await screen.findByText("Runtime");
+    expect(fallback.updateTeamFallback).toHaveBeenCalledTimes(1);
+  });
+
+  it("never rebases a draft onto a newer background snapshot", async () => {
+    enable();
+    fallback.getTeamFallback.mockResolvedValueOnce(multiple).mockResolvedValue({ ...single, version: 3 });
+    const { client } = renderPanel(claude);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove row 3" }));
+    await act(() => client.invalidateQueries({ queryKey: workspaceKeys.agents("workspace-1") }));
+    await screen.findByText(/Execution settings changed/);
+    await waitFor(() => expect(screen.getAllByTestId("runtime-picker")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(fallback.updateTeamFallback).not.toHaveBeenCalled();
+  });
+
+  it("keeps errors retryable and scopes snapshots by user", async () => {
+    enable();
+    fallback.getTeamFallback.mockRejectedValueOnce(new Error()).mockResolvedValueOnce(multiple)
+      .mockResolvedValue(single);
+    fallback.updateTeamFallback.mockRejectedValue(new Error());
+    const { client } = renderPanel(claude);
+    fireEvent.click(await screen.findByRole("button", { name: "Load latest" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove row 3" }));
+    fireEvent.click(button("Save"));
+    await screen.findByText(/Could not save/);
+    expect(button("Save")).toBeEnabled();
+    cleanup();
+    renderPanel(claude, { userId: "user-2", client });
+    expect(screen.queryByTestId("runtime-picker")).toBeNull();
+    await screen.findByText("Runtime");
   });
 });

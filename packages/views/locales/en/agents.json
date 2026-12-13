@@ -157,6 +157,10 @@
     "id_copied_toast": "Agent ID copied"
   },
   "inspector": {
+    "fallback_load_error": "Could not load execution settings.",
+    "fallback_save_error": "Could not save execution settings.",
+    "fallback_conflict": "Execution settings changed. Load the latest version to discard this draft.",
+    "fallback_reload": "Load latest",
     "fallback_add": "Add fallback",
     "fallback_move": "Move row {{position}} by dragging or using the up and down arrows",
     "fallback_remove": "Remove row {{position}}",

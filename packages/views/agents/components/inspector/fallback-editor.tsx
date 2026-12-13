@@ -40,6 +40,12 @@ export type FallbackEditorProps = PickerProps & {
 
 const emptyRow = (runtime_id = ""): FallbackRow => ({ runtime_id, model: "", thinking_level: "" });
 
+export function newFallbackRow(rows: readonly FallbackRow[], runtimes: AgentRuntime[], userId: string | null) {
+  const allowed = runtimes.filter((r) => r.provider !== "qoder_cloud" && isRuntimeUsableForUser(r, userId));
+  const runtime = allowed.find((r) => !rows.some((row) => row.runtime_id === r.id)) ?? allowed[0];
+  return emptyRow(runtime?.id);
+}
+
 export function FallbackEditor({ value, onChange, runtimes, canEdit, ...props }: FallbackEditorProps) {
   const { t } = useT("agents");
   const primary = value[0] ?? emptyRow();
@@ -60,11 +66,9 @@ export function FallbackEditor({ value, onChange, runtimes, canEdit, ...props }:
   }
 
   function add() {
-    const allowed = options.filter((r) => isRuntimeUsableForUser(r, props.currentUserId));
-    const runtime = allowed.find((r) => !rows.some((row) => row.runtime_id === r.id)) ?? allowed[0];
     nextKey.current = Math.max(nextKey.current, rows.length + 1);
     setKeys([...ids, nextKey.current++]);
-    onChange([...rows, emptyRow(runtime?.id)]);
+    onChange([...rows, newFallbackRow(rows, options, props.currentUserId)]);
   }
 
   return (
@@ -153,7 +157,8 @@ function SortableRow({ id, index, canMove, canEdit, onMove, onRemove, children }
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
-        exit={{ opacity: 0, height: 0, overflow: "hidden" }}
+        className={present ? undefined : "overflow-hidden"}
+        exit={{ opacity: 0, height: 0 }}
         transition={{ duration: reduced ? 0 : UI_MOTION_DURATION.fast, ease: UI_EASE_OUT }}
       >
         <div className="flex items-center gap-1 py-1">

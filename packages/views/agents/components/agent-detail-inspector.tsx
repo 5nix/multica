@@ -38,6 +38,7 @@ import { ModelPicker } from "./inspector/model-picker";
 import { RuntimePicker } from "./inspector/runtime-picker";
 import { ThinkingSettingField } from "./inspector/thinking-prop-row";
 import { ServiceTierSettingField } from "./inspector/service-tier-setting-field";
+import { TeamExecutionFields } from "./inspector/team-fallback";
 import { useExecutionControls } from "./inspector/use-execution-controls";
 
 interface InspectorProps {
@@ -303,63 +304,74 @@ export function AgentDetailInspector({
             }
           >
             <SettingsCard>
-              <SettingsRow
-                label={t(($) => $.inspector.prop_runtime)}
-                size="select-wide"
+              <TeamExecutionFields
+                wsId={agent.workspace_id}
+                agentId={agent.id}
+                currentUserId={currentUserId}
+                canEdit={canEdit && !qoderRuntime}
+                runtimes={runtimes}
+                members={members}
+                settings
               >
-                <RuntimePicker
-                  variant="field"
-                  showLabel={false}
-                  value={agent.runtime_id}
-                  runtimes={runtimeOptions}
-                  members={members}
-                  currentUserId={currentUserId}
-                  canEdit={canEdit && !qoderRuntime}
-                  onChange={changeRuntime}
-                />
-              </SettingsRow>
-              {qoderRuntime ? null : (
-                <>
-                  <SettingsRow
-                    label={t(($) => $.inspector.prop_model)}
-                    size="select-wide"
-                  >
-                    <ModelPicker
-                      variant="field"
-                      showLabel={false}
+                <SettingsRow
+                  label={t(($) => $.inspector.prop_runtime)}
+                  size="select-wide"
+                >
+                  <RuntimePicker
+                    variant="field"
+                    showLabel={false}
+                    value={agent.runtime_id}
+                    runtimes={runtimeOptions}
+                    members={members}
+                    currentUserId={currentUserId}
+                    canEdit={canEdit && !qoderRuntime}
+                    onChange={changeRuntime}
+                  />
+                </SettingsRow>
+                {qoderRuntime ? null : (
+                  <>
+                    <SettingsRow
+                      label={t(($) => $.inspector.prop_model)}
+                      size="select-wide"
+                    >
+                      <ModelPicker
+                        variant="field"
+                        showLabel={false}
+                        runtimeId={agent.runtime_id}
+                        runtimeOnline={canDiscoverRuntimeModels}
+                        value={agent.model ?? ""}
+                        canEdit={canEdit}
+                        onChange={changeModel}
+                      />
+                    </SettingsRow>
+                    <ThinkingSettingField
+                      label={t(($) => $.inspector.prop_thinking)}
                       runtimeId={agent.runtime_id}
                       runtimeOnline={canDiscoverRuntimeModels}
-                      value={agent.model ?? ""}
+                      provider={runtime?.provider ?? ""}
+                      model={agent.model ?? ""}
+                      value={agent.thinking_level ?? ""}
                       canEdit={canEdit}
-                      onChange={changeModel}
+                      onChange={(thinkingLevel) =>
+                        update({ thinking_level: thinkingLevel })
+                      }
                     />
-                  </SettingsRow>
-                  <ThinkingSettingField
-                    label={t(($) => $.inspector.prop_thinking)}
-                    runtimeId={agent.runtime_id}
-                    runtimeOnline={canDiscoverRuntimeModels}
-                    provider={runtime?.provider ?? ""}
-                    model={agent.model ?? ""}
-                    value={agent.thinking_level ?? ""}
-                    canEdit={canEdit}
-                    onChange={(thinkingLevel) =>
-                      update({ thinking_level: thinkingLevel })
-                    }
-                  />
-                  <ServiceTierSettingField
-                    label={t(($) => $.inspector.prop_speed)}
-                    runtimeId={agent.runtime_id}
-                    runtimeOnline={canDiscoverRuntimeModels}
-                    provider={runtime?.provider ?? ""}
-                    model={agent.model ?? ""}
-                    value={agent.service_tier ?? ""}
-                    canEdit={canEdit}
-                    onChange={(serviceTier) =>
-                      update({ service_tier: serviceTier })
-                    }
-                  />
-                </>
-              )}
+                    <ServiceTierSettingField
+                      label={t(($) => $.inspector.prop_speed)}
+                      runtimeId={agent.runtime_id}
+                      runtimeOnline={canDiscoverRuntimeModels}
+                      provider={runtime?.provider ?? ""}
+                      model={agent.model ?? ""}
+                      value={agent.service_tier ?? ""}
+                      canEdit={canEdit}
+                      onChange={(serviceTier) =>
+                        update({ service_tier: serviceTier })
+                      }
+                    />
+                  </>
+                )}
+              </TeamExecutionFields>
+
               <SettingsRow
                 label={t(($) => $.inspector.prop_concurrency)}
                 size="select-wide"

@@ -1,3 +1,4 @@
+export type { TeamFallback } from "./team-fallback";
 export type { TeamInstallation, TeamRepositoryChange } from "./team-repos";
 export {
   ACCESS_NOT_ALLOWED_CODE,

@@ -149,6 +149,10 @@
     "id_copied_toast": "에이전트 ID를 복사했습니다"
   },
   "inspector": {
+    "fallback_load_error": "실행 설정을 불러오지 못했습니다.",
+    "fallback_save_error": "실행 설정을 저장하지 못했습니다.",
+    "fallback_conflict": "실행 설정이 변경되었습니다. 최신 버전을 불러오면 초안이 삭제됩니다.",
+    "fallback_reload": "최신 버전 불러오기",
     "fallback_add": "대체 설정 추가",
     "fallback_move": "드래그하거나 위아래 방향키로 {{position}}번째 행 이동",
     "fallback_remove": "{{position}}번째 행 삭제",

@@ -157,6 +157,10 @@
     "id_copied_toast": "ID de l'agent copié"
   },
   "inspector": {
+    "fallback_load_error": "Impossible de charger les paramètres d’exécution.",
+    "fallback_save_error": "Impossible d’enregistrer les paramètres d’exécution.",
+    "fallback_conflict": "Les paramètres ont changé. Charger la dernière version supprimera ce brouillon.",
+    "fallback_reload": "Charger la dernière version",
     "fallback_add": "Ajouter une configuration de secours",
     "fallback_move": "Déplacer la ligne {{position}} par glisser-déposer ou avec les flèches haut et bas",
     "fallback_remove": "Supprimer la ligne {{position}}",

@@ -157,6 +157,10 @@
     "id_copied_toast": "ID do agente copiado"
   },
   "inspector": {
+    "fallback_load_error": "Não foi possível carregar as configurações de execução.",
+    "fallback_save_error": "Não foi possível salvar as configurações de execução.",
+    "fallback_conflict": "As configurações mudaram. Carregar a versão mais recente descartará o rascunho.",
+    "fallback_reload": "Carregar versão mais recente",
     "fallback_add": "Adicionar alternativa",
     "fallback_move": "Arraste a linha {{position}} ou mova-a com as setas para cima e para baixo",
     "fallback_remove": "Remover linha {{position}}",
