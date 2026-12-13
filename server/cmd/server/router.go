@@ -526,6 +526,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	h.AgentSecrets = opts.AgentSecrets
 	if h.TaskService != nil {
 		h.TaskService.AgentSecrets = opts.AgentSecrets
+		h.TaskService.TeamQuota = h.TeamQuota
 	}
 	collabClient, err := collab.NewClient(os.Getenv("COLLAB_INTERNAL_URL"), os.Getenv("COLLAB_SECRET"))
 	if err != nil {
@@ -2871,6 +2872,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				})
 			})
 
+			r.Get("/api/team/v1/agents/{agentId}/fallback", h.TeamFallbackConfig)
+			r.Put("/api/team/v1/agents/{agentId}/fallback", h.TeamFallbackConfig)
 			r.Get("/api/team/v1/quota", h.GetTeamQuota)
 			r.Get("/api/team/v1/repositories", h.TeamRepoRequest)
 			r.Get("/api/team/v1/repositories/{installationId}", h.TeamRepoRequest)

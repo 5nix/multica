@@ -27,6 +27,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
+	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/runtimeapps"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -2190,6 +2191,65 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.updateAgentWithFallback(w, r, existing, req, rawFields, nil)
+}
+
+// Both endpoints serialize on the same agent, even when the flag is off.
+// A legacy form may have been opened before the first fallback was saved.
+func (h *Handler) updateAgentWithFallback(w http.ResponseWriter, r *http.Request, loaded db.Agent, req UpdateAgentRequest, rawFields map[string]json.RawMessage, next *fallbackConfig) {
+	ctx := r.Context()
+	id := uuidToString(loaded.ID)
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		fallbackAccessError(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	updateQueries := h.Queries.WithTx(tx)
+	existing, err := updateQueries.GetAgentForUpdate(ctx, loaded.ID)
+	if err != nil || existing.WorkspaceID != loaded.WorkspaceID || existing.Kind != "user" {
+		writeError(w, 404, "agent not found")
+		return
+	}
+	userUUID, ok := parseUUIDOrBadRequest(w, requestUserID(r), "user id")
+	if !ok {
+		return
+	}
+	member, err := fallbackMember(ctx, tx, existing.WorkspaceID, userUUID)
+	if err != nil {
+		fallbackAccessError(w, err)
+		return
+	}
+	member, err = middleware.CapMachineRole(ctx, updateQueries, member)
+	if err != nil || !roleAllowed(member.Role, "owner", "admin", "member") || (!roleAllowed(member.Role, "owner", "admin") && !h.requestIsUser(r, existing.OwnerID)) {
+		fallbackAccessError(w, errFallbackForbidden)
+		return
+	}
+	current, err := readFallback(ctx, tx, existing)
+	if err != nil {
+		fallbackAccessError(w, err)
+		return
+	}
+	if next != nil {
+		if r.Method == http.MethodGet {
+			*next = current
+		}
+		if !h.authorizeFallback(w, r, tx, existing, member, current, *next) {
+			return
+		}
+		if r.Method == http.MethodGet {
+			writeJSON(w, 200, current)
+			return
+		}
+		first := next.Rows[0]
+		req = UpdateAgentRequest{RuntimeID: &first.RuntimeID, Model: &first.Model, ThinkingLevel: &first.ThinkingLevel}
+	} else if len(current.Rows) > 1 {
+		if err := guardFallbackLegacy(existing, member, current.Rows, &req, rawFields); err != nil {
+			fallbackAccessError(w, err)
+			return
+		}
+	}
+
 	// Hard-reject any attempt to write custom_env through the generic
 	// update endpoint. Silently dropping the field (which is what an
 	// `omitempty` field would do) was the pre-PR behaviour and led to
@@ -2316,7 +2376,21 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		runtime, err := h.Queries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{
+		if _, err := updateQueries.LockWorkspaceForChatSessionCreate(ctx, existing.WorkspaceID); err != nil {
+			writeError(w, 404, "workspace not found")
+			return
+		}
+		if next == nil {
+			if err := lockFallbackRuntime(ctx, tx, existing.WorkspaceID, runtimeUUID); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					writeError(w, 400, "invalid runtime_id")
+				} else {
+					fallbackAccessError(w, err)
+				}
+				return
+			}
+		}
+		runtime, err := updateQueries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{
 			ID:          runtimeUUID,
 			WorkspaceID: existing.WorkspaceID,
 		})
@@ -2327,10 +2401,6 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		// Same gate as CreateAgent — prevents UpdateAgent from being used to
 		// re-bind an agent onto someone else's private runtime, which would
 		// otherwise be a quiet end-run around the CreateAgent check.
-		member, ok := h.workspaceMember(w, r, uuidToString(existing.WorkspaceID))
-		if !ok {
-			return
-		}
 		if !h.canUseRuntimeForAgent(r, member, runtime) {
 			writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before moving agents onto it")
 			return
@@ -2355,7 +2425,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		provider := targetProvider
 		if provider == "" {
 			var ok bool
-			provider, ok = h.resolveAgentProvider(r, existing.WorkspaceID, targetRuntimeID)
+			provider, ok = resolveAgentProviderWithQueries(r, updateQueries, existing.WorkspaceID, targetRuntimeID)
 			if !ok {
 				writeError(w, 400, "cannot resolve agent runtime")
 				return
@@ -2395,7 +2465,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if req.RuntimeID != nil {
-				skills, err := h.Queries.ListAgentSkills(r.Context(), existing.ID)
+				skills, err := updateQueries.ListAgentSkills(r.Context(), existing.ID)
 				if err != nil {
 					writeError(w, http.StatusInternalServerError, "failed to load agent skills")
 					return
@@ -2473,7 +2543,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			params.PermissionMode = pgtype.Text{String: perm.mode, Valid: true}
 			params.Visibility = pgtype.Text{String: perm.legacyVisibility(), Valid: true}
 			if agentPermissionNeedsCurrentTargets(perm) {
-				current, err := h.Queries.ListAgentInvocationTargets(r.Context(), existing.ID)
+				current, err := updateQueries.ListAgentInvocationTargets(r.Context(), existing.ID)
 				if err != nil {
 					writeError(w, http.StatusInternalServerError, "failed to load agent invocation targets")
 					return
@@ -2524,7 +2594,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			provider := targetProvider
 			if provider == "" {
 				var ok bool
-				provider, ok = h.resolveAgentProvider(r, existing.WorkspaceID, targetRuntimeID)
+				provider, ok = resolveAgentProviderWithQueries(r, updateQueries, existing.WorkspaceID, targetRuntimeID)
 				if !ok {
 					writeError(w, http.StatusInternalServerError, "failed to resolve runtime for thinking_level validation")
 					return
@@ -2555,7 +2625,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		provider := targetProvider
 		if provider == "" {
 			var ok bool
-			provider, ok = h.resolveAgentProvider(r, existing.WorkspaceID, targetRuntimeID)
+			provider, ok = resolveAgentProviderWithQueries(r, updateQueries, existing.WorkspaceID, targetRuntimeID)
 			if !ok {
 				writeError(w, http.StatusInternalServerError, "failed to resolve runtime for thinking_level validation")
 				return
@@ -2585,7 +2655,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		provider := targetProvider
 		if provider == "" {
 			var ok bool
-			provider, ok = h.resolveAgentProvider(r, existing.WorkspaceID, targetRuntimeID)
+			provider, ok = resolveAgentProviderWithQueries(r, updateQueries, existing.WorkspaceID, targetRuntimeID)
 			if !ok {
 				writeError(w, http.StatusInternalServerError, "failed to resolve runtime for thinking_level validation")
 				return
@@ -2606,7 +2676,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			provider := targetProvider
 			if provider == "" {
 				var ok bool
-				provider, ok = h.resolveAgentProvider(r, existing.WorkspaceID, targetRuntimeID)
+				provider, ok = resolveAgentProviderWithQueries(r, updateQueries, existing.WorkspaceID, targetRuntimeID)
 				if !ok {
 					writeError(w, http.StatusInternalServerError, "failed to resolve runtime for service_tier validation")
 					return
@@ -2622,7 +2692,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		provider := targetProvider
 		if provider == "" {
 			var ok bool
-			provider, ok = h.resolveAgentProvider(r, existing.WorkspaceID, targetRuntimeID)
+			provider, ok = resolveAgentProviderWithQueries(r, updateQueries, existing.WorkspaceID, targetRuntimeID)
 			if !ok {
 				writeError(w, http.StatusInternalServerError, "failed to resolve runtime for service_tier validation")
 				return
@@ -2682,73 +2752,24 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Only binding writes need this transaction. Hold the same runtime lock as
-	// revocation until the new binding commits; a preflight-only check is stale
-	// as soon as a public runtime becomes private.
-	updateQueries := h.Queries
-	var bindingTx pgx.Tx
-	// Set when queued/deferred rows were re-stamped, so the new runtime's daemon
-	// is woken after commit instead of waiting out its empty-claim cache.
+	// Move only ordinary pending work. The query excludes routed attempts
+	// even after the last alternate has been removed.
 	var pendingMovedTo pgtype.UUID
-	if req.RuntimeID != nil {
-		member, ok := h.workspaceMember(w, r, uuidToString(existing.WorkspaceID))
-		if !ok {
-			return
-		}
-		bindingTx, err = h.TxStarter.Begin(r.Context())
+	if req.RuntimeID != nil && existing.RuntimeID != params.RuntimeID {
+		reassignment, err := updateQueries.ReassignPendingAgentTasksToRuntime(r.Context(), db.ReassignPendingAgentTasksToRuntimeParams{
+			AgentID:      existing.ID,
+			NewRuntimeID: params.RuntimeID,
+		})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to start agent binding transaction")
+			slog.Warn("update agent: reassign pending tasks failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+			writeError(w, http.StatusInternalServerError, "failed to move queued tasks to the new runtime")
 			return
 		}
-		defer bindingTx.Rollback(r.Context())
-		updateQueries = h.Queries.WithTx(bindingTx)
-		if _, err := updateQueries.LockWorkspaceForChatSessionCreate(r.Context(), existing.WorkspaceID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeError(w, http.StatusNotFound, "workspace not found")
-			} else {
-				writeError(w, http.StatusInternalServerError, "failed to lock workspace")
-			}
+		if !reassignment.FenceOk {
+			writeError(w, http.StatusConflict, "the agent or runtime was removed while switching runtimes")
 			return
 		}
-		runtime, err := updateQueries.LockAgentRuntimeForAccessChange(r.Context(), params.RuntimeID)
-		if err != nil || runtime.WorkspaceID != existing.WorkspaceID {
-			writeError(w, http.StatusBadRequest, "invalid runtime_id")
-			return
-		}
-		if !h.canUseRuntimeForAgent(r, member, runtime) {
-			writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before moving agents onto it")
-			return
-		}
-		if runtime.Visibility == "private" && !service.RuntimeAllowsUser(runtime, existing.OwnerID) {
-			writeError(w, http.StatusForbidden, "the agent owner does not have access to this runtime")
-			return
-		}
-		params.RuntimeMode = pgtype.Text{String: runtime.RuntimeMode, Valid: true}
-
-		// Runtime row, then agent row: the order teardown and revocation use.
-		// FOR UPDATE waits out an enqueue holding the agent FOR KEY SHARE, so its
-		// row is committed with the old runtime before the re-stamp below sees it.
-		locked, err := updateQueries.GetAgentForUpdate(r.Context(), existing.ID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to lock agent")
-			return
-		}
-		if locked.RuntimeID != runtime.ID {
-			reassignment, err := updateQueries.ReassignPendingAgentTasksToRuntime(r.Context(), db.ReassignPendingAgentTasksToRuntimeParams{
-				AgentID:      existing.ID,
-				NewRuntimeID: runtime.ID,
-			})
-			if err != nil {
-				slog.Warn("update agent: reassign pending tasks failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-				writeError(w, http.StatusInternalServerError, "failed to move queued tasks to the new runtime")
-				return
-			}
-			if !reassignment.FenceOk {
-				writeError(w, http.StatusConflict, "the agent or runtime was removed while switching runtimes")
-				return
-			}
-			pendingMovedTo = runtime.ID
-		}
+		pendingMovedTo = params.RuntimeID
 	}
 	updated, err := updateQueries.UpdateAgent(r.Context(), params)
 	if err != nil {
@@ -2772,14 +2793,58 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if bindingTx != nil {
-		if err := bindingTx.Commit(r.Context()); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to commit agent binding")
+	// Nullable runtime overrides: null/empty in the request means explicitly
+	// clear the field. COALESCE in UpdateAgent cannot set a column to NULL, so
+	// mcp_config, thinking_level, and service_tier use dedicated clear queries.
+	if shouldClearMcpConfig {
+		updated, err = updateQueries.ClearAgentMcpConfig(r.Context(), updated.ID)
+		if err != nil {
+			slog.Warn("clear agent mcp_config failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+			writeError(w, http.StatusInternalServerError, "failed to clear mcp_config")
 			return
 		}
-		if pendingMovedTo.Valid {
-			h.TaskService.NotifyRuntimeMayHaveWork(pendingMovedTo)
+	}
+	if shouldClearThinkingLevel {
+		updated, err = updateQueries.ClearAgentThinkingLevel(r.Context(), updated.ID)
+		if err != nil {
+			slog.Warn("clear agent thinking_level failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+			writeError(w, http.StatusInternalServerError, "failed to clear thinking_level")
+			return
 		}
+	}
+	if shouldClearServiceTier {
+		updated, err = updateQueries.ClearAgentServiceTier(r.Context(), updated.ID)
+		if err != nil {
+			slog.Warn("clear agent service_tier failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+			writeError(w, http.StatusInternalServerError, "failed to clear service_tier")
+			return
+		}
+	}
+	if shouldClearComposioAllowlist {
+		updated, err = updateQueries.ClearAgentComposioToolkitAllowlist(r.Context(), updated.ID)
+		if err != nil {
+			slog.Warn("clear agent composio_toolkit_allowlist failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+			writeError(w, http.StatusInternalServerError, "failed to clear composio_toolkit_allowlist")
+			return
+		}
+	}
+	persist := next
+	if next == nil && current.Version > 0 && len(current.Rows) == 1 && fallbackPrimary(updated) != current.Rows[0] {
+		current.Rows[0] = fallbackPrimary(updated)
+		persist = &current
+	}
+	if persist != nil {
+		if err := saveFallback(ctx, tx, updated, persist); err != nil {
+			fallbackAccessError(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeError(w, 500, "failed to commit agent update")
+		return
+	}
+	if pendingMovedTo.Valid && h.TaskService != nil {
+		h.TaskService.NotifyRuntimeMayHaveWork(pendingMovedTo)
 	}
 	// A cap change can make the agent's queued work claimable right away
 	// (#10455). Nudge its runtime now that the write is visible, as a runtime
@@ -2790,41 +2855,6 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		h.TaskService.NotifyRuntimeCapacityChanged(updated.RuntimeID)
 	}
 
-	// Nullable runtime overrides: null/empty in the request means explicitly
-	// clear the field. COALESCE in UpdateAgent cannot set a column to NULL, so
-	// mcp_config, thinking_level, and service_tier use dedicated clear queries.
-	if shouldClearMcpConfig {
-		updated, err = h.Queries.ClearAgentMcpConfig(r.Context(), updated.ID)
-		if err != nil {
-			slog.Warn("clear agent mcp_config failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-			writeError(w, http.StatusInternalServerError, "failed to clear mcp_config")
-			return
-		}
-	}
-	if shouldClearThinkingLevel {
-		updated, err = h.Queries.ClearAgentThinkingLevel(r.Context(), updated.ID)
-		if err != nil {
-			slog.Warn("clear agent thinking_level failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-			writeError(w, http.StatusInternalServerError, "failed to clear thinking_level")
-			return
-		}
-	}
-	if shouldClearServiceTier {
-		updated, err = h.Queries.ClearAgentServiceTier(r.Context(), updated.ID)
-		if err != nil {
-			slog.Warn("clear agent service_tier failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-			writeError(w, http.StatusInternalServerError, "failed to clear service_tier")
-			return
-		}
-	}
-	if shouldClearComposioAllowlist {
-		updated, err = h.Queries.ClearAgentComposioToolkitAllowlist(r.Context(), updated.ID)
-		if err != nil {
-			slog.Warn("clear agent composio_toolkit_allowlist failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-			writeError(w, http.StatusInternalServerError, "failed to clear composio_toolkit_allowlist")
-			return
-		}
-	}
 	if shouldClearComposioAllowlist || params.ComposioToolkitAllowlist != nil {
 		if err := syncAgentAppsFromAllowlist(r.Context(), h.Queries, updated, params.ComposioToolkitAllowlist, parseUUID(requestUserID(r))); err != nil {
 			slog.Warn("update agent: sync agent apps failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
@@ -2869,6 +2899,10 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	// admin actions (e.g. bulk reassigning agents off a leaving member's
 	// runtime), but they must not learn more from the mutation response than
 	// GET /api/agents/{id} shows them.
+	if next != nil {
+		writeJSON(w, http.StatusOK, next)
+		return
+	}
 	h.redactAgentMutationResponse(r, updated, actorType, userID, &resp)
 	if h.composioMCPAppsEnabled(r.Context()) && !h.requestIsUser(r, updated.OwnerID) {
 		redactComposioToolkitAllowlist(&resp)
@@ -2906,7 +2940,11 @@ func (h *Handler) attachAgentSkills(ctx context.Context, resp *AgentResponse, ag
 // thinking_level validator so a runtime/model swap and a level swap
 // validated in the same request both consult the same provider.
 func (h *Handler) resolveAgentProvider(r *http.Request, workspaceID pgtype.UUID, runtimeID pgtype.UUID) (string, bool) {
-	rt, err := h.Queries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{
+	return resolveAgentProviderWithQueries(r, h.Queries, workspaceID, runtimeID)
+}
+
+func resolveAgentProviderWithQueries(r *http.Request, q *db.Queries, workspaceID, runtimeID pgtype.UUID) (string, bool) {
+	rt, err := q.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{
 		ID:          runtimeID,
 		WorkspaceID: workspaceID,
 	})

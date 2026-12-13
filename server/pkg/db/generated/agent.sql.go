@@ -1655,7 +1655,9 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN $4::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             -- Queued private-runtime rows are claimable so the handler can
             -- settle an owner mismatch through the existing FailTask path
             -- before daemon delivery. Public runtimes remain shareable across
@@ -1694,9 +1696,10 @@ RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, c
 `
 
 type ClaimAgentTaskParams struct {
-	PrepareLeaseSecs float64     `json:"prepare_lease_secs"`
-	AgentID          pgtype.UUID `json:"agent_id"`
-	RuntimeID        pgtype.UUID `json:"runtime_id"`
+	PrepareLeaseSecs   float64     `json:"prepare_lease_secs"`
+	AgentID            pgtype.UUID `json:"agent_id"`
+	RuntimeID          pgtype.UUID `json:"runtime_id"`
+	EnableTeamFallback bool        `json:"enable_team_fallback"`
 }
 
 // Claims the next queued task for an agent on one healthy runtime, enforcing
@@ -1711,7 +1714,12 @@ type ClaimAgentTaskParams struct {
 // otherwise a user mashing the create button could fire concurrent quick-creates
 // whose completion lookup would race over "most recent issue by this agent".
 func (q *Queries) ClaimAgentTask(ctx context.Context, arg ClaimAgentTaskParams) (AgentTaskQueue, error) {
-	row := q.db.QueryRow(ctx, claimAgentTask, arg.PrepareLeaseSecs, arg.AgentID, arg.RuntimeID)
+	row := q.db.QueryRow(ctx, claimAgentTask,
+		arg.PrepareLeaseSecs,
+		arg.AgentID,
+		arg.RuntimeID,
+		arg.EnableTeamFallback,
+	)
 	var i AgentTaskQueue
 	err := row.Scan(
 		&i.ID,
@@ -3379,6 +3387,7 @@ const expireStaleQueuedTasks = `-- name: ExpireStaleQueuedTasks :many
 WITH victims AS (
     SELECT id FROM agent_task_queue
     WHERE status = 'queued' AND context->>'wakeup_id' IS NULL
+      AND NOT COALESCE(context ? 'team_fallback', false)
       AND created_at < now() - make_interval(secs => $1::double precision)
       AND (
           runtime_id IS NULL
@@ -6574,7 +6583,9 @@ WHERE atq.runtime_id = $1
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -6690,7 +6701,9 @@ WHERE atq.runtime_id = ANY($1::uuid[])
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -8818,6 +8831,7 @@ reassigned AS (
     SET runtime_id = $2
     WHERE agent_id = $1
       AND status IN ('queued', 'deferred')
+      AND NOT COALESCE(context ? 'team_fallback', false)
       AND runtime_id IS DISTINCT FROM $2
       AND (SELECT ok FROM fence)
     RETURNING id
@@ -8952,7 +8966,9 @@ WHERE id = (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN $5::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -8979,6 +8995,7 @@ type ReclaimStaleDispatchedTaskForRuntimeParams struct {
 	PrepareLeaseSecs   float64     `json:"prepare_lease_secs"`
 	ClaimRecoverySecs  float64     `json:"claim_recovery_secs"`
 	DeliveryWindowSecs float64     `json:"delivery_window_secs"`
+	EnableTeamFallback bool        `json:"enable_team_fallback"`
 }
 
 // Re-delivers a task whose previous claim likely succeeded server-side but
@@ -8995,6 +9012,7 @@ func (q *Queries) ReclaimStaleDispatchedTaskForRuntime(ctx context.Context, arg 
 		arg.PrepareLeaseSecs,
 		arg.ClaimRecoverySecs,
 		arg.DeliveryWindowSecs,
+		arg.EnableTeamFallback,
 	)
 	var i AgentTaskQueue
 	err := row.Scan(
@@ -9087,7 +9105,9 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN $6::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -9103,7 +9123,7 @@ WITH candidates AS MATERIALIZED (
             AND r.status = 'online'
       )
     ORDER BY atq.priority DESC, atq.dispatched_at ASC
-    LIMIT $6::int
+    LIMIT $7::int
     FOR UPDATE SKIP LOCKED
 )
 UPDATE agent_task_queue
@@ -9119,6 +9139,7 @@ type ReclaimStaleDispatchedTasksForRuntimesParams struct {
 	ExcludeTaskIds     []pgtype.UUID `json:"exclude_task_ids"`
 	ClaimRecoverySecs  float64       `json:"claim_recovery_secs"`
 	DeliveryWindowSecs float64       `json:"delivery_window_secs"`
+	EnableTeamFallback bool          `json:"enable_team_fallback"`
 	MaxTasks           int32         `json:"max_tasks"`
 }
 
@@ -9141,6 +9162,7 @@ func (q *Queries) ReclaimStaleDispatchedTasksForRuntimes(ctx context.Context, ar
 		arg.ExcludeTaskIds,
 		arg.ClaimRecoverySecs,
 		arg.DeliveryWindowSecs,
+		arg.EnableTeamFallback,
 		arg.MaxTasks,
 	)
 	if err != nil {
@@ -9350,7 +9372,9 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN $5::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -9366,7 +9390,7 @@ WITH candidates AS MATERIALIZED (
             AND r.status = 'online'
       )
     ORDER BY atq.priority DESC, atq.dispatched_at ASC
-    LIMIT $5::int
+    LIMIT $6::int
     FOR UPDATE SKIP LOCKED
 )
 UPDATE agent_task_queue
@@ -9381,6 +9405,7 @@ type RecoverUndeliveredDispatchedTasksParams struct {
 	RuntimeIds         []pgtype.UUID `json:"runtime_ids"`
 	HeldTaskIds        []pgtype.UUID `json:"held_task_ids"`
 	DeliveryWindowSecs float64       `json:"delivery_window_secs"`
+	EnableTeamFallback bool          `json:"enable_team_fallback"`
 	MaxTasks           int32         `json:"max_tasks"`
 }
 
@@ -9401,6 +9426,7 @@ func (q *Queries) RecoverUndeliveredDispatchedTasks(ctx context.Context, arg Rec
 		arg.RuntimeIds,
 		arg.HeldTaskIds,
 		arg.DeliveryWindowSecs,
+		arg.EnableTeamFallback,
 		arg.MaxTasks,
 	)
 	if err != nil {
@@ -9633,7 +9659,7 @@ WITH enqueue_agent AS MATERIALIZED (
 )
 UPDATE agent_task_queue AS task
 SET status = 'queued',
-    runtime_id = COALESCE(enqueue_agent.runtime_id, task.runtime_id),
+    runtime_id = CASE WHEN task.context ? 'team_fallback' THEN task.runtime_id ELSE COALESCE(enqueue_agent.runtime_id, task.runtime_id) END,
     dispatched_at = NULL,
     first_dispatched_at = NULL,
     prepare_lease_expires_at = NULL,
@@ -9645,7 +9671,7 @@ WHERE task.id = $1
   AND task.status = 'dispatched'
   AND task.started_at IS NULL
   AND task.dispatched_at = $3
-  AND lock_task_owner_rows(task.agent_id, task.issue_id, COALESCE(enqueue_agent.runtime_id, task.runtime_id))
+  AND lock_task_owner_rows(task.agent_id, task.issue_id, CASE WHEN task.context ? 'team_fallback' THEN task.runtime_id ELSE COALESCE(enqueue_agent.runtime_id, task.runtime_id) END)
 RETURNING task.id, task.agent_id, task.issue_id, task.status, task.priority, task.dispatched_at, task.started_at, task.completed_at, task.result, task.error, task.created_at, task.context, task.runtime_id, task.session_id, task.work_dir, task.trigger_comment_id, task.chat_session_id, task.autopilot_run_id, task.attempt, task.max_attempts, task.parent_task_id, task.failure_reason, task.trigger_summary, task.force_fresh_session, task.is_leader_task, task.wait_reason, task.initiator_user_id, task.handoff_note, task.prepare_lease_expires_at, task.squad_id, task.runtime_mcp_overlay, task.escalation_for_task_id, task.fire_at, task.originator_user_id, task.runtime_connected_apps, task.coalesced_comment_ids, task.delivered_comment_ids, task.chat_input_task_id, task.chat_finalize_deferred_at, task.originator_source, task.delegated_from_task_id, task.retry_of_task_id, task.rerun_of_task_id, task.rule_version_id, task.trigger_evidence_kind, task.trigger_evidence_ref_id, task.accountable_user_id, task.session_rollout_missing, task.retired_session_id, task.quick_actions_disabled, task.regenerate_quick_actions_for, task.branch_name, task.durable_work_dir, task.channel_context_revision, task.comment_thread_id, task.cancelled_by_type, task.cancelled_by_id, task.cancelled_by_name, task.issue_snapshot, task.workflow_step, task.usage_squad_id, task.doc_id, task.doc_thread_id, task.doc_comment_id, task.transcript_purged_at, task.transcript_purged_by, task.first_dispatched_at
 `
 

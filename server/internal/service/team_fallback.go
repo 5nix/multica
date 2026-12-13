@@ -1,0 +1,353 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/teamfallback"
+	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/protocol"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
+)
+
+var errFallbackDenied = errors.New("task fallback is no longer authorized")
+
+type fallbackTarget struct {
+	teamfallback.Row
+	Blocked      bool   `json:"blocked,omitempty"`
+	RuntimeOwner string `json:"runtime_owner"`
+	Provider     string `json:"provider"`
+}
+
+func (s *TaskService) fallbackEnabled(ctx context.Context) bool {
+	return s.FeatureFlags.IsEnabled(ctx, featureflags.TeamFallback, false)
+}
+
+// IsTeamFallbackTask identifies tasks that require the additional routing fence.
+// Only the marker travels with the queue row. The candidate list stays private.
+func IsTeamFallbackTask(t db.AgentTaskQueue) bool {
+	var fields map[string]json.RawMessage
+	return len(t.Context) > 0 && json.Unmarshal(t.Context, &fields) == nil && fields["team_fallback"] != nil
+}
+
+func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
+	if !IsTeamFallbackTask(t) {
+		return nil
+	}
+	if !s.fallbackEnabled(ctx) {
+		return errFallbackDenied
+	}
+	ok, err := q.TeamTaskFallbackPermitted(ctx, db.TeamTaskFallbackPermittedParams{TaskID: t.ID, AgentID: t.AgentID, RuntimeID: t.RuntimeID})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errFallbackDenied
+	}
+	return nil
+}
+
+func loadFallback(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) (db.TeamTaskFallback, []fallbackTarget, error) {
+	f, err := q.GetTeamTaskFallback(ctx, db.GetTeamTaskFallbackParams{TaskID: t.ID, AgentID: t.AgentID})
+	if err != nil {
+		return f, nil, err
+	}
+	var targets []fallbackTarget
+	if json.Unmarshal(f.Candidates, &targets) != nil || f.RowIndex < 0 || int(f.RowIndex) >= len(targets) || targets[f.RowIndex].RuntimeID != util.UUIDToString(t.RuntimeID) {
+		return f, nil, errFallbackDenied
+	}
+	return f, targets, nil
+}
+
+// ResolveTeamFallback projects one authorized selection onto a delivery-local
+// copy. It never rebinds the agent or changes another request's selection.
+func (s *TaskService) ResolveTeamFallback(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, a db.Agent) (db.Agent, error) {
+	if !IsTeamFallbackTask(t) || a.ID != t.AgentID {
+		return db.Agent{}, errFallbackDenied
+	}
+	if err := s.checkFallbackStart(ctx, q, t); err != nil {
+		return db.Agent{}, err
+	}
+	f, targets, err := loadFallback(ctx, q, t)
+	if err != nil {
+		return db.Agent{}, err
+	}
+	if f.OwnerID != a.OwnerID || f.WorkspaceID != a.WorkspaceID || f.Waiting {
+		return db.Agent{}, errFallbackDenied
+	}
+	row := targets[f.RowIndex]
+	if a.RuntimeID != t.RuntimeID {
+		a.ServiceTier = pgtype.Text{}
+	}
+	a.RuntimeID = t.RuntimeID
+	a.Model = pgtype.Text{String: row.Model, Valid: row.Model != ""}
+	a.ThinkingLevel = pgtype.Text{String: row.ThinkingLevel, Valid: row.ThinkingLevel != ""}
+	return a, nil
+}
+
+func fallbackConfig(ctx context.Context, q *db.Queries, a db.Agent) (db.TeamAgentFallback, []teamfallback.Row, error) {
+	cfg, err := q.GetTeamFallbackConfig(ctx, db.GetTeamFallbackConfigParams{WorkspaceID: a.WorkspaceID, AgentID: a.ID})
+	if err != nil {
+		return cfg, nil, err
+	}
+	var rows []teamfallback.Row
+	if json.Unmarshal(cfg.Rows, &rows) != nil || len(rows) == 0 || rows[0] != (teamfallback.Row{RuntimeID: util.UUIDToString(a.RuntimeID), Model: a.Model.String, ThinkingLevel: a.ThinkingLevel.String}) {
+		return cfg, nil, errFallbackDenied
+	}
+	return cfg, rows, nil
+}
+
+// Choose only before dispatch. Native claim locks serialize capacity, so a
+// busy runtime keeps its place. An unavailable row can only move forward.
+func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Agent, f *db.TeamTaskFallback, targets []fallbackTarget, live []teamfallback.Row, initial bool) (pgtype.UUID, error) {
+	if a.ArchivedAt.Valid || !a.OwnerID.Valid || a.OwnerID != f.OwnerID || a.WorkspaceID != f.WorkspaceID {
+		return pgtype.UUID{}, errFallbackDenied
+	}
+	member, err := q.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{UserID: a.OwnerID, WorkspaceID: a.WorkspaceID})
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	if member.Role != "owner" && member.Role != "admin" && member.Role != "member" {
+		return pgtype.UUID{}, errFallbackDenied
+	}
+	now := time.Now()
+	start := int(f.RowIndex)
+	chosen := -1
+	for i := start; i < len(targets); i++ {
+		target := &targets[i]
+		if target.Blocked {
+			continue
+		}
+		id, err := util.ParseUUID(target.RuntimeID)
+		if err != nil {
+			return pgtype.UUID{}, errFallbackDenied
+		}
+		rt, err := q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: id, WorkspaceID: a.WorkspaceID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return pgtype.UUID{}, err
+		}
+		if initial && err == nil {
+			target.Provider = rt.Provider
+			target.RuntimeOwner = util.UUIDToString(rt.OwnerID)
+		}
+		if err != nil || !RuntimeAllowsUser(rt, a.OwnerID) || !slices.Contains(live, target.Row) || target.Provider != rt.Provider || target.RuntimeOwner != util.UUIDToString(rt.OwnerID) {
+			if i == start || initial {
+				return pgtype.UUID{}, errFallbackDenied
+			}
+			continue
+		}
+		if chosen >= 0 || rt.Status != "online" {
+			continue
+		}
+		sample, err := q.GetRuntimeRateLimit(ctx, id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return pgtype.UUID{}, err
+		}
+		if sample.WorkspaceID != a.WorkspaceID {
+			sample = db.RuntimeRateLimit{}
+		}
+		if s.TeamQuota.Exhausted(a.WorkspaceID, id, rt.Provider, target.Model, sample.Snapshot, sample.UpdatedAt.Time, now) {
+			continue
+		}
+		chosen = i
+		if !initial {
+			break
+		}
+	}
+	f.Waiting = chosen < 0
+	if chosen > start {
+		f.RowIndex = int32(chosen)
+		f.Retries = 0
+	}
+	return util.ParseUUID(targets[f.RowIndex].RuntimeID)
+}
+
+func saveFallbackSelection(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, f db.TeamTaskFallback, id pgtype.UUID, insert bool) (db.AgentTaskQueue, error) {
+	if insert {
+		f.TaskID = t.ID
+		if err := q.InsertTeamTaskFallback(ctx, db.InsertTeamTaskFallbackParams(f)); err != nil {
+			return t, err
+		}
+	}
+	return q.SetTeamTaskFallback(ctx, db.SetTeamTaskFallbackParams{TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, RuntimeID: id, RowIndex: f.RowIndex, Waiting: f.Waiting, Retries: f.Retries, Reason: f.Reason, Fresh: t.RuntimeID != id || t.RetryOfTaskID.Valid || f.RowIndex > 0})
+}
+
+func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) (db.AgentTaskQueue, error) {
+	if !t.IssueID.Valid || t.ChatSessionID.Valid || t.AutopilotRunID.Valid || t.RuleVersionID.Valid || t.SquadID.Valid || t.ChannelContextRevision.Valid || t.Status != "queued" {
+		return t, nil
+	}
+	a, err := q.GetAgent(ctx, t.AgentID)
+	if err != nil {
+		return t, err
+	}
+	cfg, rows, err := fallbackConfig(ctx, q, a)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, nil
+	}
+	if err != nil || len(rows) < 2 {
+		return t, err
+	}
+	targets := make([]fallbackTarget, len(rows))
+	for i, row := range rows {
+		targets[i].Row = row
+	}
+	f := db.TeamTaskFallback{TaskID: t.ID, RootTaskID: t.ID, WorkspaceID: a.WorkspaceID, AgentID: a.ID, OwnerID: a.OwnerID, Version: cfg.Version, Reason: "initial"}
+	id, err := s.chooseFallback(ctx, q, a, &f, targets, rows, true)
+	if err != nil {
+		return t, err
+	}
+	f.Candidates, err = json.Marshal(targets)
+	if err != nil {
+		return t, err
+	}
+	return saveFallbackSelection(ctx, q, t, f, id, true)
+}
+
+func (s *TaskService) refreshTeamFallback(ctx context.Context, ids []pgtype.UUID) error {
+	if !s.fallbackEnabled(ctx) {
+		return nil
+	}
+	pending, err := s.Queries.ListTeamFallbackPending(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		var changed db.AgentTaskQueue
+		err = s.runInTx(ctx, func(q *db.Queries) error {
+			a, err := q.GetAgentForClaimUpdate(ctx, p.AgentID)
+			if err != nil {
+				return err
+			}
+			t, err := q.LockTeamFallbackPending(ctx, db.LockTeamFallbackPendingParams{ID: p.TaskID, AgentID: p.AgentID})
+			if err != nil {
+				return err
+			}
+			f, targets, err := loadFallback(ctx, q, t)
+			if err != nil {
+				return err
+			}
+			cfg, live, err := fallbackConfig(ctx, q, a)
+			if err != nil {
+				return err
+			}
+			if cfg.Version < f.Version {
+				return errFallbackDenied
+			}
+			before := f.RowIndex
+			waiting := f.Waiting
+			id, err := s.chooseFallback(ctx, q, a, &f, targets, live, false)
+			if err != nil {
+				return err
+			}
+			if f.RowIndex == before && f.Waiting == waiting {
+				return nil
+			}
+			changed, err = saveFallbackSelection(ctx, q, t, f, id, false)
+			return err
+		})
+		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errFallbackDenied) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if changed.ID.Valid {
+			s.notifyTaskAvailable(changed)
+		}
+	}
+	return nil
+}
+
+// Plan a successor inside the terminal transition. A sweep, a generic access
+// error, or an older daemon's incomplete report cannot certify a safe rerun.
+type fallbackRetry struct {
+	route   db.TeamTaskFallback
+	runtime pgtype.UUID
+	fireAt  pgtype.Timestamptz
+}
+
+func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, prelaunch bool) (*fallbackRetry, error) {
+	if !s.fallbackEnabled(ctx) || !t.IssueID.Valid || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" || t.WorkDir.String != "" {
+		return nil, nil
+	}
+	if !prelaunch && (!t.StartedAt.Valid || !report.NoToolCallsStarted || report.FailureReason == "" || report.FailureReason != t.FailureReason.String) {
+		return nil, nil
+	}
+	f, targets, err := loadFallback(ctx, q, t)
+	if err != nil {
+		return nil, err
+	}
+	code := t.FailureReason.String
+	if code == "login_expired" {
+		return nil, nil
+	} // No independent login signal in this protocol.
+	action := teamfallback.AfterFailure(teamfallback.Failure{Code: code, Retries: int(f.Retries), Stopped: true, WriterReleased: true})
+	if action != "retry" && action != "advance" {
+		return nil, nil
+	}
+	a, err := q.GetAgent(ctx, t.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	cfg, live, err := fallbackConfig(ctx, q, a)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Version < f.Version || f.Waiting || !slices.Contains(live, targets[f.RowIndex].Row) {
+		return nil, errFallbackDenied
+	}
+	rt, err := q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: t.RuntimeID, WorkspaceID: a.WorkspaceID})
+	if err != nil {
+		return nil, err
+	}
+	if !RuntimeAllowsUser(rt, a.OwnerID) || targets[f.RowIndex].RuntimeOwner != util.UUIDToString(rt.OwnerID) || targets[f.RowIndex].Provider != rt.Provider {
+		return nil, errFallbackDenied
+	}
+	if (code == "offline" || code == string(taskfailure.ReasonRuntimeOffline)) && rt.Status != "offline" {
+		return nil, nil
+	}
+	previous := f.RowIndex
+	if action == "advance" {
+		f.RowIndex++
+		f.Retries = 0
+		if code == string(taskfailure.ReasonAgentProviderQuotaLimit) || code == "provider_quota_limit" {
+			// A later model on the same exhausted subscription needs positive
+			// recovery evidence. Keep its identity for history but fence it out.
+			for i := int(f.RowIndex); i < len(targets); i++ {
+				if targets[i].RuntimeID == targets[previous].RuntimeID {
+					targets[i].Blocked = true
+				}
+			}
+			f.Candidates, err = json.Marshal(targets)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for int(f.RowIndex) < len(targets) && targets[f.RowIndex].Blocked {
+			f.RowIndex++
+		}
+		if int(f.RowIndex) >= len(targets) {
+			return nil, nil
+		}
+	} else {
+		f.Retries++
+	}
+	f.Reason = code
+	id, err := s.chooseFallback(ctx, q, a, &f, targets, live, false)
+	if err != nil {
+		return nil, err
+	}
+	plan := &fallbackRetry{route: f, runtime: id}
+	if f.RowIndex == previous {
+		delay := time.Second << (f.Retries - 1)
+		plan.fireAt = pgtype.Timestamptz{Time: time.Now().Add(delay), Valid: true}
+	}
+	return plan, nil
+}

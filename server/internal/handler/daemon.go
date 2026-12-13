@@ -2674,6 +2674,60 @@ func claimPollHintDelay(now, fireAt time.Time) time.Duration {
 	return delay
 }
 
+func (h *Handler) rejectFallbackDelivery(ctx context.Context, task *db.AgentTaskQueue) *claimBuildFailure {
+	return h.failClaimedTaskBeforeLaunch(ctx, task,
+		"The selected fallback is no longer available. Check the agent settings and retry the task.",
+		taskfailure.ReasonInvalidTaskIdentity, "error_team_fallback_changed", http.StatusConflict, "fallback unavailable")
+}
+
+// Resolve against the original agent both during assembly and under the
+// delivery locks. A marked task needs authorization even on the primary.
+func (h *Handler) resolveFallbackDelivery(ctx context.Context, q *db.Queries, task db.AgentTaskQueue, original db.Agent, rt db.AgentRuntime) (db.Agent, error) {
+	resolved, err := h.TaskService.ResolveTeamFallback(ctx, q, task, original)
+	if err != nil {
+		return db.Agent{}, err
+	}
+	if rt.ID != task.RuntimeID || rt.WorkspaceID != original.WorkspaceID || resolved.RuntimeID != rt.ID ||
+		rt.Provider == "" || agent.ModelKnownIncompatibleWithProvider(rt.Provider, resolved.Model.String) ||
+		!agent.IsKnownThinkingValue(rt.Provider, resolved.ThinkingLevel.String) ||
+		!agent.IsKnownServiceTier(rt.Provider, resolved.ServiceTier.String) {
+		return db.Agent{}, errFallbackInvalid
+	}
+	// Recheck portability before opening any agent secrets. The primary or
+	// its settings may have changed since the candidate list was saved.
+	if original.RuntimeID != rt.ID && fallbackHasOverrides(original) {
+		primary, err := q.GetAgentRuntime(ctx, original.RuntimeID)
+		if err != nil {
+			return db.Agent{}, err
+		}
+		if primary.WorkspaceID != original.WorkspaceID || primary.Provider != rt.Provider {
+			return db.Agent{}, errFallbackPortable
+		}
+	}
+	return resolved, nil
+}
+
+func fallbackDeliveryMatches(resp *AgentTaskResponse, resolved db.Agent, rt db.AgentRuntime) bool {
+	if resp == nil || !claimResponseAgentIdentityMatches(*resp) || resp.AgentID != uuidToString(resolved.ID) ||
+		resp.RuntimeID != uuidToString(rt.ID) || resp.Agent.Model != resolved.Model.String ||
+		resp.Agent.ThinkingLevel != resolved.ThinkingLevel.String || resp.Agent.ServiceTier != resolved.ServiceTier.String ||
+		!bytes.Equal(resp.Agent.RuntimeConfig, claimRuntimeConfig(resolved)) {
+		return false
+	}
+	override := ""
+	if rt.Provider == "openclaw" {
+		override = openclawModelOverride(resolved.RuntimeConfig)
+	}
+	return resp.ModelOverride == override
+}
+
+func claimRuntimeConfig(a db.Agent) json.RawMessage {
+	if rc := bytes.TrimSpace(a.RuntimeConfig); len(rc) > 0 && !bytes.Equal(rc, []byte("{}")) && !bytes.Equal(rc, []byte("null")) {
+		return json.RawMessage(a.RuntimeConfig)
+	}
+	return nil
+}
+
 // finalizeClaimDelivery is the shared final delivery gate for the singular and
 // batch claim paths. It re-verifies the current agent/runtime authorization
 // INSIDE the FinalizeTaskClaim transaction, under a FOR NO KEY UPDATE row lock
@@ -2684,7 +2738,7 @@ func claimPollHintDelay(now, fireAt time.Time) time.Duration {
 //     blocks until this gate commits — closing the TOCTOU window between the
 //     claim-time runtime read and daemon delivery (PUCK-89 blocker 1);
 //   - the private-runtime owner fence re-runs against the locked row;
-//   - agent.runtime_id still equals the claimed task's runtime (rebind fence);
+//   - the agent binding or authorized fallback still matches the claim;
 //   - agent ownership still satisfies the private-runtime binding.
 //   - response requesting-user identity is refreshed from that same owner;
 //
@@ -2727,7 +2781,15 @@ func (h *Handler) finalizeClaimDelivery(
 		if aerr != nil {
 			return fmt.Errorf("re-read agent for delivery authorization: %w", aerr)
 		}
-		if agent.RuntimeID != task.RuntimeID {
+		if service.IsTeamFallbackTask(*task) {
+			resolved, err := h.resolveFallbackDelivery(ctx, qtx, *task, agent, locked)
+			if err != nil || locked.Provider != runtime.Provider || !fallbackDeliveryMatches(response, resolved, locked) {
+				return &service.ClaimDeliveryAuthzError{
+					Reason: "error_team_fallback_changed",
+					Detail: "fallback execution settings changed before delivery",
+				}
+			}
+		} else if agent.RuntimeID != task.RuntimeID {
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_agent_runtime_changed",
 				Detail: "agent runtime changed before delivery",
@@ -2782,6 +2844,8 @@ func (h *Handler) finalizeClaimDelivery(
 	switch authzErr.Reason {
 	case "error_task_starter_not_member":
 		return nil, h.cancelClaimedTaskBeforeLaunch(ctx, task, authzErr.Reason, authzErr.Detail), nil
+	case "error_team_fallback_changed":
+		return nil, h.rejectFallbackDelivery(ctx, task), nil
 	case "error_agent_runtime_changed":
 		failure := h.failClaimedTaskBeforeLaunch(
 			ctx, task,
@@ -3285,7 +3349,17 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// changing task state, but Agent mutations do not stay locked through HTTP
 	// response assembly. Recheck the freshly loaded Agent here so a rebind or
 	// owner change that committed after the claim cannot reach the daemon.
-	if agent.RuntimeID != task.RuntimeID {
+	fallback := service.IsTeamFallbackTask(*task)
+	if fallback {
+		agent, err = h.resolveFallbackDelivery(r.Context(), h.Queries, *task, agent, runtime)
+		if err != nil {
+			return resp, nil, nil, 0, 0, h.rejectFallbackDelivery(r.Context(), task)
+		}
+		// Queue paths copied from a retry have no runtime provenance. Only
+		// reuse paths from history explicitly tied to the selected runtime.
+		resp.WorkDir, resp.RelativeWorkDir = "", ""
+		resp.DurableWorkDir, resp.RelativeDurableWorkDir = "", ""
+	} else if agent.RuntimeID != task.RuntimeID {
 		slog.Warn("daemon claim: agent runtime changed before delivery; refusing dispatch",
 			"task_id", uuidToString(task.ID),
 			"agent_id", uuidToString(task.AgentID),
@@ -3424,10 +3498,6 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// empty object `{}` for agents that haven't opted into any
 	// provider-specific tuning. Forward only non-empty payloads so the
 	// daemon's per-provider decoders treat absent-or-empty identically.
-	var runtimeConfig json.RawMessage
-	if rc := bytes.TrimSpace(agent.RuntimeConfig); len(rc) > 0 && !bytes.Equal(rc, []byte("{}")) && !bytes.Equal(rc, []byte("null")) {
-		runtimeConfig = json.RawMessage(agent.RuntimeConfig)
-	}
 	resp.Agent = &TaskAgentData{
 		ID:                    uuidToString(agent.ID),
 		Name:                  agent.Name,
@@ -3438,7 +3508,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		Model:                 agent.Model.String,
 		ThinkingLevel:         agent.ThinkingLevel.String,
 		ServiceTier:           agent.ServiceTier.String,
-		RuntimeConfig:         runtimeConfig,
+		RuntimeConfig:         claimRuntimeConfig(agent),
 		DisabledRuntimeSkills: disabledRuntimeSkillsFor(agent.DisabledRuntimeSkills, runtimeID, runtime.Provider),
 	}
 	// Snapshot the agent's persistent OpenClaw model override for this claim.
@@ -3882,11 +3952,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// was never recorded (failed too early), execenv.Reuse falls back to a
 			// fresh Prepare and gateResumeToReusedWorkdir drops the now-unusable
 			// session — reuse is best-effort, never a silent swap onto a stale
-			// directory. PriorWorkDir is offered regardless of runtime (a shared
-			// mount may still resolve it); only the per-cwd session is
-			// runtime-gated.
+			// directory. Native tasks can reuse a directory across runtimes (a shared
+			// mount may still resolve it). Fallback paths stay runtime-local.
 			if src, err := h.Queries.GetAgentTask(r.Context(), task.RerunOfTaskID); err == nil && rerunSourceMatchesTaskScope(*task, src) {
-				if src.WorkDir.Valid {
+				if src.WorkDir.Valid && (!fallback || src.RuntimeID == task.RuntimeID) {
 					resp.PriorWorkDir = src.WorkDir.String
 				}
 				sourceSessionRetired := src.SessionID.Valid &&
@@ -3944,7 +4013,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					// nothing about delivery (MUL-7344).
 					resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
 				}
-				if prior.WorkDir.Valid {
+				if prior.WorkDir.Valid && (!fallback || prior.RuntimeID == task.RuntimeID) {
 					resp.PriorWorkDir = prior.WorkDir.String
 				}
 			}
@@ -3960,7 +4029,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			}); err == nil && missing {
 				resp.PriorSessionResumeUnavailable = true
 			}
-		} else if task.RetryOfTaskID.Valid {
+		} else if task.RetryOfTaskID.Valid && !fallback {
 			// Automatic retry that must start a fresh session: continue in the
 			// parent's workdir, never its session. A force_fresh task with no
 			// retry lineage still resumes nothing.
@@ -4125,7 +4194,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			if cs.SessionID.Valid && cs.RuntimeID.Valid && cs.RuntimeID == task.RuntimeID {
 				resp.PriorSessionID = cs.SessionID.String
 			}
-			if cs.WorkDir.Valid {
+			if cs.WorkDir.Valid && (!fallback || cs.RuntimeID == task.RuntimeID) {
 				resp.PriorWorkDir = cs.WorkDir.String
 			}
 		}
@@ -4196,7 +4265,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					if resp.PriorSessionID == "" && prior.RuntimeID == task.RuntimeID {
 						resp.PriorSessionID = prior.SessionID.String
 					}
-					if prior.WorkDir.Valid && resp.PriorWorkDir == "" {
+					if prior.WorkDir.Valid && (!fallback || prior.RuntimeID == task.RuntimeID) && resp.PriorWorkDir == "" {
 						resp.PriorWorkDir = prior.WorkDir.String
 					}
 				case errors.Is(err, pgx.ErrNoRows):
@@ -4222,7 +4291,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			if err == nil && missing {
 				resp.PriorSessionResumeUnavailable = true
 			}
-		} else if task.RetryOfTaskID.Valid {
+		} else if task.RetryOfTaskID.Valid && !fallback {
 			// Same as the issue branch. The retry lineage is what separates this
 			// from a user-requested fresh start (the Lark fresh-session command),
 			// which still inherits nothing.
@@ -4400,6 +4469,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	if task.DocID.Valid {
 		if failure := h.applyDocCommentClaim(r, task, &resp, runtimeID, runtimeWorkspaceID); failure != nil {
 			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, failure
+		}
+		// Doc claims only set a session for a matching runtime, but may
+		// otherwise offer a directory from another runtime or retry.
+		if fallback && resp.PriorSessionID == "" {
+			resp.PriorWorkDir = ""
 		}
 	}
 

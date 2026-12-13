@@ -29,6 +29,7 @@ import (
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/runtimeapps"
+	"github.com/multica-ai/multica/server/internal/teamquota"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -67,6 +68,7 @@ type TaskService struct {
 	// FeatureFlags is the server-side toggle router. Nil is valid and returns
 	// each call site's default.
 	FeatureFlags *featureflag.Service
+	TeamQuota    *teamquota.Registry
 	// AgentSecrets seals the per-task MCP overlay before it is stored. Nil
 	// keeps it plaintext (no agent secret key configured).
 	AgentSecrets *agentsecret.Codec
@@ -1481,7 +1483,7 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 		// from a later request against a new HEAD (TEN-356).
 		HeadSha: headShaText(s.ResolveIssueReviewSHA(ctx, issue.ID)),
 	}
-	task, err := s.createIssueTaskWithBlockerRelease(ctx, origin, func(q *db.Queries) (db.AgentTaskQueue, error) {
+	task, err := s.createIssueTaskWithBlockerRelease(ctx, origin, createParams.AgentID, func(q *db.Queries) (db.AgentTaskQueue, error) {
 		if fireAt.Valid {
 			return q.CreateDeferredChannelIssueTask(ctx, db.CreateDeferredChannelIssueTaskParams{
 				ID:                   dbid.NewV7(),
@@ -1668,7 +1670,7 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 	if workflowHandoff {
 		task, err = s.createWorkflowSquadHandoffTask(ctx, issue, params)
 	} else {
-		task, err = s.createIssueTaskWithBlockerRelease(ctx, origin, func(q *db.Queries) (db.AgentTaskQueue, error) {
+		task, err = s.createIssueTaskWithBlockerRelease(ctx, origin, params.AgentID, func(q *db.Queries) (db.AgentTaskQueue, error) {
 			return q.CreateAgentTask(ctx, params)
 		})
 	}
@@ -3958,8 +3960,17 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 		// the remaining queued rows: teardown and revocation cancel them, and
 		// UpdateAgent re-stamps them to the new runtime.
 		if runtimeID.Valid && agent.RuntimeID != runtimeID {
-			outcome = "runtime_mismatch"
-			return nil
+			var allowed bool
+			if s.fallbackEnabled(ctx) {
+				allowed, err = qtx.HasTeamFallbackCandidate(ctx, db.HasTeamFallbackCandidateParams{AgentID: agentID, RuntimeID: runtimeID})
+				if err != nil {
+					return err
+				}
+			}
+			if !allowed {
+				outcome = "runtime_mismatch"
+				return nil
+			}
 		}
 
 		t0 = time.Now()
@@ -4014,9 +4025,10 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 		t0 = time.Now()
 		reclaimCheckAfter = t0.Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
 		task, err := qtx.ClaimAgentTask(ctx, db.ClaimAgentTaskParams{
-			AgentID:          agentID,
-			RuntimeID:        claimRuntimeID,
-			PrepareLeaseSecs: prepareLeaseDuration.Seconds(),
+			EnableTeamFallback: s.fallbackEnabled(ctx),
+			AgentID:            agentID,
+			RuntimeID:          claimRuntimeID,
+			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
 		})
 		claimAgentMs = time.Since(t0).Milliseconds()
 		if err != nil {
@@ -4093,6 +4105,9 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 // every enqueue (notifyTaskAvailable), so a queued task becomes
 // claimable on the next call rather than waiting for the TTL.
 func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.UUID) (*db.AgentTaskQueue, error) {
+	if err := s.refreshTeamFallback(ctx, []pgtype.UUID{runtimeID}); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	var (
 		outcome          = "no_task"
@@ -4131,6 +4146,7 @@ func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.
 	if due := s.ReclaimCheck.DueRuntimeIDs(ctx, []string{runtimeKey}, checkStarted); len(due) > 0 {
 		reclaimCheckAfter := time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
 		stale, err := s.Queries.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
+			EnableTeamFallback: s.fallbackEnabled(ctx),
 			RuntimeID:          runtimeID,
 			ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
 			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
@@ -4510,6 +4526,9 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 		return nil, nil, nil
 	}
 
+	if err := s.refreshTeamFallback(ctx, runtimeIDs); err != nil {
+		return nil, nil, err
+	}
 	// Runtimes whose cached empty verdict is bypassed for this call. Keyed by
 	// canonical uuid string so it matches the per-runtime bookkeeping below.
 	forceRecheck := make(map[string]struct{}, len(forceRecheckRuntimeIDs))
@@ -4579,6 +4598,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 	if recovery != nil && len(recovery.RuntimeIDs) > 0 {
 		recoverCheckAfter := time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
 		recovered, err := s.Queries.RecoverUndeliveredDispatchedTasks(ctx, db.RecoverUndeliveredDispatchedTasksParams{
+			EnableTeamFallback: s.fallbackEnabled(ctx),
 			RuntimeIds:         recovery.RuntimeIDs,
 			HeldTaskIds:        recovery.HeldTaskIDs,
 			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
@@ -4622,6 +4642,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 	if len(dueKeys) > 0 {
 		reclaimCheckAfter = time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
 		reclaimed, err = s.Queries.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
+			EnableTeamFallback: s.fallbackEnabled(ctx),
 			RuntimeIds:         uniqueIDs,
 			ExcludeTaskIds:     heldTaskIDs,
 			ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
@@ -4911,6 +4932,9 @@ func (s *TaskService) StartTask(ctx context.Context, taskID pgtype.UUID, capabil
 		if err != nil {
 			return err
 		}
+		if err := s.checkFallbackStart(ctx, q, task); err != nil {
+			return err
+		}
 		change, err = syncQoderIssue(ctx, q, task, false)
 		return err
 	})
@@ -4942,6 +4966,9 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 	var change *qoderIssueChange
 	replay := task.Status == "running"
 	if !replay {
+		if err := s.checkFallbackStart(ctx, qtx, task); err != nil {
+			return nil, err
+		}
 		var offered TaskStartCapabilities
 		if len(capabilities) > 0 {
 			offered = capabilities[0]
@@ -5642,7 +5669,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		if parent, perr := s.Queries.GetAgentTask(ctx, taskID); perr != nil {
 			slog.Warn("fail task auto-retry: load parent failed",
 				"task_id", util.UUIDToString(taskID), "error", perr)
-		} else if retryEligible(failureReason, parent) {
+		} else if !IsTeamFallbackTask(parent) && retryEligible(failureReason, parent) {
 			wantRetry = true
 			// Persist the reason-aware effective budget into the child so the
 			// retry chain self-describes (e.g. provider_network → max_attempts=3),
@@ -5782,6 +5809,19 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		// can never abort this transaction — which also carries the parent's
 		// failed status.
 		createRetry := wantRetry
+		var plan *fallbackRetry
+		if IsTeamFallbackTask(t) {
+			plan, err = s.planFallbackRetry(ctx, qtx, t, report, fence != nil)
+			if err != nil && !errors.Is(err, errFallbackDenied) && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("resolve failure route: %w", err)
+			}
+			createRetry = plan != nil
+			if createRetry {
+				retryFireAt = plan.fireAt
+				retryMaxAttempts = pgtype.Int4{Int32: 32, Valid: true}
+				retryOverlay = runtimeMCPOverlayData{}
+			}
+		}
 		if createRetry {
 			successor, herr := hasRunnableSuccessor(ctx, qtx, t)
 			if herr != nil {
@@ -5826,6 +5866,12 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 			}
 			switch {
 			case cerr == nil:
+				if plan != nil {
+					child, err = saveFallbackSelection(ctx, qtx, child, plan.route, plan.runtime, true)
+					if err != nil {
+						return fmt.Errorf("save failure route: %w", err)
+					}
+				}
 				transferErr := transferPendingSourceContextToRetry(ctx, qtx, t, child)
 				if errors.Is(transferErr, pgx.ErrNoRows) {
 					deleted, deleteErr := qtx.DeleteUnstartedQuickCreateRetryTask(ctx, child.ID)
@@ -6224,7 +6270,7 @@ func hasRunnableSuccessor(ctx context.Context, q *db.Queries, task db.AgentTaskQ
 // Autopilot tasks are NOT auto-retried here; the autopilot scheduler owns
 // its own re-run cadence and we don't want to double-fire it.
 func (s *TaskService) MaybeRetryFailedTask(ctx context.Context, parent db.AgentTaskQueue) (*db.AgentTaskQueue, error) {
-	if parent.Status != "failed" {
+	if parent.Status != "failed" || IsTeamFallbackTask(parent) {
 		return nil, nil
 	}
 	reason := ""

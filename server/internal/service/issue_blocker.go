@@ -16,16 +16,31 @@ const BlockersDoneInstruction = "All issues this issue was waiting for have ende
 
 // Ordinary admission consumes the release in the task's insert transaction.
 // Its completion before the scheduler's next pass must not create another run.
-func (s *TaskService) createIssueTaskWithBlockerRelease(ctx context.Context, origin RunOrigin, create func(*db.Queries) (db.AgentTaskQueue, error)) (db.AgentTaskQueue, error) {
-	if origin == OriginNamed {
+func (s *TaskService) createIssueTaskWithBlockerRelease(ctx context.Context, origin RunOrigin, agentID pgtype.UUID, create func(*db.Queries) (db.AgentTaskQueue, error)) (db.AgentTaskQueue, error) {
+	route := s.fallbackEnabled(ctx)
+	if origin == OriginNamed && !route {
 		return create(s.Queries)
 	}
 	var task db.AgentTaskQueue
 	err := s.runInTx(ctx, func(q *db.Queries) error {
 		var err error
+		if route {
+			if _, err = q.GetAgentForClaimUpdate(ctx, agentID); err != nil {
+				return err
+			}
+		}
 		task, err = create(q)
 		if err != nil {
 			return err
+		}
+		if route {
+			task, err = s.routeNewIssue(ctx, q, task)
+			if err != nil {
+				return fmt.Errorf("route issue task: %w", err)
+			}
+		}
+		if origin == OriginNamed {
+			return nil
 		}
 		if err = q.AcknowledgeIssueBlockerRelease(ctx, task.ID); err != nil {
 			return fmt.Errorf("acknowledge blocker release: %w", err)

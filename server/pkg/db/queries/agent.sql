@@ -743,6 +743,7 @@ reassigned AS (
     SET runtime_id = @new_runtime_id
     WHERE agent_id = @agent_id
       AND status IN ('queued', 'deferred')
+      AND NOT COALESCE(context ? 'team_fallback', false)
       AND runtime_id IS DISTINCT FROM @new_runtime_id
       AND (SELECT ok FROM fence)
     RETURNING id
@@ -865,7 +866,9 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN @enable_team_fallback::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             -- Queued private-runtime rows are claimable so the handler can
             -- settle an owner mismatch through the existing FailTask path
             -- before daemon delivery. Public runtimes remain shareable across
@@ -972,7 +975,7 @@ WITH enqueue_agent AS MATERIALIZED (
 )
 UPDATE agent_task_queue AS task
 SET status = 'queued',
-    runtime_id = COALESCE(enqueue_agent.runtime_id, task.runtime_id),
+    runtime_id = CASE WHEN task.context ? 'team_fallback' THEN task.runtime_id ELSE COALESCE(enqueue_agent.runtime_id, task.runtime_id) END,
     dispatched_at = NULL,
     first_dispatched_at = NULL,
     prepare_lease_expires_at = NULL,
@@ -984,7 +987,7 @@ WHERE task.id = @task_id
   AND task.status = 'dispatched'
   AND task.started_at IS NULL
   AND task.dispatched_at = @dispatched_at
-  AND lock_task_owner_rows(task.agent_id, task.issue_id, COALESCE(enqueue_agent.runtime_id, task.runtime_id))
+  AND lock_task_owner_rows(task.agent_id, task.issue_id, CASE WHEN task.context ? 'team_fallback' THEN task.runtime_id ELSE COALESCE(enqueue_agent.runtime_id, task.runtime_id) END)
 RETURNING task.*;
 
 -- name: ReclaimStaleDispatchedTaskForRuntime :one
@@ -1015,7 +1018,9 @@ WHERE id = (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN @enable_team_fallback::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -1066,7 +1071,9 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN @enable_team_fallback::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -1117,7 +1124,9 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN @enable_team_fallback::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -1535,6 +1544,7 @@ RETURNING *;
 WITH victims AS (
     SELECT id FROM agent_task_queue
     WHERE status = 'queued' AND context->>'wakeup_id' IS NULL
+      AND NOT COALESCE(context ? 'team_fallback', false)
       AND created_at < now() - make_interval(secs => @reconnect_grace_secs::double precision)
       AND (
           runtime_id IS NULL
@@ -2396,7 +2406,9 @@ WHERE atq.runtime_id = $1
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -2515,7 +2527,9 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
