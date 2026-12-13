@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
 
@@ -24,6 +25,22 @@ var (
 func logAgentSecretReadFailure(field agentsecret.Field, rowID pgtype.UUID, err error) {
 	// err is one of the agentsecret sentinels and never carries row bytes.
 	slog.Error("agent secret: cannot open sealed value", "field", string(field), "row_id", uuidToString(rowID), "error", err)
+}
+
+// hasAgentSecretOverrides checks portability without decrypting secrets.
+// A sealed column takes precedence over its empty plaintext placeholder,
+// even on a host that cannot open it.
+func hasAgentSecretOverrides(a db.Agent) bool {
+	if len(a.CustomArgsSealed) != 0 || len(a.CustomEnvSealed) != 0 || len(a.McpConfigSealed) != 0 {
+		return true
+	}
+	for _, raw := range [][]byte{a.CustomArgs, a.CustomEnv, a.McpConfig} {
+		raw = bytes.TrimSpace(raw)
+		if len(raw) != 0 && !bytes.Equal(raw, []byte("null")) && !bytes.Equal(raw, agentEnvPlaceholder) && !bytes.Equal(raw, agentArgsPlaceholder) {
+			return true
+		}
+	}
+	return false
 }
 
 // agentCustomEnv returns the agent's custom_env map, never nil. A malformed

@@ -237,7 +237,10 @@ func TestTeamFallbackConfigValidation(t *testing.T) {
 	}
 	for _, set := range []func(*db.Agent){
 		func(a *db.Agent) { a.CustomArgs = []byte(`["--example"]`) },
+		func(a *db.Agent) { a.CustomArgsSealed = []byte{1} },
+		func(a *db.Agent) { a.CustomEnv = []byte(`{"KEY":"example"}`) },
 		func(a *db.Agent) { a.CustomEnvSealed = []byte{1} },
+		func(a *db.Agent) { a.McpConfig = []byte(`{"servers":["example"]}`) },
 		func(a *db.Agent) { a.McpConfigSealed = []byte{1} },
 		func(a *db.Agent) { a.ServiceTier = pgtype.Text{String: "fast", Valid: true} },
 		func(a *db.Agent) { a.RuntimeConfig = []byte(`{"option":true}`) },

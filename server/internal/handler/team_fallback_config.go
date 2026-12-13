@@ -63,15 +63,12 @@ func (t fallbackTarget) supports(row teamfallback.Row) bool {
 }
 
 func fallbackHasOverrides(a db.Agent) bool {
-	for _, raw := range [][]byte{a.RuntimeConfig, a.CustomArgs, a.CustomEnv, a.McpConfig} {
-		switch strings.TrimSpace(string(raw)) {
-		case "", "null", "{}", "[]":
-		default:
-			return true
-		}
+	switch strings.TrimSpace(string(a.RuntimeConfig)) {
+	case "", "null", "{}", "[]":
+		return a.ServiceTier.String != "" || len(a.ComposioToolkitAllowlist) != 0 || hasAgentSecretOverrides(a)
+	default:
+		return true
 	}
-	return a.ServiceTier.String != "" || len(a.CustomArgsSealed)+len(a.CustomEnvSealed)+len(a.McpConfigSealed) != 0 ||
-		len(a.ComposioToolkitAllowlist) != 0
 }
 
 // primary is the proposed native projection, independent of the ordered rows.
