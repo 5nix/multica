@@ -45,10 +45,11 @@ type bindingKey struct {
 // Registry holds a bounded, process-local cache. Replacing the configuration
 // drops previous samples. Since fences native reports from earlier accounts.
 type Registry struct {
-	mu       sync.RWMutex
-	bindings []Binding
-	hosts    map[[32]byte]bool
-	index    map[bindingKey]int
+	mu           sync.RWMutex
+	bindings     []Binding
+	hosts        map[[32]byte]bool
+	index        map[bindingKey]int
+	runtimeIndex map[pgtype.UUID]int
 }
 
 var label = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$`)
@@ -64,8 +65,7 @@ func NewRegistry(raw []byte) (*Registry, error) {
 	if dec.Decode(&hosts) != nil || dec.Decode(new(any)) != io.EOF || len(hosts) == 0 {
 		return nil, errConfig
 	}
-	r := &Registry{hosts: make(map[[32]byte]bool), index: make(map[bindingKey]int)}
-	seen := make(map[pgtype.UUID]bool)
+	r := &Registry{hosts: make(map[[32]byte]bool), index: make(map[bindingKey]int), runtimeIndex: make(map[pgtype.UUID]int)}
 	for _, host := range hosts {
 		hash, err := hex.DecodeString(host.TokenHash)
 		if err != nil || len(hash) != 32 || len(host.Bindings) == 0 {
@@ -81,7 +81,8 @@ func NewRegistry(raw []byte) (*Registry, error) {
 				return nil, errConfig
 			}
 			key := bindingKey{digest, b.Worker}
-			if _, dup := r.index[key]; dup || !b.WorkspaceID.Valid || !b.RuntimeID.Valid || seen[b.RuntimeID] || b.Generation <= 0 || b.Since.IsZero() || !label.MatchString(b.Worker) || !label.MatchString(b.Alias) || !label.MatchString(b.Provider) || len(b.Groups) > 32 {
+			_, duplicateRuntime := r.runtimeIndex[b.RuntimeID]
+			if _, dup := r.index[key]; dup || !b.WorkspaceID.Valid || !b.RuntimeID.Valid || duplicateRuntime || b.Generation <= 0 || b.Since.IsZero() || !label.MatchString(b.Worker) || !label.MatchString(b.Alias) || !label.MatchString(b.Provider) || len(b.Groups) > 32 {
 				return nil, errConfig
 			}
 			for _, g := range b.Groups {
@@ -94,7 +95,7 @@ func NewRegistry(raw []byte) (*Registry, error) {
 					return nil, errConfig
 				}
 			}
-			seen[b.RuntimeID] = true
+			r.runtimeIndex[b.RuntimeID] = len(r.bindings)
 			r.index[key] = len(r.bindings)
 			r.bindings = append(r.bindings, b)
 		}
@@ -128,7 +129,7 @@ func (r *Registry) Apply(host [32]byte, reports []Report, now time.Time) bool {
 	}
 	for _, report := range reports {
 		b := &r.bindings[r.index[bindingKey{host, report.Worker}]]
-		s := report.Sample
+		s := cloneSample(report.Sample)
 		s.Source = "probe"
 		i := slices.IndexFunc(b.Samples, func(old Sample) bool { return old.Group == s.Group && old.Kind == s.Kind })
 		if i < 0 {
@@ -140,6 +141,20 @@ func (r *Registry) Apply(host [32]byte, reports []Report, now time.Time) bool {
 	return true
 }
 
+// Samples stored in the registry are immutable. Copy pointer fields on
+// ingress and whenever a sample leaves this package.
+func cloneSample(s Sample) Sample {
+	if s.UsedPercent != nil {
+		percent := *s.UsedPercent
+		s.UsedPercent = &percent
+	}
+	if s.ResetsAt != nil {
+		reset := *s.ResetsAt
+		s.ResetsAt = &reset
+	}
+	return s
+}
+
 func (r *Registry) Snapshot(workspace pgtype.UUID) []Binding {
 	if r == nil {
 		return nil
@@ -149,7 +164,11 @@ func (r *Registry) Snapshot(workspace pgtype.UUID) []Binding {
 	var out []Binding
 	for _, b := range r.bindings {
 		if b.WorkspaceID == workspace {
+			b.Groups = slices.Clone(b.Groups)
 			b.Samples = slices.Clone(b.Samples)
+			for i, sample := range b.Samples {
+				b.Samples[i] = cloneSample(sample)
+			}
 			out = append(out, b)
 		}
 	}
@@ -166,6 +185,7 @@ func (r *Registry) LoginBinding(host [32]byte, worker string, generation int64) 
 	}
 	b := r.bindings[i]
 	b.Samples = nil
+	b.Groups = slices.Clone(b.Groups)
 	return b, b.Generation == generation && b.LoginOwnerID.Valid
 }
 
@@ -176,11 +196,40 @@ func (r *Registry) LoginMonitor(ws, id pgtype.UUID, provider string) (Binding, b
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	for _, b := range r.bindings {
-		if b.WorkspaceID == ws && b.RuntimeID == id && b.Provider == provider && b.LoginOwnerID.Valid {
-			b.Samples = nil
-			return b, true
-		}
+	b, ok := r.lookupLocked(ws, id, provider)
+	if !ok || !b.LoginOwnerID.Valid {
+		return Binding{}, false
 	}
-	return Binding{}, false
+	b.Samples = nil
+	b.Groups = slices.Clone(b.Groups)
+	return b, true
+}
+
+func (r *Registry) lookupLocked(ws, id pgtype.UUID, provider string) (Binding, bool) {
+	i, ok := r.runtimeIndex[id]
+	if !ok {
+		return Binding{}, false
+	}
+	b := r.bindings[i]
+	if b.WorkspaceID != ws || b.Provider != provider {
+		return Binding{}, false
+	}
+	return b, true
+}
+
+func (r *Registry) routingBinding(ws, id pgtype.UUID, provider string) (Binding, bool) {
+	if r == nil {
+		return Binding{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	b, ok := r.lookupLocked(ws, id, provider)
+	// Apply replaces sample entries under the lock. Routing reads the
+	// immutable fields and may append native observations to its own slice.
+	if b.ShareSummary {
+		b.Samples = slices.Clone(b.Samples)
+	} else {
+		b.Samples = nil
+	}
+	return b, ok
 }

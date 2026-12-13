@@ -16,10 +16,7 @@ func (r *Registry) Exhausted(workspace, runtime pgtype.UUID, provider, model str
 	var since time.Time
 	var group string
 	model = strings.TrimSpace(model)
-	for _, b := range r.Snapshot(workspace) {
-		if b.RuntimeID != runtime || b.Provider != provider {
-			continue
-		}
+	if b, ok := r.routingBinding(workspace, runtime, provider); ok {
 		since = b.Since
 		if b.ShareSummary {
 			samples = b.Samples
@@ -36,7 +33,6 @@ func (r *Registry) Exhausted(workspace, runtime pgtype.UUID, provider, model str
 				}
 			}
 		}
-		break
 	}
 	if len(nativeJSON) != 0 && !received.Before(since) {
 		samples = appendRoutingNative(samples, nativeJSON, since, received, now)
