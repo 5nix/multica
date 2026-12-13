@@ -233,6 +233,7 @@ type Handler struct {
 	TeamRepos              *TeamRepoAdapter
 	TeamFiles              *teamfiles.Service
 	TeamManaged            *teammanaged.Registry
+	personalRuns           *personalRuns
 	TeamQuota              *teamquota.Registry
 	InboxReads             *inboxread.Guard
 	InboxTrimmer           *inbox.Trimmer // nil leaves inboxes untrimmed

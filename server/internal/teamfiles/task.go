@@ -15,6 +15,13 @@ type TaskAuthorizer interface {
 	ResolveTask(ctx context.Context, workspace, task string, read bool) (Attempt, error)
 }
 
+// LiveTaskAuthorizer adds an independent machine and isolation check for
+// non-synthetic attempts. Implementing TaskAuthorizer alone never opts in.
+type LiveTaskAuthorizer interface {
+	TaskAuthorizer
+	VerifyIsolation(context.Context, Attempt) error
+}
+
 type Attempt struct {
 	Initiator              Member
 	Task, Node             string
@@ -39,8 +46,14 @@ func (s *Service) resolve(ctx context.Context, ws, task string, r record, read b
 		return Selection{}, ErrDenied
 	}
 	a, err := auth.ResolveTask(ctx, ws, task, read)
-	if err != nil || a.Task != task || a.Initiator.Workspace != ws || a.Node == "" || a.Generation == 0 || !a.Synthetic || !a.Managed {
+	if err != nil || a.Task != task || a.Initiator.Workspace != ws || a.Node == "" || a.Generation == 0 || !a.Managed {
 		return Selection{}, ErrDenied
+	}
+	if !a.Synthetic {
+		live, ok := s.auth.(LiveTaskAuthorizer)
+		if !ok || live.VerifyIsolation(ctx, a) != nil {
+			return Selection{}, ErrDenied
+		}
 	}
 	m, err := s.current(ctx, ws)
 	if err != nil || m != a.Initiator || a.AudienceIncludesGuests || !s.accessible(ctx, m, r, false) {
@@ -61,12 +74,41 @@ func (s *Service) resolve(ctx context.Context, ws, task string, r record, read b
 	return Selection{service: s, id: r.ID, revision: r.Revision, attempt: a}, nil
 }
 
+// Revision binds a user's choice to the exact file and its current scope.
+// It stays inside the service boundary and is never a read capability.
+func (s *Service) Revision(ctx context.Context, ws, id string) (string, error) {
+	o, err := s.lock(ws, id)
+	if err != nil {
+		return "", err
+	}
+	defer o.mu.Unlock()
+	m, err := s.current(ctx, ws)
+	if err != nil || !s.accessible(ctx, m, o.record, false) {
+		return "", ErrDenied
+	}
+	return o.Revision, nil
+}
+
 func (s *Service) Select(ctx context.Context, ws, task, id string) (Selection, error) {
+	return s.selectFile(ctx, ws, task, id, "")
+}
+
+func (s *Service) SelectRevision(ctx context.Context, ws, task, id, revision string) (Selection, error) {
+	if revision == "" {
+		return Selection{}, ErrDenied
+	}
+	return s.selectFile(ctx, ws, task, id, revision)
+}
+
+func (s *Service) selectFile(ctx context.Context, ws, task, id, revision string) (Selection, error) {
 	o, err := s.lock(ws, id)
 	if err != nil {
 		return Selection{}, err
 	}
 	defer o.mu.Unlock()
+	if revision != "" && revision != o.Revision {
+		return Selection{}, ErrDenied
+	}
 	ref, err := s.resolve(ctx, ws, task, o.record, false)
 	if err != nil {
 		return Selection{}, err
