@@ -79,6 +79,7 @@ const WORKSPACE_ROUTES: readonly RoutePattern[] = [
   ["runtimes"],
   ["runtimes", ":id"],
   ["runtimes", ":id", "runtime", ":runtimeId"],
+  ["files"],
   ["docs"],
   ["docs", ":id"],
   ["docs", ":id", "history"],
