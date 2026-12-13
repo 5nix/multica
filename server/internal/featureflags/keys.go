@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	TeamRepos = "team_repos"
 	TeamFiles = "team_files"
 	// TeamQuota exposes a read-only workspace summary for registered subscriptions.
 	TeamQuota = "team_quota"

@@ -74,6 +74,9 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("./use-connect-github", () => ({
   useConnectGitHub: () => ({ connecting: false, connect: mockConnectGitHub, connectedInstallationID: "", reset: vi.fn() }),
 }));
+vi.mock("./team-repositories-section", () => ({
+  TeamRepositoriesSection: ({ source }: { source: string }) => <div>{source}</div>,
+}));
 vi.mock("./repositories-section", () => ({ RepositoriesSection: () => null }));
 vi.mock("./code-vcs", () => ({ VCSConnectionRows: () => <div>VCS rows</div> }));
 // The merge rule editor has its own test on the statuses it offers.
@@ -124,6 +127,12 @@ function connect() {
 }
 
 describe("CodeTab — GitHub", () => {
+  it.each(["owner", "admin", "member"] as const)("gates organization repositories for %s", (role) => {
+    roleRef.current = role;
+    render(<CodeTab />, { wrapper: Wrapper });
+    expect(!!screen.queryByText("organization")).toBe(role !== "member");
+  });
+
   it("offers to connect GitHub through the shared connection action", async () => {
     const user = userEvent.setup();
     render(<CodeTab />, { wrapper: Wrapper });

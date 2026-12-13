@@ -1,3 +1,4 @@
+export type { TeamInstallation, TeamRepositoryChange } from "./team-repos";
 export {
   ACCESS_NOT_ALLOWED_CODE,
   ApiClient,

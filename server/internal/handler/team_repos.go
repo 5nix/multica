@@ -1,0 +1,181 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/multica-ai/multica/server/internal/auth"
+	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/teamrepos"
+)
+
+type TeamRepoAdapter struct {
+	h       *Handler
+	catalog *teamrepos.Synthetic
+	service *teamrepos.Service
+}
+
+func (h *Handler) OpenTeamRepos(raw []byte) error {
+	catalog, err := teamrepos.NewSynthetic(raw)
+	if err != nil {
+		return err
+	}
+	a := &TeamRepoAdapter{h: h, catalog: catalog}
+	a.service = teamrepos.New(a, catalog)
+	h.TeamRepos = a
+	return nil
+}
+
+type repoSessionKey struct{}
+
+func (a *TeamRepoAdapter) Current(ctx context.Context, scope teamrepos.Scope) (teamrepos.Actor, error) {
+	user, ok := ctx.Value(repoSessionKey{}).(teamrepos.Actor)
+	if !ok || user.Workspace != scope.Workspace {
+		return teamrepos.Actor{}, teamrepos.ErrDenied
+	}
+	m, err := a.h.getWorkspaceMember(ctx, user.User, user.Workspace)
+	if err != nil {
+		return teamrepos.Actor{}, teamrepos.ErrDenied
+	}
+	user.Admin = isWorkspaceAdmin(m)
+	user.Member = user.Admin || m.Role == "member"
+	actor, bound, _, ok := a.catalog.Manager(user, scope.InstallationID)
+	if !ok || bound != scope {
+		return teamrepos.Actor{}, teamrepos.ErrDenied
+	}
+	return actor, nil
+}
+
+func (*TeamRepoAdapter) Resolve(context.Context, teamrepos.Claim, teamrepos.Operation) (teamrepos.Binding, error) {
+	return teamrepos.Binding{}, teamrepos.ErrDenied
+}
+
+type repoSettings struct {
+	ID              int64            `json:"id"`
+	Account         string           `json:"account"`
+	Source          teamrepos.Source `json:"source"`
+	All             bool             `json:"all"`
+	InstallationAll bool             `json:"installation_all"`
+	Selected        []int64          `json:"selected"`
+	Version         uint64           `json:"version"`
+}
+
+func teamRepoError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, teamrepos.ErrExpand):
+		writeJSON(w, 409, map[string]string{"error": "installation expansion required", "reason_code": "github_installation_expansion_required"})
+	case errors.Is(err, teamrepos.ErrStale):
+		writeError(w, 409, "repository settings changed")
+	case errors.Is(err, teamrepos.ErrCursor):
+		writeError(w, 400, "invalid cursor")
+	default:
+		writeError(w, 404, "installation or repository not found")
+	}
+}
+
+func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	a := h.TeamRepos
+	if a == nil || !h.FeatureFlags.IsEnabled(r.Context(), featureflags.TeamRepos, false) {
+		http.NotFound(w, r)
+		return
+	}
+	raw, _ := sessionTokenFromRequest(r)
+	claims, err := auth.ParseSessionToken(raw)
+	sub, _ := claims["sub"].(string)
+	sid, _ := claims["sid"].(string)
+	if err != nil || sub == "" || sub != r.Header.Get("X-User-ID") || strings.TrimSpace(sid) == "" || auth.SessionExpiry(claims).IsZero() || r.Header.Get("X-Actor-Source") != "" || middleware.IsPersonalAccessToken(r.Context()) {
+		writeError(w, 403, "user session required")
+		return
+	}
+	ws := h.resolveWorkspaceID(r)
+	if explicit := r.Header.Get("X-Workspace-ID"); explicit != "" && explicit != ws {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	m, ok := h.requireWorkspaceMember(w, r, ws, "workspace not found")
+	if !ok {
+		return
+	}
+	if !isWorkspaceAdmin(m) && m.Role != "member" {
+		writeError(w, 403, "workspace member required")
+		return
+	}
+	user := teamrepos.Actor{Workspace: uuidToString(m.WorkspaceID), User: uuidToString(m.UserID), Session: sid, Member: true, Admin: isWorkspaceAdmin(m)}
+	ctx := context.WithValue(r.Context(), repoSessionKey{}, user)
+	param := chi.URLParam(r, "installationId")
+	if param == "" && r.Method == http.MethodGet {
+		list := []repoSettings{}
+		for _, id := range a.catalog.IDs() {
+			_, scope, account, ok := a.catalog.Manager(user, id)
+			if !ok {
+				continue
+			}
+			policy, installation, err := a.service.Settings(ctx, scope)
+			if err != nil {
+				teamRepoError(w, err)
+				return
+			}
+			list = append(list, repoSettings{ID: id, Account: account, Source: scope.Source, All: policy.All, InstallationAll: installation.All, Selected: append([]int64{}, policy.Selected...), Version: policy.Version})
+		}
+		writeJSON(w, 200, map[string]any{"installations": list})
+		return
+	}
+	id, err := strconv.ParseInt(param, 10, 64)
+	_, scope, _, ok := a.catalog.Manager(user, id)
+	if err != nil || strconv.FormatInt(id, 10) != param || !ok {
+		teamRepoError(w, teamrepos.ErrDenied)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		q := r.URL.Query()
+		page, next, err := a.service.Search(ctx, scope, q.Get("q"), q.Get("cursor"))
+		if err != nil {
+			teamRepoError(w, err)
+			return
+		}
+		repos := make([]teamrepos.Candidate, 0, len(page))
+		for _, repo := range page {
+			repos = append(repos, teamrepos.Candidate{ID: repo.ID, Name: repo.Name})
+		}
+		writeJSON(w, 200, map[string]any{"repositories": repos, "next_cursor": next})
+	case http.MethodPut:
+		var body struct {
+			Version *uint64          `json:"version"`
+			Change  teamrepos.Change `json:"change"`
+			IDs     []int64          `json:"ids"`
+		}
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		d.DisallowUnknownFields()
+		if d.Decode(&body) != nil || d.Decode(new(any)) != io.EOF || body.Version == nil ||
+			(body.Change != teamrepos.Select && body.Change != teamrepos.Enable && body.Change != teamrepos.Disable) ||
+			(body.Change == teamrepos.Select) != (body.IDs != nil) {
+			writeError(w, 400, "invalid repository change")
+			return
+		}
+		token, err := a.service.Begin(ctx, scope, *body.Version, body.Change, body.IDs)
+		if errors.Is(err, teamrepos.ErrExpand) {
+			// The local catalog has no external consent flow. Consume the pending intent.
+			if cancelErr := a.service.Finish(ctx, scope, token, false); cancelErr != nil {
+				err = cancelErr
+			}
+		} else if err == nil {
+			err = a.service.Finish(ctx, scope, token, true)
+		}
+		if err != nil {
+			teamRepoError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}

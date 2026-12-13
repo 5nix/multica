@@ -342,6 +342,7 @@ import type {
 import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug } from "../platform/workspace-storage";
+import { parseTeamInstallations, parseTeamRepositories, type TeamRepositoryChange } from "./team-repos";
 import { TeamFileListSchema, TeamFileSchema, teamFilesPath, type TeamFile, type TeamFileScope } from "./team-files";
 import { parseWithFallback } from "./schema";
 import { parseTeamQuota, parseTeamQuotaUsage } from "../runtimes/team-quota-schema";
@@ -4730,6 +4731,28 @@ export class ApiClient {
       { logs: [], clients: [], has_more: false },
       { endpoint: "GET /api/mcp/logs" },
     ) as ListMcpCallLogsResponse;
+  }
+
+  async listTeamInstallations(workspaceId: string) {
+    return parseTeamInstallations(await this.fetch<unknown>("/api/team/v1/repositories", {
+      headers: workspaceHeader({ workspaceId }),
+    }));
+  }
+
+  async listTeamRepositories(workspaceId: string, installationId: number, q = "", cursor = "") {
+    const query = new URLSearchParams({ q, cursor });
+    return parseTeamRepositories(await this.fetch<unknown>(
+      `/api/team/v1/repositories/${installationId}?${query}`,
+      { headers: workspaceHeader({ workspaceId }) },
+    ));
+  }
+
+  async updateTeamRepositories(workspaceId: string, installationId: number, input: TeamRepositoryChange) {
+    await this.fetch<void>(`/api/team/v1/repositories/${installationId}`, {
+      method: "PUT",
+      headers: workspaceHeader({ workspaceId }),
+      body: JSON.stringify(input),
+    });
   }
 
   // Team Files

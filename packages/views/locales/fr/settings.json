@@ -1508,6 +1508,19 @@
     "toast_disconnect_failed": "La déconnexion a échoué",
     "bot_token_label": "Jeton du bot"
   },
+  "team_repos": {
+    "personal": "Dépôts personnels",
+    "organization": "Dépôts de l’organisation",
+    "mock": "Simulation locale d’une installation de GitHub App",
+    "all": "Tous les dépôts",
+    "search": "Rechercher des dépôts",
+    "include": "Inclut les dépôts actuels et futurs de ce compte.",
+    "restore": "Enregistrez pour rétablir les dépôts encore accessibles de votre sélection précédente.",
+    "expand": "Pour activer cette option, autorisez la GitHub App à accéder à tous les dépôts de ce compte.",
+    "failed": "Impossible de charger les droits d’accès aux dépôts.",
+    "retry": "Réessayer",
+    "changed": "Les droits ou la sélection ont changé. Vérifiez les paramètres et réessayez."
+  },
   "repositories": {
     "section_title": "Dépôts",
     "description": "Les agents peuvent utiliser ces dépôts pour travailler sur le code.",

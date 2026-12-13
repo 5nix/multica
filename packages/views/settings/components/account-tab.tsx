@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { useAuthStore } from "@multica/core/auth";
 import { api } from "@multica/core/api";
 import { AvatarUploadControl } from "../../common/avatar-upload-control";
+import { TeamRepositoriesSection } from "./team-repositories-section";
 import { useT } from "../../i18n";
 import { DeleteAccountDialog } from "./delete-account-dialog";
 import { GitIdentitySection } from "./git-identity-section";
@@ -194,6 +195,8 @@ export function AccountTab() {
       </SettingsSection>
 
       <GitIdentitySection />
+
+      <TeamRepositoriesSection source="personal" />
 
       <SettingsSection title={t(($) => $.workspace.danger_zone)}>
         <SettingsCard>

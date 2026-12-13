@@ -1508,6 +1508,19 @@
     "toast_disconnect_failed": "Disconnect failed",
     "bot_token_label": "Bot token"
   },
+  "team_repos": {
+    "personal": "Personal repositories",
+    "organization": "Organization repositories",
+    "mock": "Local simulation of a GitHub App installation",
+    "all": "All repositories",
+    "search": "Search repositories",
+    "include": "Includes current and future repositories owned by this account.",
+    "restore": "Save to restore your previous selections that are still accessible.",
+    "expand": "To enable all repositories, grant the GitHub App access to all repositories for this account.",
+    "failed": "Could not load repository access.",
+    "retry": "Retry",
+    "changed": "Access or selections changed. Check the latest settings and try again."
+  },
   "repositories": {
     "section_title": "Repositories",
     "description": "Agents can use these repositories to work on code.",

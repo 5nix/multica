@@ -1508,6 +1508,19 @@
     "toast_disconnect_failed": "Falha ao desconectar",
     "bot_token_label": "Token do bot"
   },
+  "team_repos": {
+    "personal": "Repositórios pessoais",
+    "organization": "Repositórios da organização",
+    "mock": "Simulação local de uma instalação do GitHub App",
+    "all": "Todos os repositórios",
+    "search": "Pesquisar repositórios",
+    "include": "Inclui os repositórios atuais e futuros desta conta.",
+    "restore": "Salve para restaurar os repositórios da seleção anterior que ainda estão acessíveis.",
+    "expand": "Para ativar, conceda ao GitHub App acesso a todos os repositórios desta conta.",
+    "failed": "Não foi possível carregar as permissões dos repositórios.",
+    "retry": "Tentar novamente",
+    "changed": "As permissões ou a seleção mudaram. Confira as configurações e tente novamente."
+  },
   "repositories": {
     "section_title": "Repositórios",
     "description": "Os agentes podem usar estes repositórios para trabalhar no código.",

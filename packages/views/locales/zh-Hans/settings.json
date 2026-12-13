@@ -1497,6 +1497,19 @@
     "toast_disconnect_failed": "断开失败",
     "bot_token_label": "机器人 token"
   },
+  "team_repos": {
+    "personal": "个人仓库",
+    "organization": "组织仓库",
+    "mock": "本地模拟安装 GitHub App",
+    "all": "全部仓库",
+    "search": "搜索仓库",
+    "include": "包含此账号拥有的现有仓库和以后新建的仓库。",
+    "restore": "保存后将恢复上次手选且仍有权限的仓库。",
+    "expand": "要开启全部仓库，请先将此账号的 GitHub App 安装权限扩大到全部仓库。",
+    "failed": "无法加载仓库权限。",
+    "retry": "重试",
+    "changed": "权限或选择已变更，请核对最新设置后重试。"
+  },
   "repositories": {
     "section_title": "代码仓库",
     "description": "智能体可使用这些仓库处理代码。",

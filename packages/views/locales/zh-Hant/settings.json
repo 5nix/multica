@@ -1497,6 +1497,19 @@
     "toast_disconnect_failed": "斷開失敗",
     "bot_token_label": "機器人 token"
   },
+  "team_repos": {
+    "personal": "個人儲存庫",
+    "organization": "組織儲存庫",
+    "mock": "本機模擬安裝 GitHub App",
+    "all": "所有儲存庫",
+    "search": "搜尋儲存庫",
+    "include": "包含此帳號擁有的現有及日後新增的儲存庫。",
+    "restore": "儲存後將還原上次手動選取且仍有權限的儲存庫。",
+    "expand": "請先將此帳號的 GitHub App 安裝權限擴大至所有儲存庫。",
+    "failed": "無法載入儲存庫權限。",
+    "retry": "重試",
+    "changed": "權限或選取項目已變更，請確認最新設定後重試。"
+  },
   "repositories": {
     "section_title": "程式碼倉庫",
     "description": "AI 代理可使用這些倉庫處理程式碼。",

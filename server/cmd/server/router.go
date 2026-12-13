@@ -2872,6 +2872,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			})
 
 			r.Get("/api/team/v1/quota", h.GetTeamQuota)
+			r.Get("/api/team/v1/repositories", h.TeamRepoRequest)
+			r.Get("/api/team/v1/repositories/{installationId}", h.TeamRepoRequest)
+			r.Put("/api/team/v1/repositories/{installationId}", h.TeamRepoRequest)
 			r.Get("/api/team/v1/files", h.TeamFileRequest)
 			r.Post("/api/team/v1/files", h.TeamFileRequest)
 			r.Get("/api/team/v1/files/{fileId}", h.TeamFileRequest)

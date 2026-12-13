@@ -161,6 +161,7 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	config.VCSIntegrationAvailable = h.cfg.VCSIntegrationEnabled
 	config.ThemeStoreEnabled = h.ThemeStore != nil
 	config.FeatureFlags = featureflags.EvaluateFrontendPublicFlags(r.Context(), h.FeatureFlags)
+	config.FeatureFlags[featureflags.TeamRepos] = h.TeamRepos != nil && h.FeatureFlags.IsEnabled(r.Context(), featureflags.TeamRepos, false)
 	config.FeatureFlags[featureflags.TeamFiles] = h.TeamFiles != nil && h.FeatureFlags.IsEnabled(r.Context(), featureflags.TeamFiles, false)
 	config.FeatureFlags[WorkspaceGuestsConfigKey] = h.guestsReleased(r.Context())
 	// Only surface the build version on self-hosted deployments. The managed

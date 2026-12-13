@@ -229,6 +229,7 @@ type RuntimeRecoveryNotifier interface {
 }
 
 type Handler struct {
+	TeamRepos              *TeamRepoAdapter
 	TeamFiles              *teamfiles.Service
 	TeamQuota              *teamquota.Registry
 	InboxReads             *inboxread.Guard
