@@ -1,6 +1,7 @@
 package teamrepos
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Catalog exposes trusted server registrations to the settings handler.
@@ -117,10 +119,56 @@ func (c *GitHubCatalog) get(ctx context.Context, path, token string, dst any) er
 	}
 	const limit = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(data) > limit || json.Unmarshal(data, dst) != nil {
+	if err != nil || len(data) > limit || !unambiguousJSON(data) || json.Unmarshal(data, dst) != nil {
 		return ErrUnavailable
 	}
 	return nil
+}
+
+// encoding/json otherwise merges duplicate fields, including case variants.
+func unambiguousJSON(data []byte) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	var value func(int) bool
+	value = func(depth int) bool {
+		if depth > 64 {
+			return false
+		}
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch tok {
+		case json.Delim('{'):
+			keys := make(map[string]bool)
+			for d.More() {
+				k, err := d.Token()
+				key, ok := k.(string)
+				if err != nil || !ok {
+					return false
+				}
+				key = strings.ToUpper(key)
+				if keys[key] || !value(depth+1) {
+					return false
+				}
+				keys[key] = true
+			}
+		case json.Delim('['):
+			for d.More() {
+				if !value(depth + 1) {
+					return false
+				}
+			}
+		default:
+			return true
+		}
+		_, err = d.Token()
+		return err == nil
+	}
+	return value(0)
 }
 
 type githubAccount struct {
@@ -240,19 +288,32 @@ func (c *GitHubCatalog) Installation(ctx context.Context, p Principal) (Installa
 
 func (*GitHubCatalog) Write(context.Context, Binding, Operation) error { return ErrDenied }
 
-// walk uses only the installation-scoped listing. A public repository may be
-// visible to a user even when it is outside the selected installation.
-func (c *GitHubCatalog) walk(ctx context.Context, p Principal, page int, visit func(Repository), done func() bool) (string, error) {
-	_, token, err := c.verify(ctx, p)
+func (c *GitHubCatalog) access(ctx context.Context, p Principal) (Installation, string, error) {
+	i, token, err := c.verify(ctx, p)
 	if err != nil {
-		return "", err
+		return Installation{}, "", err
 	}
-	path := "/user/installations/" + strconv.FormatInt(p.InstallationID, 10) + "/repositories"
 	if p.Source == Organization {
 		token, err = c.tokens.InstallationToken(ctx, c.entries[p.InstallationID])
 		if err != nil {
-			return "", tokenError(err)
+			return Installation{}, "", tokenError(err)
 		}
+	}
+	return i, token, nil
+}
+
+func (c *GitHubCatalog) walk(ctx context.Context, p Principal, page int, visit func(Repository), done func() bool) (string, error) {
+	_, token, err := c.access(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	return c.walkWithToken(ctx, p, token, page, visit, done)
+}
+
+// A public repository may be visible outside the selected installation.
+func (c *GitHubCatalog) walkWithToken(ctx context.Context, p Principal, token string, page int, visit func(Repository), done func() bool) (string, error) {
+	path := "/user/installations/" + strconv.FormatInt(p.InstallationID, 10) + "/repositories"
+	if p.Source == Organization {
 		path = "/installation/repositories"
 	}
 	seen := make(map[int64]bool)
@@ -266,7 +327,7 @@ func (c *GitHubCatalog) walk(ctx context.Context, p Principal, page int, visit f
 				Owner githubAccount
 			}
 		}
-		if err = c.get(ctx, paged(path, page), token, &list); err != nil {
+		if err := c.get(ctx, paged(path, page), token, &list); err != nil {
 			return "", err
 		}
 		more, err := checkPage(list.Total, len(list.Repositories), page)
@@ -319,8 +380,16 @@ func (c *GitHubCatalog) Repository(ctx context.Context, p Principal, id int64, o
 	if op != Read || !validID(id) {
 		return Repository{}, ErrDenied
 	}
+	_, token, err := c.access(ctx, p)
+	if err != nil {
+		return Repository{}, err
+	}
+	return c.repositoryWithToken(ctx, p, id, token)
+}
+
+func (c *GitHubCatalog) repositoryWithToken(ctx context.Context, p Principal, id int64, token string) (Repository, error) {
 	var match Repository
-	_, err := c.walk(ctx, p, 1, func(r Repository) {
+	_, err := c.walkWithToken(ctx, p, token, 1, func(r Repository) {
 		if r.ID == id {
 			match = r
 		}

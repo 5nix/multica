@@ -34,9 +34,10 @@ type authorization struct {
 	Binding
 	principal      Principal
 	grant, version uint64
+	all            bool
 }
 
-func (s *Service) authorize(ctx context.Context, claim Claim, id int64, op Operation) (authorization, error) {
+func (s *Service) resolveAuthorization(ctx context.Context, claim Claim, id int64, op Operation) (authorization, error) {
 	if claim.Workspace == "" || claim.Task == "" || claim.Project == "" || claim.Agent == "" || claim.Runtime == "" || claim.Generation == 0 || id <= 0 {
 		return authorization{}, ErrDenied
 	}
@@ -59,24 +60,41 @@ func (s *Service) authorize(ctx context.Context, claim Claim, id int64, op Opera
 	if !v.All && !slices.Contains(v.Selected, id) {
 		return authorization{}, ErrDenied
 	}
-	installation, err := s.installation(ctx, p)
+	return authorization{Binding: b, principal: p, grant: gen, version: v.Version, all: v.All}, nil
+}
+
+func (s *Service) confirm(ctx context.Context, a authorization) error {
+	current, err := s.identity.Resolve(ctx, a.Claim, a.Operation)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current != a.Binding || s.closed || s.policies[a.principal].Version != a.version || s.grants[a.principal] != (grantGeneration{version: a.grant}) {
+		return ErrDenied
+	}
+	return ctx.Err()
+}
+
+func (s *Service) authorize(ctx context.Context, claim Claim, id int64, op Operation) (authorization, error) {
+	a, err := s.resolveAuthorization(ctx, claim, id, op)
 	if err != nil {
 		return authorization{}, err
 	}
-	if v.All && !installation.All {
-		return authorization{}, ErrDenied
-	}
-	if err = s.check(ctx, p, id, op); err != nil {
-		return authorization{}, err
-	}
-	current, err := s.identity.Resolve(ctx, claim, op)
+	installation, err := s.installation(ctx, a.principal)
 	if err != nil {
 		return authorization{}, err
 	}
-	if current != b || s.snapshot(p).Version != v.Version || !s.currentGrant(p, gen) {
+	if a.all && !installation.All {
 		return authorization{}, ErrDenied
 	}
-	return authorization{Binding: b, principal: p, grant: gen, version: v.Version}, nil
+	if err = s.check(ctx, a.principal, id, op); err != nil {
+		return authorization{}, err
+	}
+	if err = s.confirm(ctx, a); err != nil {
+		return authorization{}, err
+	}
+	return a, nil
 }
 
 // CheckRead must run before every mount, remount, handoff and proxy read.
