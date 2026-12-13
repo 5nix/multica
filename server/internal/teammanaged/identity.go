@@ -1,0 +1,222 @@
+package teammanaged
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/multica-ai/multica/server/internal/util"
+)
+
+type Claim struct {
+	Workspace, Task, Runtime, Owner, Daemon, Provider string
+	Generation                                        uint64
+}
+
+const (
+	machineProtocol = "multica/machine-challenge/v1\x00"
+	proofLifetime   = 30 * time.Second
+	maxProofs       = 1024
+)
+
+var errProof = errors.New("invalid or expired machine proof")
+
+func validLabel(s string) bool {
+	return len(s) > 0 && len(s) <= 256 && utf8.ValidString(s) && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func (c Claim) valid() bool {
+	for _, s := range []string{c.Workspace, c.Task, c.Runtime, c.Owner} {
+		if len(s) != 36 {
+			return false
+		}
+		id, err := util.ParseUUID(s)
+		if err != nil || id.Bytes == [16]byte{} || util.UUIDToString(id) != s {
+			return false
+		}
+	}
+	return validLabel(c.Daemon) && validLabel(c.Provider) && c.Generation != 0
+}
+
+func transcript(environment string, c Claim, n [32]byte) []byte {
+	b := []byte(machineProtocol)
+	for _, field := range []string{environment, c.Workspace, c.Task, c.Runtime, c.Owner, c.Daemon, c.Provider} {
+		b = binary.BigEndian.AppendUint16(b, uint16(len(field)))
+		b = append(b, field...)
+	}
+	b = binary.BigEndian.AppendUint64(b, c.Generation)
+	return append(b, n[:]...)
+}
+
+// SignChallenge takes the local environment and independently expected assignment.
+func SignChallenge(key ed25519.PrivateKey, environment string, c Claim, n [32]byte) ([]byte, error) {
+	if len(key) != ed25519.PrivateKeySize || !validLabel(environment) || !c.valid() || n == [32]byte{} {
+		return nil, errProof
+	}
+	return ed25519.Sign(key, transcript(environment, c, n)), nil
+}
+
+type Identity struct{ issuer *issuer }
+
+type issuer struct {
+	environment string
+	registered  func(Claim) (ed25519.PublicKey, bool)
+	isolated    func(Claim) bool
+	mu          sync.Mutex
+	revision    uint64
+	proofs      map[[32]byte]*proof
+}
+
+type proofState uint8
+
+const (
+	pending proofState = iota
+	checking
+	granted
+)
+
+type proof struct {
+	claim   Claim
+	key     [ed25519.PublicKeySize]byte
+	expires time.Time
+	state   proofState
+	permit  *Permit
+}
+
+// Permit is an opaque process-local handle. Copies have no authority.
+type Permit struct {
+	issuer *issuer
+	nonce  [32]byte
+}
+
+// NewIdentity is a trust boundary. registered must resolve a pre-enrolled key
+// and check the current assignment and generation. isolated must independently
+// inspect live isolation. Both checks must be concurrency-safe and repeatable.
+func NewIdentity(environment string, registered func(Claim) (ed25519.PublicKey, bool), isolated func(Claim) bool) (*Identity, error) {
+	if !validLabel(environment) || registered == nil || isolated == nil {
+		return nil, errProof
+	}
+	return &Identity{&issuer{environment: environment, registered: registered, isolated: isolated, proofs: make(map[[32]byte]*proof)}}, nil
+}
+
+func (i *Identity) Challenge(c Claim) ([32]byte, error) {
+	var n [32]byte
+	if i == nil || i.issuer == nil || !c.valid() {
+		return n, errProof
+	}
+	a := i.issuer
+	a.mu.Lock()
+	revision := a.revision
+	a.mu.Unlock()
+	key, ok := a.registered(c)
+	if !ok || len(key) != ed25519.PublicKeySize || [32]byte(key) == [32]byte{} {
+		return n, errProof
+	}
+	rand.Read(n[:])
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	for nonce, r := range a.proofs {
+		if !now.Before(r.expires) {
+			delete(a.proofs, nonce)
+		}
+	}
+	if revision != a.revision || n == [32]byte{} || a.proofs[n] != nil || len(a.proofs) >= maxProofs {
+		return [32]byte{}, errProof
+	}
+	a.proofs[n] = &proof{claim: c, key: [32]byte(key), expires: now.Add(proofLifetime)}
+	return n, nil
+}
+
+// Verify consumes the challenge before calling external checks. A failed
+// attempt requires a fresh challenge, including after an interrupted check.
+func (i *Identity) Verify(c Claim, n [32]byte, signature []byte) (*Permit, error) {
+	if i == nil || i.issuer == nil {
+		return nil, errProof
+	}
+	a := i.issuer
+	a.mu.Lock()
+	r := a.proofs[n]
+	if r == nil || r.state != pending || !time.Now().Before(r.expires) {
+		a.mu.Unlock()
+		return nil, errProof
+	}
+	r.state = checking
+	a.mu.Unlock()
+	ok := r.claim == c && ed25519.Verify(r.key[:], transcript(a.environment, c, n), signature) && a.authorized(r)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.proofs[n] != r {
+		return nil, errProof
+	}
+	if !ok || !time.Now().Before(r.expires) {
+		delete(a.proofs, n)
+		return nil, errProof
+	}
+	r.state = granted
+	r.permit = &Permit{issuer: a, nonce: n}
+	return r.permit, nil
+}
+
+func (a *issuer) authorized(r *proof) bool {
+	current := func() bool {
+		key, ok := a.registered(r.claim)
+		return ok && bytes.Equal(key, r.key[:])
+	}
+	// The assignment can change while the local isolation check is running.
+	return current() && a.isolated(r.claim) && current()
+}
+
+// Valid pins the permit to this trusted issuer.
+func (i *Identity) Valid(p *Permit, c Claim) bool {
+	return i != nil && p != nil && i.issuer == p.issuer && p.Valid(c)
+}
+
+func (p *Permit) Valid(c Claim) bool {
+	if p == nil || p.issuer == nil {
+		return false
+	}
+	a, n := p.issuer, p.nonce
+	a.mu.Lock()
+	r := a.proofs[n]
+	if r == nil || r.state != granted || r.permit != p || r.claim != c || !time.Now().Before(r.expires) {
+		a.mu.Unlock()
+		return false
+	}
+	a.mu.Unlock()
+	ok := a.authorized(r)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.proofs[n] != r {
+		return false
+	}
+	if !ok || !time.Now().Before(r.expires) {
+		delete(a.proofs, n)
+		return false
+	}
+	return true
+}
+
+// Revoke invalidates outstanding challenges and permits. Withdraw the
+// registration first to prevent new challenges for the same machine.
+func (i *Identity) Revoke(owner, daemon string) {
+	if i == nil || i.issuer == nil {
+		return
+	}
+	a := i.issuer
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.revision++
+	for n, r := range a.proofs {
+		if strings.EqualFold(r.claim.Owner, owner) && r.claim.Daemon == daemon {
+			delete(a.proofs, n)
+		}
+	}
+}
