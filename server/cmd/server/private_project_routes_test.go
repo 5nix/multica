@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,13 +16,17 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/service"
 	dbfx "github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/featureflag"
 )
 
 // A route parameter is keyed by the literal path segment before it and its
@@ -37,6 +42,7 @@ type privateRouteResolver func(f *privateRouteFixture, caller string) string
 // caller's own, like a notification. Every route declaring one of these is
 // probed by TestEveryRouteByProjectObjectIDHidesPrivateProjects.
 var projectScopedRouteParams = map[string]privateRouteResolver{
+	"team/v1/files/{fileId}":           func(f *privateRouteFixture, _ string) string { return f.teamFile() },
 	"projects/{id}":                    func(f *privateRouteFixture, _ string) string { return f.projectID },
 	"resources/{resourceId}":           func(f *privateRouteFixture, _ string) string { return f.projectResource() },
 	"issue-views/{id}":                 func(f *privateRouteFixture, _ string) string { return f.projectView() },
@@ -64,46 +70,54 @@ var projectScopedRouteParams = map[string]privateRouteResolver{
 // declares it.
 type outsideProjectParam struct {
 	why   string
-	value func(f *privateRouteFixture) string
+	value privateRouteResolver
 }
 
 // routeParamsOutsideProjects lists every other route parameter with the reason
 // it cannot name a private project's object. A route declaring only these is
 // not probed.
 var routeParamsOutsideProjects = map[string]outsideProjectParam{
-	"workspaces/{id}":                {why: "the workspace itself"},
-	"members/{memberId}":             {why: "a workspace membership"},
-	"invitations/{id}":               {why: "the caller's own workspace invitation"},
-	"invitations/{invitationId}":     {why: "a workspace invitation"},
-	"share-links/{code}":             {why: "a workspace join link"},
-	"share-links/{linkId}":           {why: "a workspace join link"},
-	"tokens/{id}":                    {why: "the caller's own access token"},
-	"grants/{id}":                    {why: "the caller's own MCP OAuth grant"},
-	"checkout-sessions/{sessionId}":  {why: "a billing checkout"},
-	"themes/{themeId}":               {why: "a theme store entry"},
-	"screenshots/{mode}":             {why: "a theme screenshot variant"},
-	"avatars/{sig}":                  {why: "a signed avatar URL"},
-	"plugin-surfaces/{token}":        {why: "a signed plugin surface URL"},
-	"runtimes/{runtimeId}":           {why: "a workspace runtime; its runs are listed, not fetched through it"},
-	"update/{updateId}":              {why: "a runtime update request"},
-	"models/{requestId}":             {why: "a runtime model-list request"},
-	"local-skills/{requestId}":       {why: "a runtime local-skill request"},
-	"import/{requestId}":             {why: "a runtime local-skill import request"},
-	"runtime-profiles/{profileId}":   {why: "a workspace runtime profile"},
-	"agents/{id}":                    {why: "a workspace agent; its runs are listed, not fetched through it"},
-	"pinned-agents/{agentId}":        {why: "the caller's pinned agent"},
-	"skills/{id}":                    {why: "a workspace skill"},
-	"skills/{skillId}":               {why: "a workspace skill"},
-	"files/{fileId}":                 {why: "a skill file"},
+	"workspaces/{id}":               {why: "the workspace itself"},
+	"members/{memberId}":            {why: "a workspace membership"},
+	"invitations/{id}":              {why: "the caller's own workspace invitation"},
+	"invitations/{invitationId}":    {why: "a workspace invitation"},
+	"share-links/{code}":            {why: "a workspace join link"},
+	"share-links/{linkId}":          {why: "a workspace join link"},
+	"tokens/{id}":                   {why: "the caller's own access token"},
+	"grants/{id}":                   {why: "the caller's own MCP OAuth grant"},
+	"checkout-sessions/{sessionId}": {why: "a billing checkout"},
+	"themes/{themeId}":              {why: "a theme store entry"},
+	"screenshots/{mode}":            {why: "a theme screenshot variant"},
+	"avatars/{sig}":                 {why: "a signed avatar URL"},
+	"plugin-surfaces/{token}":       {why: "a signed plugin surface URL"},
+	"runtimes/{runtimeId}":          {why: "a workspace runtime; its runs are listed, not fetched through it"},
+	"update/{updateId}":             {why: "a runtime update request"},
+	"models/{requestId}":            {why: "a runtime model-list request"},
+	"local-skills/{requestId}":      {why: "a runtime local-skill request"},
+	"import/{requestId}":            {why: "a runtime local-skill import request"},
+	"runtime-profiles/{profileId}":  {why: "a workspace runtime profile"},
+	"agents/{id}":                   {why: "a workspace agent; its runs are listed, not fetched through it"},
+	"pinned-agents/{agentId}":       {why: "the caller's pinned agent"},
+	"skills/{id}":                   {why: "a workspace skill"},
+	"skills/{skillId}":              {why: "a workspace skill"},
+	"skills/{id}/files/{fileId}":    {why: "a skill file"},
+	"agents/{agentId}":              {why: "a workspace agent's fallback configuration or reviewed template"},
+	"github/{installationId}":       {why: "a GitHub installation for account authorization"},
+	"github/{action}":               {why: "an installation authorization operation"},
+	"repositories/{installationId}": {why: "a GitHub installation for repository selection"},
+
+	"files/{fileId}/tasks/{taskId}":                {why: "the caller's active personal chat run, which excludes project chats and issues", value: (*privateRouteFixture).personalTask},
+	"repositories/{installationId}/tasks/{taskId}": {why: "the caller's active personal chat run, which excludes project chats and issues"},
+
 	"versions/{version}":             {why: "a skill version"},
 	"mcp-servers/{serverId}":         {why: "a workspace MCP server"},
 	"squads/{id}":                    {why: "a workspace squad"},
 	"labels/{id}":                    {why: "a workspace label"},
-	"labels/{labelId}":               {why: "a workspace label", value: func(f *privateRouteFixture) string { return f.shared.labelID }},
+	"labels/{labelId}":               {why: "a workspace label", value: func(f *privateRouteFixture, _ string) string { return f.shared.labelID }},
 	"properties/{id}":                {why: "a workspace issue property definition"},
-	"properties/{propertyId}":        {why: "a workspace issue property definition", value: func(f *privateRouteFixture) string { return f.shared.propertyID }},
+	"properties/{propertyId}":        {why: "a workspace issue property definition", value: func(f *privateRouteFixture, _ string) string { return f.shared.propertyID }},
 	"quick-actions/{id}":             {why: "a workspace quick action"},
-	"quick-actions/{quickActionId}":  {why: "a workspace quick action", value: func(f *privateRouteFixture) string { return f.shared.quickActionID }},
+	"quick-actions/{quickActionId}":  {why: "a workspace quick action", value: func(f *privateRouteFixture, _ string) string { return f.shared.quickActionID }},
 	"issue-statuses/{id}":            {why: "a workspace issue status"},
 	"issue-workflows/{id}":           {why: "a workspace workflow; the projects using it are filtered out of its payload"},
 	"handoffs/{status}":              {why: "a workflow handoff status key"},
@@ -112,10 +126,10 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"doc-folders/{id}":               {why: "a workspace folder of docs"},
 	"comments/{docCommentId}":        {why: "a discussion on a workspace doc"},
 	"versions/{number}":              {why: "a version of a workspace doc; the run that wrote it is recorded by id only"},
-	"metadata/{key}":                 {why: "a metadata key", value: func(*privateRouteFixture) string { return "route-probe" }},
-	"system-wakeups/{rule}":          {why: "a system wakeup rule name", value: func(*privateRouteFixture) string { return "child_done" }},
-	"members/{userId}":               {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
-	"collaborators/{userId}":         {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
+	"metadata/{key}":                 {why: "a metadata key", value: func(*privateRouteFixture, string) string { return "route-probe" }},
+	"system-wakeups/{rule}":          {why: "a system wakeup rule name", value: func(*privateRouteFixture, string) string { return "child_done" }},
+	"members/{userId}":               {why: "a user", value: func(f *privateRouteFixture, _ string) string { return f.fx.UserID }},
+	"collaborators/{userId}":         {why: "a user", value: func(f *privateRouteFixture, _ string) string { return f.fx.UserID }},
 	"sessions/{sessionId}":           {why: "a chat or agent-builder session, which only its creator reaches; a hidden project drops out of its runs' context instead"},
 	"queued-tasks/{taskId}":          {why: "a run of the caller's own chat session"},
 	"draft-restores/{restoreId}":     {why: "a draft of the caller's own chat session"},
@@ -157,11 +171,20 @@ var privateProjectRoutesNotProbed = map[string]string{
 // get past: body is its JSON body, and params override a parameter's default
 // object with a more specific one.
 type privateRouteRequest struct {
-	body   func(f *privateRouteFixture, caller string) string
-	params map[string]privateRouteResolver
+	wantStatus int
+	body       func(f *privateRouteFixture, caller string) string
+	params     map[string]privateRouteResolver
 }
 
 var privateProjectRouteRequests = map[string]privateRouteRequest{
+	"GET /api/team/v1/tasks/{taskId}/fallback": {wantStatus: http.StatusOK, params: map[string]privateRouteResolver{
+		"tasks/{taskId}": func(f *privateRouteFixture, _ string) string { return f.fallbackRun() },
+	}},
+	"GET /api/team/v1/files/{fileId}":                {wantStatus: http.StatusOK},
+	"PATCH /api/team/v1/files/{fileId}":              {wantStatus: http.StatusOK, body: func(*privateRouteFixture, string) string { return `{"kind":"personal"}` }},
+	"DELETE /api/team/v1/files/{fileId}":             {wantStatus: http.StatusNoContent},
+	"GET /api/team/v1/files/{fileId}/tasks":          {wantStatus: http.StatusOK},
+	"PUT /api/team/v1/files/{fileId}/tasks/{taskId}": {wantStatus: http.StatusNoContent, body: (*privateRouteFixture).fileSelection},
 	"POST /api/issues/{id}/labels": {body: func(f *privateRouteFixture, _ string) string {
 		return fmt.Sprintf(`{"label_id":%q}`, f.shared.labelID)
 	}},
@@ -178,7 +201,10 @@ var privateProjectRouteRequests = map[string]privateRouteRequest{
 }
 
 type privateRouteShared struct {
-	insiderID                          string
+	router                             http.Handler
+	handler                            *handler.Handler
+	insiderToken, outsiderToken        string
+	insiderID, outsiderID              string
 	agentID, runtimeID                 string
 	labelID, propertyID, quickActionID string
 	uploadDir                          string
@@ -415,7 +441,19 @@ func routeParams(pattern string) []routeParamRef {
 			literal = segment
 			continue
 		}
-		params = append(params, routeParamRef{literal, m[1]})
+		// Qualify ambiguous parameters only for the known resource paths.
+		ref := routeParamRef{literal, m[1]}
+		switch {
+		case ref.key() == "files/{fileId}" && strings.HasPrefix(pattern, "/api/team/v1/files/"):
+			ref.segment = "team/v1/files"
+		case ref.key() == "files/{fileId}" && strings.HasPrefix(pattern, "/api/skills/{id}/files/"):
+			ref.segment = "skills/{id}/files"
+		case pattern == "/api/team/v1/files/{fileId}/tasks/{taskId}" && ref.key() == "tasks/{taskId}":
+			ref.segment = "files/{fileId}/tasks"
+		case pattern == "/api/team/v1/repositories/{installationId}/tasks/{taskId}" && ref.key() == "tasks/{taskId}":
+			ref.segment = "repositories/{installationId}/tasks"
+		}
+		params = append(params, ref)
 	}
 	return params
 }
@@ -466,7 +504,7 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 		email := "private-routes-" + uuid.NewString() + "@example.test"
 		id := fx.User(t, name, email)
 		fx.Member(t, fx.WorkspaceID, id, "admin")
-		token, err := generateTestJWT(id, email, name)
+		token, _, err := auth.RenewSessionToken(map[string]any{"sub": id, "email": email, "name": name})
 		if err != nil {
 			t.Fatalf("sign %s token: %v", name, err)
 		}
@@ -475,7 +513,7 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 	insiderID, insiderToken := newAdmin("Private routes insider")
 	outsiderID, outsiderToken := newAdmin("Private routes outsider")
 
-	shared := privateRouteShared{insiderID: insiderID}
+	shared := privateRouteShared{insiderID: insiderID, insiderToken: insiderToken, outsiderID: outsiderID, outsiderToken: outsiderToken}
 	shared.runtimeID = fx.Runtime(t, "Private routes runtime", dbfx.Cols{"owner_id": insiderID})
 	// Anyone in the workspace may invoke the agent, so only visibility can
 	// stop the outsider from starting its runs.
@@ -496,7 +534,15 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "")
 	shared.uploadDir = t.TempDir()
 	t.Setenv("LOCAL_UPLOAD_DIR", shared.uploadDir)
-	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	flags := featureflag.NewStaticProvider()
+	flags.Set(featureflags.TeamFiles, featureflag.Rule{Default: true})
+	flags.Set(featureflags.TeamFallback, featureflag.Rule{Default: true})
+	router, h := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{FeatureFlags: featureflag.NewService(flags)})
+	if err := h.OpenTeamFiles(filepath.Join(t.TempDir(), "files")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.TeamFiles.Close() })
+	shared.router, shared.handler = router, h
 	call := func(token, method, path, body string) routeAnswer {
 		var req *http.Request
 		switch method {
@@ -534,14 +580,18 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 				}
 				if scoped {
 					existingValues = append(existingValues, resolve(f, caller))
-					missingValues = append(missingValues, uuid.NewString())
+					missingID := uuid.NewString()
+					if p.key() == "team/v1/files/{fileId}" {
+						missingID = rand.Text()
+					}
+					missingValues = append(missingValues, missingID)
 					continue
 				}
 				outside := routeParamsOutsideProjects[p.key()]
 				if outside.value == nil {
 					t.Fatalf("%s declares %s next to a project-scoped parameter; give it a value in routeParamsOutsideProjects", pattern, p.key())
 				}
-				v := outside.value(f)
+				v := outside.value(f, caller)
 				existingValues = append(existingValues, v)
 				missingValues = append(missingValues, v)
 			}
@@ -558,6 +608,9 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 		for i := range existing {
 			hidden.body = strings.ReplaceAll(hidden.body, existing[i], missing[i])
 		}
+		if shape.wantStatus != 0 && hidden.status != http.StatusNotFound {
+			t.Errorf("outsider got %v, want 404", hidden)
+		}
 		if hidden != notFound {
 			t.Errorf("a workspace admin outside the project got %v; an id that does not exist gets %v. Does the handler check the project visibility of the object it loads?", hidden, notFound)
 		}
@@ -566,7 +619,11 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 		// a missing id, or the outsider's answer above proves nothing.
 		existing, missing, body = request(insiderID)
 		insiderNotFound := call(insiderToken, method, routePath(pattern, missing), body)
-		if visible := call(insiderToken, method, routePath(pattern, existing), body); visible == insiderNotFound {
+		visible := call(insiderToken, method, routePath(pattern, existing), body)
+		if shape.wantStatus != 0 && (visible.status != shape.wantStatus || insiderNotFound.status != http.StatusNotFound) {
+			t.Errorf("member got %v for existing and %v for missing, want %d and 404", visible, insiderNotFound, shape.wantStatus)
+		}
+		if visible == insiderNotFound {
 			t.Errorf("a project member got the missing-id answer too, %v: the fixture does not reach the object, or the route needs a request in privateProjectRouteRequests", visible)
 		}
 	}
