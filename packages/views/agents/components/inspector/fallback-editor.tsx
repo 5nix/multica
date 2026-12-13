@@ -11,6 +11,7 @@ import { useReducedMotion } from "@multica/core/appearance";
 import { isRuntimeUsableForUser, runtimeModelsOptions } from "@multica/core/runtimes";
 import type { AgentRuntime, MemberWithUser } from "@multica/core/types";
 import { IconButton } from "@multica/ui/components/common/icon-button";
+import { Button } from "@multica/ui/components/ui/button";
 import { GripVertical, Plus, X } from "@multica/ui/icons";
 import { UI_EASE_OUT, UI_EASE_OUT_CSS, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { useT } from "../../../i18n";
@@ -86,7 +87,20 @@ export function FallbackEditor({ value, onChange, runtimes, canEdit, hidePrimary
             onChange={(next) => onChange([next, ...rows.slice(1)])}
           />
         )}
-        {editable && (
+        {editable && hidePrimary && (
+          <Button
+            ref={addButton}
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={rows.length >= maxRows}
+            onClick={add}
+          >
+            <Plus />
+            {t(($) => $.inspector.fallback_add)}
+          </Button>
+        )}
+        {editable && !hidePrimary && (
           <IconButton
             ref={addButton}
             type="button"
