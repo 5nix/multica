@@ -205,6 +205,11 @@ func TestTeamFallbackConfigLegacy(t *testing.T) {
 func TestTeamFallbackConfigValidation(t *testing.T) {
 	f := newFallbackConfigFixture(t)
 	ctx := context.Background()
+	for _, duplicate := range []teamfallback.Row{f.rows[0], {RuntimeID: f.rows[0].RuntimeID, Model: f.rows[0].Model}} {
+		if err := f.save(ctx, testUserID, 0, []teamfallback.Row{f.rows[0], f.rows[1], duplicate}, ""); !errors.Is(err, errFallbackInvalid) {
+			t.Fatalf("duplicate runtime and model accepted: %v", err)
+		}
+	}
 	for _, bad := range []teamfallback.Row{
 		{RuntimeID: f.rows[1].RuntimeID, Model: "unknown"},
 		{RuntimeID: f.rows[1].RuntimeID, Model: "claude-test", ThinkingLevel: "low"},

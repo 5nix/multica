@@ -97,7 +97,13 @@ func validateFallbackSave(a db.Agent, actor, owner db.Member, current, expected 
 	}
 	old := targets[uuidToString(a.RuntimeID)].runtime
 	overrides := fallbackHasOverrides(a)
+	seen := make(map[[2]string]bool, len(rows))
 	for _, row := range rows {
+		key := [2]string{row.RuntimeID, row.Model}
+		if seen[key] {
+			return errFallbackInvalid
+		}
+		seen[key] = true
 		target := targets[row.RuntimeID]
 		if !target.supports(row) {
 			return errFallbackInvalid
