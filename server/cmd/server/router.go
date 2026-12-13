@@ -2873,6 +2873,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			})
 
 			r.Get("/api/team/v1/agents/{agentId}/fallback", h.TeamFallbackConfig)
+			r.Get("/api/team/v1/tasks/{taskId}/fallback", h.GetTeamFallbackTrace)
 			r.Put("/api/team/v1/agents/{agentId}/fallback", h.TeamFallbackConfig)
 			r.Get("/api/team/v1/quota", h.GetTeamQuota)
 			r.Get("/api/team/v1/repositories", h.TeamRepoRequest)

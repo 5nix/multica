@@ -22,3 +22,27 @@ export function parseTeamFallback(raw: unknown, method: "GET" | "PUT") {
   if (!config) throw new Error("Invalid fallback configuration");
   return config;
 }
+
+const traceSchema = z.object({
+  attempts: z.array(z.object({
+    attempt: z.number().int().positive(),
+    status: z.enum([
+      "queued", "deferred", "dispatched", "waiting_local_directory",
+      "running", "completed", "failed", "cancelled", "unknown",
+    ]).catch("unknown"),
+    waiting: z.boolean().default(false),
+    selection: z.object({
+      row: z.number().int().positive(),
+      name: z.string(),
+      custom_name: z.string().optional(),
+      model: z.string().default(""),
+      thinking_level: z.string().default(""),
+    }).nullish().catch(null),
+  })).max(8),
+});
+
+export function parseTeamFallbackTrace(raw: unknown) {
+  return parseWithFallback<z.infer<typeof traceSchema> | null>(raw, traceSchema, null, {
+    endpoint: "GET /api/team/v1/tasks/{taskId}/fallback",
+  });
+}

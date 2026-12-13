@@ -49,3 +49,29 @@ it("preserves conflict status", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({}, { status: 409 })));
   await expect(api.updateTeamFallback("ws", "a", config)).rejects.toMatchObject({ status: 409 });
 });
+
+it("scopes the run trace, strips extra fields and tolerates newer statuses", async () => {
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+    attempts: [
+      { attempt: 2, status: "future", candidates: [row], selection: { row: 2, name: "Node", runtime_id: "r" } },
+      { attempt: 1, status: "failed", selection: { row: -1, name: "Invalid" } },
+    ],
+  }));
+  vi.stubGlobal("fetch", request);
+  expect(await api.getTeamFallbackTrace("ws", "a/b")).toEqual({
+    attempts: [
+      { attempt: 2, status: "unknown", waiting: false, selection: { row: 2, name: "Node", model: "", thinking_level: "" } },
+      { attempt: 1, status: "failed", waiting: false, selection: null },
+    ],
+  });
+  const [url, init] = request.mock.calls[0]!;
+  expect(url).toBe("https://api.example.test/api/team/v1/tasks/a%2Fb/fallback");
+  expect(init?.headers).toMatchObject({ "X-Workspace-ID": "ws", "X-Workspace-Slug": "" });
+});
+
+it.each([null, {}, { attempts: [{ attempt: 0 }] }, { attempts: Array(9).fill({ attempt: 1 }) }])(
+  "ignores malformed traces %j", async (raw) => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(raw)));
+    expect(await api.getTeamFallbackTrace("ws", "run")).toBeNull();
+  },
+);

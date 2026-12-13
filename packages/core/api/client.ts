@@ -343,7 +343,7 @@ import { type Logger, noopLogger } from "../logger";
 import { createRequestId, createSafeId } from "../utils";
 import { getCurrentSlug } from "../platform/workspace-storage";
 import { parseTeamInstallations, parseTeamRepositories, type TeamRepositoryChange } from "./team-repos";
-import { parseTeamFallback, type TeamFallback } from "./team-fallback";
+import { parseTeamFallback, parseTeamFallbackTrace, type TeamFallback } from "./team-fallback";
 import { TeamFileListSchema, TeamFileSchema, teamFilesPath, type TeamFile, type TeamFileScope } from "./team-files";
 import { parseWithFallback } from "./schema";
 import { parseTeamQuota, parseTeamQuotaUsage } from "../runtimes/team-quota-schema";
@@ -4754,6 +4754,14 @@ export class ApiClient {
       headers: workspaceHeader({ workspaceId }),
       body: JSON.stringify(input),
     });
+  }
+
+  async getTeamFallbackTrace(workspaceId: string, taskId: string, signal?: AbortSignal) {
+    const raw = await this.fetch<unknown>(`/api/team/v1/tasks/${encodeURIComponent(taskId)}/fallback`, {
+      headers: workspaceHeader({ workspaceId }),
+      signal,
+    });
+    return parseTeamFallbackTrace(raw);
   }
 
   async getTeamFallback(workspaceId: string, agentId: string) {

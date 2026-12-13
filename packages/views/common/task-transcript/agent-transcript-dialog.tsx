@@ -111,6 +111,7 @@ import {
 } from "./transcript-steers";
 import { buildRunOutcome } from "./run-outcome";
 import { RunTimeline } from "./run-timeline";
+import { TeamFallbackTrace } from "./team-fallback-trace";
 import { ContextReceiptButton } from "./context-receipt";
 import {
   base64ByteLength,
@@ -1125,18 +1126,20 @@ export function AgentTranscriptDialog({
                       {t(($) => $.transcript.run_info)}
                     </div>
                     <div className="space-y-1 text-caption">
-                      {runtimeInfo && (
-                        <RunDetailRow
-                          label={t(($) => $.transcript.details_runtime)}
-                          value={runtimeDisplayName(runtimeInfo)}
-                        />
-                      )}
-                      {providerLabel && (
-                        <RunDetailRow label={t(($) => $.transcript.details_provider)} value={providerLabel} />
-                      )}
-                      {runtimeInfo && (
-                        <RunDetailRow label={t(($) => $.transcript.details_mode)} value={runtimeInfo.runtime_mode} />
-                      )}
+                      <TeamFallbackTrace wsId={wsId} userId={userId} task={task}>
+                        {runtimeInfo && (
+                          <RunDetailRow
+                            label={t(($) => $.transcript.details_runtime)}
+                            value={runtimeDisplayName(runtimeInfo)}
+                          />
+                        )}
+                        {providerLabel && (
+                          <RunDetailRow label={t(($) => $.transcript.details_provider)} value={providerLabel} />
+                        )}
+                        {runtimeInfo && (
+                          <RunDetailRow label={t(($) => $.transcript.details_mode)} value={runtimeInfo.runtime_mode} />
+                        )}
+                      </TeamFallbackTrace>
                       {workdirCopyTarget?.relativePath && (
                         <RunDetailRow
                           label={
