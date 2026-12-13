@@ -5,6 +5,7 @@ package teamexec
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/teamfallback"
@@ -114,7 +115,7 @@ func runPersonalWorkflow(t *testing.T, mode teamrepos.Change) {
 		scope:  teamrepos.Scope{Workspace: ws, Source: teamrepos.Personal, AccountID: 1, InstallationID: 2},
 	}
 	repos := teamrepos.New(w, w)
-	files, err := teamfiles.NewLocal(t.TempDir(), workflowFiles{w})
+	files, err := teamfiles.NewLocal(filepath.Join(t.TempDir(), "files"), workflowFiles{w})
 	check(t, err)
 	defer files.Close()
 	change := func(version uint64, action teamrepos.Change, ids ...int64) {
