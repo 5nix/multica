@@ -38,6 +38,12 @@ function Trace({ wsId, userId, task, children }: Props) {
   });
   if (query.isPending || query.isError || !query.data) return null;
   if (!query.data.attempts.length) return children;
+  const reasons = {
+    quota: t(($) => $.task_failure.reasons.agent_error_provider_quota_limit),
+    offline: t(($) => $.task_failure.reasons.runtime_offline),
+    login_expired: t(($) => $.transcript.trace_login_expired),
+    transient: t(($) => $.transcript.trace_transient),
+  };
   const labels = {
     queued: t(($) => $.transcript.status_queued),
     deferred: t(($) => $.transcript.trace_deferred),
@@ -51,7 +57,7 @@ function Trace({ wsId, userId, task, children }: Props) {
   };
   return (
     <ol className="max-h-48 space-y-2 overflow-y-auto break-words">
-      {query.data.attempts.map(({ attempt, status, waiting, selection }) => (
+      {query.data.attempts.map(({ attempt, status, waiting, selection, reason }) => (
         <li key={attempt}>
           <div className="font-medium">
             {[t(($) => $.transcript.trace_attempt, { attempt }), labels[status]].filter(Boolean).join(" · ")}
@@ -67,6 +73,7 @@ function Trace({ wsId, userId, task, children }: Props) {
                     ? t(($) => $.pickers.thinking_tooltip, { value: selection.thinking_level })
                     : t(($) => $.pickers.thinking_default)}
                 </div>
+                {status === "failed" && reason && <div>{reasons[reason]}</div>}
               </>
             ) : t(($) => $.transcript.trace_hidden)}
           </div>

@@ -883,6 +883,8 @@
     "trace_attempt": "Intento {{attempt}}",
     "trace_row": "Fila {{row}}",
     "trace_waiting": "Esperando un runtime disponible",
+    "trace_login_expired": "Sesión del proveedor caducada",
+    "trace_transient": "Problema temporal del servicio",
     "trace_hidden": "Detalles del runtime ocultos",
     "trace_deferred": "Reintento programado",
     "run_info": "Detalles de la ejecución",

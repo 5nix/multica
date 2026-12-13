@@ -908,6 +908,8 @@
     "trace_attempt": "Tentative {{attempt}}",
     "trace_row": "Ligne {{row}}",
     "trace_waiting": "En attente d’un runtime disponible",
+    "trace_login_expired": "Session du fournisseur expirée",
+    "trace_transient": "Problème temporaire du service",
     "trace_hidden": "Détails du runtime masqués",
     "trace_deferred": "Nouvelle tentative prévue",
     "run_info": "Détails de l'exécution",

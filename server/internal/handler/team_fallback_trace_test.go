@@ -54,8 +54,13 @@ func TestTeamFallbackTraceSelectedAndRevoked(t *testing.T) {
 		got[0].Selection.ThinkingLevel != f.backup.ThinkingLevel || got[0].Selection.CustomName != "Alternate" {
 		t.Fatalf("unexpected selection %+v", got)
 	}
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status='failed', failure_reason='agent_error.provider_quota_limit', error='private@example.test' WHERE id=$1`, task.id)
+	got = readFallbackTrace(t, traceRequest(task.id), 200, "private@example.test", "provider_quota_limit")
+	if len(got) != 1 || got[0].Reason != "quota" {
+		t.Fatal(got)
+	}
 	dbfx.Exec(t, `UPDATE agent_runtime SET shared_with='{}' WHERE id=$1`, f.backup.RuntimeID)
-	got = readFallbackTrace(t, traceRequest(task.id), 200, "Backup", "Alternate", f.backup.Model, f.backup.RuntimeID, f.backup.ThinkingLevel, "row")
+	got = readFallbackTrace(t, traceRequest(task.id), 200, "Backup", "Alternate", f.backup.Model, f.backup.RuntimeID, f.backup.ThinkingLevel, "row", "reason", "quota", "private@example.test")
 	if len(got) != 1 || got[0].Selection != nil {
 		t.Fatal(got)
 	}
@@ -65,7 +70,7 @@ func TestTeamFallbackTraceWaiting(t *testing.T) {
 	f := newNativeFallback(t, true)
 	dbfx.Exec(t, `UPDATE agent_runtime SET status='offline', last_seen_at=now()-interval '1 hour' WHERE id=$1`, f.backup.RuntimeID)
 	task := f.assign(t, f.primary)
-	got := readFallbackTrace(t, traceRequest(task.id), 200, "Primary", "Backup", f.primary.Model, f.backup.Model)
+	got := readFallbackTrace(t, traceRequest(task.id), 200, "reason", "Primary", "Backup", f.primary.Model, f.backup.Model)
 	if len(got) != 1 || !got[0].Waiting || got[0].Selection != nil {
 		t.Fatal(got)
 	}
@@ -111,12 +116,38 @@ func TestTeamFallbackTraceRetry(t *testing.T) {
 	}
 	var retry string
 	dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1`, task.id).Scan(&retry)
-	got := readFallbackTrace(t, traceRequest(retry), 200, f.backup.Model, task.id)
-	if len(got) != 2 || got[0].Attempt != 2 || got[0].Status != "deferred" || got[1].Attempt != 1 || got[1].Status != "failed" {
+	got := readFallbackTrace(t, traceRequest(retry), 200, f.backup.Model, task.id, "stream disconnected", report.FailureReason)
+	if len(got) != 2 || got[0].Attempt != 2 || got[0].Status != "deferred" || got[1].Attempt != 1 || got[1].Status != "failed" ||
+		got[0].Reason != "" || got[1].Reason != "transient" {
 		t.Fatal(got)
 	}
 	dbfx.Exec(t, `UPDATE team_task_fallback SET root_task_id=task_id WHERE task_id=$1`, retry)
 	if got := readFallbackTrace(t, traceRequest(retry), 200); len(got) != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestTeamFallbackTraceFailureReasons(t *testing.T) {
+	f := newNativeFallback(t, true)
+	task := f.assign(t, f.backup)
+	for _, tc := range []struct {
+		code    string
+		started bool
+		want    string
+	}{
+		{"runtime_offline", false, "offline"},
+		{"login_expired", false, "login_expired"},
+		{"login_expired", true, ""},
+		{"agent_error.provider_auth_or_access", true, ""},
+		{"agent_error.provider_capacity_or_rate_limit", true, "transient"},
+		{"agent_error.provider_server_error", true, "transient"},
+		{"unknown@private.test", true, ""},
+	} {
+		dbfx.Exec(t, `UPDATE agent_task_queue SET status='failed', failure_reason=$2,
+			started_at=CASE WHEN $3 THEN now() ELSE NULL END WHERE id=$1`, task.id, tc.code, tc.started)
+		got := readFallbackTrace(t, traceRequest(task.id), 200, "unknown@private.test", "agent_error.", "runtime_offline")
+		if len(got) != 1 || got[0].Reason != tc.want {
+			t.Fatalf("failure %q started=%v: %+v", tc.code, tc.started, got)
+		}
 	}
 }

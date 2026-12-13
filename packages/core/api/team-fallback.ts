@@ -30,6 +30,7 @@ const traceSchema = z.object({
       "queued", "deferred", "dispatched", "waiting_local_directory",
       "running", "completed", "failed", "cancelled", "unknown",
     ]).catch("unknown"),
+    reason: z.enum(["quota", "offline", "login_expired", "transient"]).optional().catch(undefined),
     waiting: z.boolean().default(false),
     selection: z.object({
       row: z.number().int().positive(),
@@ -38,7 +39,10 @@ const traceSchema = z.object({
       model: z.string().default(""),
       thinking_level: z.string().default(""),
     }).nullish().catch(null),
-  })).max(8),
+  }).transform(({ reason, ...entry }) => ({
+    ...entry,
+    ...(reason && entry.status === "failed" && !entry.waiting && entry.selection ? { reason } : {}),
+  }))).max(8),
 });
 
 export function parseTeamFallbackTrace(raw: unknown) {

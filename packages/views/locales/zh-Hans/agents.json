@@ -884,6 +884,8 @@
     "trace_attempt": "第 {{attempt}} 次尝试",
     "trace_row": "第 {{row}} 行",
     "trace_waiting": "等待可用运行时",
+    "trace_login_expired": "提供方登录已过期",
+    "trace_transient": "服务暂时异常",
     "trace_hidden": "运行时详情已隐藏",
     "trace_deferred": "等待重试",
     "run_info": "运行详情",

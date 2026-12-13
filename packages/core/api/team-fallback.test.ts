@@ -75,3 +75,17 @@ it.each([null, {}, { attempts: [{ attempt: 0 }] }, { attempts: Array(9).fill({ a
     expect(await api.getTeamFallbackTrace("ws", "run")).toBeNull();
   },
 );
+
+it("keeps only known reasons for visible failed attempts", async () => {
+  const failed = { status: "failed", selection: { row: 1, name: "Node" }, reason: "quota" };
+  const attempts = [
+    failed, { ...failed, reason: "offline" }, { ...failed, reason: "login_expired" },
+    { ...failed, reason: "transient" }, { ...failed, reason: "private@example.test" },
+    { ...failed, selection: null }, { ...failed, waiting: true }, { ...failed, status: "running" },
+  ].map((entry, index) => ({ ...entry, attempt: index + 1 }));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ attempts })));
+  const trace = await api.getTeamFallbackTrace("ws", "run");
+  expect(trace?.attempts.map((entry) => entry.reason)).toEqual([
+    "quota", "offline", "login_expired", "transient", undefined, undefined, undefined, undefined,
+  ]);
+});

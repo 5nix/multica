@@ -742,6 +742,8 @@
     "trace_attempt": "{{attempt}} 回目の試行",
     "trace_row": "{{row}} 行目",
     "trace_waiting": "利用可能なランタイムを待機中",
+    "trace_login_expired": "プロバイダーのログイン期限切れ",
+    "trace_transient": "一時的なサービス障害",
     "trace_hidden": "ランタイムの詳細は非表示です",
     "trace_deferred": "再試行待ち",
     "run_info": "実行の詳細",

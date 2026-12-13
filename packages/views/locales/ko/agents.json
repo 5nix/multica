@@ -742,6 +742,8 @@
     "trace_attempt": "{{attempt}}번째 시도",
     "trace_row": "{{row}}번째 행",
     "trace_waiting": "사용 가능한 런타임 대기 중",
+    "trace_login_expired": "제공업체 로그인 만료",
+    "trace_transient": "일시적인 서비스 오류",
     "trace_hidden": "런타임 세부 정보 숨김",
     "trace_deferred": "재시도 대기 중",
     "run_info": "실행 세부정보",

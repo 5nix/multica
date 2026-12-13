@@ -10,6 +10,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/teamfallback"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 type fallbackTraceSelection struct {
@@ -24,6 +25,7 @@ type fallbackTraceAttempt struct {
 	Attempt   int32                   `json:"attempt"`
 	Status    string                  `json:"status"`
 	Waiting   bool                    `json:"waiting"`
+	Reason    string                  `json:"reason,omitempty"`
 	Selection *fallbackTraceSelection `json:"selection,omitempty"`
 }
 
@@ -74,6 +76,9 @@ func (h *Handler) GetTeamFallbackTrace(w http.ResponseWriter, r *http.Request) {
 		// A waiting route holds a placeholder for recovery, not a selection.
 		if !f.Waiting {
 			entry.Selection = h.fallbackTraceSelection(r, member, task, f)
+			if entry.Selection != nil && task.Status == "failed" && task.FailureReason.Valid {
+				entry.Reason = fallbackTraceReason(task)
+			}
 		}
 		attempts = append(attempts, entry)
 		if len(attempts) == limit || task.ID == f.RootTaskID || task.Attempt <= 1 || !task.RetryOfTaskID.Valid || task.RetryOfTaskID != task.ParentTaskID {
@@ -106,4 +111,21 @@ func (h *Handler) fallbackTraceSelection(r *http.Request, member db.Member, task
 		return nil
 	}
 	return &fallbackTraceSelection{Row: f.RowIndex + 1, Name: rt.Name, CustomName: rt.CustomName.String, Model: row.Model, ThinkingLevel: row.ThinkingLevel}
+}
+
+// The route reason can describe a predecessor. Only classify this task's failure.
+func fallbackTraceReason(task db.AgentTaskQueue) string {
+	switch taskfailure.Reason(task.FailureReason.String) {
+	case taskfailure.ReasonAgentProviderQuotaLimit, "provider_quota_limit":
+		return "quota"
+	case taskfailure.ReasonRuntimeOffline, "offline":
+		return "offline"
+	case "login_expired":
+		if !task.StartedAt.Valid {
+			return "login_expired"
+		}
+	case taskfailure.ReasonAgentProviderNetwork, taskfailure.ReasonAgentProviderServerError, taskfailure.ReasonAgentProviderCapacityOrRateLimit:
+		return "transient"
+	}
+	return ""
 }

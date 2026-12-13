@@ -42,20 +42,43 @@ it("drops prior details across users and workspaces and preserves ordinary runs"
 });
 
 it.each([
-  ["en", "Waiting for an available runtime"],
-  ["zh-Hans", "等待可用运行时"],
-  ["zh-Hant", "等待可用的執行時"],
-  ["ko", "사용 가능한 런타임 대기 중"],
-  ["ja", "利用可能なランタイムを待機中"],
-  ["fr", "En attente d’un runtime disponible"],
-  ["es", "Esperando un runtime disponible"],
-  ["ru", "Ожидание доступной среды выполнения"],
-  ["pt-BR", "Aguardando um runtime disponível"],
-] as const)("localizes waiting without a placeholder runtime in %s", async (locale, label) => {
+  ["en", "Waiting for an available runtime", "Provider sign-in expired", "Temporary service issue"],
+  ["zh-Hans", "等待可用运行时", "提供方登录已过期", "服务暂时异常"],
+  ["zh-Hant", "等待可用的執行時", "提供者登入已過期", "服務暫時異常"],
+  ["ko", "사용 가능한 런타임 대기 중", "제공업체 로그인 만료", "일시적인 서비스 오류"],
+  ["ja", "利用可能なランタイムを待機中", "プロバイダーのログイン期限切れ", "一時的なサービス障害"],
+  ["fr", "En attente d’un runtime disponible", "Session du fournisseur expirée", "Problème temporaire du service"],
+  ["es", "Esperando un runtime disponible", "Sesión del proveedor caducada", "Problema temporal del servicio"],
+  ["ru", "Ожидание доступной среды выполнения", "Срок действия сеанса у провайдера истёк", "Временный сбой сервиса"],
+  ["pt-BR", "Aguardando um runtime disponível", "Sessão do provedor expirada", "Problema temporário no serviço"],
+] as const)("localizes waiting and prior failures in %s", async (locale, label, login, transient) => {
+  const selection = { row: 1, name: "Node", model: "", thinking_level: "" };
   vi.mocked(api.getTeamFallbackTrace).mockResolvedValue({
-    attempts: [{ attempt: 1, status: "queued", waiting: true }],
+    attempts: [
+      { attempt: 3, status: "queued", waiting: true },
+      { attempt: 2, status: "failed", waiting: false, selection, reason: "login_expired" },
+      { attempt: 1, status: "failed", waiting: false, selection, reason: "transient" },
+    ],
   });
   renderWithI18n(details(new QueryClient(), "viewer"), { locale });
-  expect(await screen.findByText(label)).toBeInTheDocument();
+  expect((await screen.findByText(label)).closest("li")).not.toHaveTextContent("Node");
+  expect(screen.getByText(login)).toBeInTheDocument();
+  expect(screen.getByText(transient)).toBeInTheDocument();
   expect(screen.queryByText("Native")).not.toBeInTheDocument();
+});
+
+it("shows only the visible failed attempt's reason once", async () => {
+  const selection = { row: 1, name: "Node", model: "", thinking_level: "" };
+  vi.mocked(api.getTeamFallbackTrace).mockResolvedValue({
+    attempts: [
+      { attempt: 4, status: "queued", waiting: true, reason: "quota" },
+      { attempt: 3, status: "failed", waiting: false, reason: "offline" },
+      { attempt: 2, status: "deferred", waiting: false, selection, reason: "transient" },
+      { attempt: 1, status: "failed", waiting: false, selection, reason: "transient" },
+    ],
+  });
+  renderWithI18n(details(new QueryClient(), "viewer"));
+  expect(await screen.findByText("Waiting for an available runtime")).toBeInTheDocument();
+  expect(screen.getByText("Temporary service issue").closest("li")).toHaveTextContent("Attempt 1");
+  expect(screen.queryByText(/quota exhausted|Daemon offline/)).not.toBeInTheDocument();
 });
