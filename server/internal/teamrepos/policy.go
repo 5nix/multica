@@ -97,11 +97,12 @@ type Service struct {
 	inFlight  sync.WaitGroup
 	policies  map[Principal]Policy
 	changes   map[Principal]*pending
+	grants    map[Principal]grantGeneration
 	writes    map[effect]error
 }
 
 func New(identity Identity, github GitHub) *Service {
-	return &Service{identity: identity, github: github, policies: make(map[Principal]Policy), changes: make(map[Principal]*pending), writes: make(map[effect]error)}
+	return &Service{identity: identity, github: github, policies: make(map[Principal]Policy), changes: make(map[Principal]*pending), grants: make(map[Principal]grantGeneration), writes: make(map[effect]error)}
 }
 
 func (s *Service) principal(ctx context.Context, scope Scope, manage bool) (Principal, Actor, error) {
@@ -178,6 +179,10 @@ func (s *Service) Settings(ctx context.Context, scope Scope) (Policy, Installati
 	if err != nil {
 		return Policy{}, Installation{}, err
 	}
+	gen, ok := s.grant(p)
+	if !ok {
+		return Policy{}, Installation{}, ErrDenied
+	}
 	i, err := s.installation(ctx, p)
 	if err != nil {
 		return Policy{}, Installation{}, err
@@ -190,6 +195,9 @@ func (s *Service) Settings(ctx context.Context, scope Scope) (Policy, Installati
 			return Policy{}, Installation{}, err
 		}
 	}
+	if !s.currentGrant(p, gen) {
+		return Policy{}, Installation{}, ErrDenied
+	}
 	return v, i, nil
 }
 
@@ -198,6 +206,10 @@ func (s *Service) Search(ctx context.Context, scope Scope, query, cursor string)
 	p, _, err := s.principal(ctx, scope, true)
 	if err != nil {
 		return nil, "", err
+	}
+	gen, ok := s.grant(p)
+	if !ok {
+		return nil, "", ErrDenied
 	}
 	if _, err = s.installation(ctx, p); err != nil {
 		return nil, "", err
@@ -210,6 +222,9 @@ func (s *Service) Search(ctx context.Context, scope Scope, query, cursor string)
 		if r.Scope != scope || r.ID <= 0 {
 			return nil, "", ErrDenied
 		}
+	}
+	if !s.currentGrant(p, gen) {
+		return nil, "", ErrDenied
 	}
 	return page, next, nil
 }
@@ -229,6 +244,10 @@ func (s *Service) Begin(ctx context.Context, scope Scope, version uint64, change
 	if err != nil {
 		return "", err
 	}
+	gen, ok := s.grant(p)
+	if !ok {
+		return "", ErrDenied
+	}
 	i, err := s.installation(ctx, p)
 	if err != nil {
 		return "", err
@@ -236,7 +255,7 @@ func (s *Service) Begin(ctx context.Context, scope Scope, version uint64, change
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v := s.policies[p]
-	if s.closed || version != v.Version || version == ^uint64(0) {
+	if s.closed || s.grants[p].version != gen || version != v.Version || version == ^uint64(0) {
 		return "", ErrStale
 	}
 	if change != Select && len(ids) != 0 {

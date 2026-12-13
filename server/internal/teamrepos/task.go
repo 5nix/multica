@@ -30,43 +30,53 @@ type Binding struct {
 	EffectID                              string
 }
 
-func (s *Service) authorize(ctx context.Context, claim Claim, id int64, op Operation) (Binding, error) {
+type authorization struct {
+	Binding
+	principal      Principal
+	grant, version uint64
+}
+
+func (s *Service) authorize(ctx context.Context, claim Claim, id int64, op Operation) (authorization, error) {
 	if claim.Workspace == "" || claim.Task == "" || claim.Project == "" || claim.Agent == "" || claim.Runtime == "" || claim.Generation == 0 || id <= 0 {
-		return Binding{}, ErrDenied
+		return authorization{}, ErrDenied
 	}
 	b, err := s.identity.Resolve(ctx, claim, op)
 	if err != nil {
-		return Binding{}, err
+		return authorization{}, err
 	}
 	if b.Claim != claim || b.Scope.Workspace != claim.Workspace || b.RepositoryID != id || b.Operation != op {
-		return Binding{}, ErrDenied
+		return authorization{}, ErrDenied
 	}
 	p, _, err := principalFor(b.Scope, b.Initiator, false)
 	if err != nil || (p.Source == Personal && !b.PersonalConsent) || (p.Source == Organization && !b.OrganizationApproved) {
-		return Binding{}, ErrDenied
+		return authorization{}, ErrDenied
+	}
+	gen, ok := s.grant(p)
+	if !ok {
+		return authorization{}, ErrDenied
 	}
 	v := s.snapshot(p)
 	if !v.All && !slices.Contains(v.Selected, id) {
-		return Binding{}, ErrDenied
+		return authorization{}, ErrDenied
 	}
 	installation, err := s.installation(ctx, p)
 	if err != nil {
-		return Binding{}, err
+		return authorization{}, err
 	}
 	if v.All && !installation.All {
-		return Binding{}, ErrDenied
+		return authorization{}, ErrDenied
 	}
 	if err = s.check(ctx, p, id, op); err != nil {
-		return Binding{}, err
+		return authorization{}, err
 	}
 	current, err := s.identity.Resolve(ctx, claim, op)
 	if err != nil {
-		return Binding{}, err
+		return authorization{}, err
 	}
-	if current != b || s.snapshot(p).Version != v.Version {
-		return Binding{}, ErrDenied
+	if current != b || s.snapshot(p).Version != v.Version || !s.currentGrant(p, gen) {
+		return authorization{}, ErrDenied
 	}
-	return b, nil
+	return authorization{Binding: b, principal: p, grant: gen, version: v.Version}, nil
 }
 
 // CheckRead must run before every mount, remount, handoff and proxy read.
@@ -90,11 +100,11 @@ func (s *Service) Write(ctx context.Context, claim Claim, id int64, op Operation
 		return ErrDenied
 	}
 	key := effectKey(claim.Workspace, claim.Task, b.EffectID)
-	if err := s.reserve(key); err != nil {
+	if err := s.reserve(key, b); err != nil {
 		return err
 	}
 	defer s.inFlight.Done()
-	if err = s.github.Write(ctx, b, op); err != nil {
+	if err = s.github.Write(ctx, b.Binding, op); err != nil {
 		return ErrUncertain
 	}
 	return s.complete(key)

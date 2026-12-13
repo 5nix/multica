@@ -242,7 +242,8 @@ func TestDisconnectDuringRefresh(t *testing.T) {
 			close(release)
 			t.Fatal("disconnect blocked on network")
 		}
-		if len(files) == 0 {
+		var marker record
+		if len(files) == 1 && s.read(files[0].Name(), &marker) && marker.Revoking {
 			break
 		}
 		time.Sleep(time.Millisecond)
@@ -254,7 +255,7 @@ func TestDisconnectDuringRefresh(t *testing.T) {
 		t.Fatal("access during disconnect")
 	}
 	close(release)
-	if <-result != teamrepos.ErrDenied || <-disconnected != nil || p.revoked.Load() != 1 {
+	if <-result != teamrepos.ErrDenied || <-disconnected != nil || p.revoked.Load() != 2 {
 		t.Fatal("late rotation revived grant")
 	}
 	s.Close()
@@ -355,7 +356,7 @@ func TestFailedReconnectPreservesRegistration(t *testing.T) {
 	p.intercept = nil
 	s.Close()
 	s = p.open()
-	if token, err := s.UserToken(t.Context(), personal); err != nil || token != "access-private-0" {
+	if token, err := s.UserToken(t.Context(), personal); err != nil || token != "access-private-0" || p.revoked.Load() != 0 {
 		t.Fatal("previous grant lost")
 	}
 }

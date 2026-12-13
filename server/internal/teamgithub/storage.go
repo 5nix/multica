@@ -21,6 +21,13 @@ func filename(r teamrepos.GitHubRegistration) string {
 	return fmt.Sprintf("teamgithub-v1-%x", sha256.Sum256(b))
 }
 
+func (rec record) name() string {
+	if rec.File != "" {
+		return rec.File
+	}
+	return filename(rec.Registration)
+}
+
 func (s *Service) load(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || os.MkdirAll(path, 0700) != nil {
 		return ErrStorage
@@ -61,7 +68,34 @@ func (s *Service) load(path string) error {
 			return ErrStorage
 		}
 		r := rec.Registration
-		if _, err := s.catalog(r, s); err != nil || s.entries[r.InstallationID] != nil {
+		if _, err := teamrepos.NewGitHubCatalog([]teamrepos.GitHubRegistration{r}, s, s.http.Transport); err != nil {
+			s.Close()
+			return ErrStorage
+		}
+		if !rec.Quarantined {
+			if current, ok := s.bindings[r.InstallationID]; ok {
+				r.Account = current.Account
+				if r == current {
+					rec.File = name
+					rec.Registration = current
+				}
+			}
+			if _, err := s.catalog(rec.Registration, s); err != nil || !s.allowed(rec.Registration) {
+				// Permanently disable removed identities before serving the new directory.
+				rec.Quarantined = true
+				rec.Interrupted = true
+				rec.Refresh = ""
+				if err := s.save(rec); err != nil {
+					s.Close()
+					return err
+				}
+			}
+		}
+		if rec.Quarantined {
+			s.retired[name] = &entry{record: rec}
+			continue
+		}
+		if s.entries[r.InstallationID] != nil {
 			s.Close()
 			return ErrStorage
 		}
@@ -89,11 +123,11 @@ func (s *Service) read(name string, rec *record) bool {
 		return false
 	}
 	plain, err := s.box.OpenWithAAD(data, []byte(name))
-	return err == nil && json.Unmarshal(plain, rec) == nil && filename(rec.Registration) == name
+	return err == nil && json.Unmarshal(plain, rec) == nil && rec.name() == name
 }
 
 func (s *Service) save(rec record) error {
-	name := filename(rec.Registration)
+	name := rec.name()
 	plain, err := json.Marshal(rec)
 	if err != nil {
 		return ErrStorage
@@ -117,8 +151,8 @@ func (s *Service) save(rec record) error {
 	return nil
 }
 
-func (s *Service) remove(r teamrepos.GitHubRegistration) error {
-	if err := s.root.Remove(filename(r)); err != nil && !os.IsNotExist(err) {
+func (s *Service) remove(name string) error {
+	if err := s.root.Remove(name); err != nil && !os.IsNotExist(err) {
 		return ErrStorage
 	}
 	if s.dir.Sync() != nil {
@@ -133,9 +167,7 @@ func (s *Service) Close() error {
 	if s.root == nil {
 		return nil
 	}
-	for _, e := range s.entries {
-		e.disconnected = true
-	}
+	clear(s.retired)
 	clear(s.entries)
 	err := s.root.Close()
 	s.root = nil

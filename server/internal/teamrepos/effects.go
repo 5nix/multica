@@ -41,10 +41,10 @@ func (data localData) restore(writes map[effect]error) error {
 	return nil
 }
 
-func (s *Service) reserve(key effect) error {
+func (s *Service) reserve(key effect, a authorization) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.grants[a.principal] != (grantGeneration{version: a.grant}) || s.policies[a.principal].Version != a.version {
 		return ErrDenied
 	}
 	if previous := s.writes[key]; previous != nil {

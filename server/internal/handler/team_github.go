@@ -157,7 +157,7 @@ func (h *Handler) TeamGitHubRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	case "complete":
 		err = c.finish(r.Context(), actor, input.State, time.Now(), func(ctx context.Context, verifier string) error {
-			return g.grants.ConnectPersonal(ctx, c.registration, input.Code, verifier)
+			return h.TeamRepos.service.ChangeGrant(c.registration.Principal, func() error { return g.grants.ConnectPersonal(ctx, c.registration, input.Code, verifier) })
 		})
 		if err != nil {
 			teamRepoError(w, err)
@@ -166,7 +166,7 @@ func (h *Handler) TeamGitHubRequest(w http.ResponseWriter, r *http.Request) {
 	case "disconnect":
 		c.mu.Lock()
 		c.pending = pendingAuthorization{}
-		err = g.grants.Disconnect(r.Context(), c.registration)
+		err = h.TeamRepos.service.ChangeGrant(c.registration.Principal, func() error { return g.grants.Disconnect(r.Context(), c.registration) })
 		c.mu.Unlock()
 		if err != nil {
 			writeError(w, 502, "revocation unconfirmed")

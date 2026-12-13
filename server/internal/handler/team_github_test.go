@@ -94,7 +94,7 @@ func TestTeamGitHubOAuthManagement(t *testing.T) {
 	grants := new(personalGrantStub)
 	scope := teamrepos.Scope{Workspace: testWorkspaceID, Source: teamrepos.Personal, AccountID: 11, InstallationID: 1}
 	registration := teamrepos.GitHubRegistration{Principal: teamrepos.Principal{Scope: scope, User: owner}, AppID: 12, Account: "fixture"}
-	a := &TeamRepoAdapter{h: testHandler}
+	a := &TeamRepoAdapter{h: testHandler, service: teamrepos.New(nil, nil)}
 	testHandler.TeamRepos = a
 	if err := a.EnablePersonalGitHub([]teamrepos.GitHubRegistration{registration}, grants, "client", "https://example.invalid/auth/team-github"); err != nil {
 		t.Fatal(err)

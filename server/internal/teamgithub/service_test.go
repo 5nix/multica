@@ -146,7 +146,7 @@ func (p *provider) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "DELETE /applications/client-1/token":
 		id, secret, ok := r.BasicAuth()
 		var body map[string]string
-		if !ok || id != p.cfg.ClientID || secret != p.cfg.ClientSecret || json.NewDecoder(r.Body).Decode(&body) != nil || body["access_token"] != fmt.Sprintf("access-private-%d", p.refresh.Load()) {
+		if !ok || id != p.cfg.ClientID || secret != p.cfg.ClientSecret || json.NewDecoder(r.Body).Decode(&body) != nil || (body["access_token"] != fmt.Sprintf("access-private-%d", p.refresh.Load()) && body["access_token"] != fmt.Sprintf("access-private-%d", p.refresh.Load()-1)) {
 			p.t.Error("incorrect revocation")
 		}
 		p.revoked.Add(1)

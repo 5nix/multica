@@ -3,6 +3,7 @@ package teamgithub
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/rsa"
 	"errors"
 	"net/http"
@@ -19,6 +20,9 @@ import (
 )
 
 type Config struct {
+	// DirectoryBindings is the trusted startup snapshot. An empty slice denies
+	// all registrations. Nil retains standalone registration mode.
+	DirectoryBindings                   []teamrepos.GitHubRegistration
 	Directory                           string
 	Box                                 *secretbox.Box
 	PersonalAppID                       int64
@@ -29,6 +33,9 @@ type Config struct {
 }
 
 type Service struct {
+	bindings                   map[int64]teamrepos.GitHubRegistration
+	retired                    map[string]*entry
+	revoking                   map[string]bool
 	mu                         sync.Mutex
 	entries                    map[int64]*entry
 	root                       *os.Root
@@ -50,6 +57,9 @@ var ErrStorage = errors.New("github credential storage unavailable")
 var ErrRevocation = errors.New("github token revocation unconfirmed")
 
 type record struct {
+	File                    string `json:",omitempty"`
+	Quarantined             bool   `json:",omitempty"`
+	Revoking                bool   `json:",omitempty"`
 	Registration            teamrepos.GitHubRegistration
 	Access, Refresh         string
 	Expires, RefreshExpires time.Time
@@ -58,8 +68,9 @@ type record struct {
 
 type entry struct {
 	record
-	busy         chan struct{}
-	disconnected bool
+	busy       chan struct{}
+	removing   bool
+	cleanupErr error
 }
 
 // Open requires a dedicated private directory under a trusted parent.
@@ -79,7 +90,9 @@ func Open(c Config) (*Service, error) {
 		c.Transport = &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second}
 	}
 	s := &Service{
-		entries: make(map[int64]*entry), box: c.Box, now: time.Now,
+		retired:  make(map[string]*entry),
+		revoking: make(map[string]bool),
+		entries:  make(map[int64]*entry), box: c.Box, now: time.Now,
 		personalID: c.PersonalAppID, organizationID: c.OrganizationAppID,
 		clientID: c.ClientID, secret: c.ClientSecret, redirect: c.RedirectURI,
 		http: &http.Client{
@@ -94,6 +107,18 @@ func Open(c Config) (*Service, error) {
 		}
 		s.key = key
 	}
+	if c.DirectoryBindings != nil {
+		if _, err := teamrepos.NewGitHubCatalog(c.DirectoryBindings, s, s.http.Transport); err != nil {
+			return nil, err
+		}
+		s.bindings = make(map[int64]teamrepos.GitHubRegistration)
+		for _, r := range c.DirectoryBindings {
+			if _, err := s.catalog(r, s); err != nil {
+				return nil, err
+			}
+			s.bindings[r.InstallationID] = r
+		}
+	}
 	if err := s.load(c.Directory); err != nil {
 		return nil, err
 	}
@@ -106,7 +131,7 @@ func (s *Service) Registrations() []teamrepos.GitHubRegistration {
 	defer s.mu.Unlock()
 	var out []teamrepos.GitHubRegistration
 	for _, e := range s.entries {
-		if e.disconnected || e.Interrupted {
+		if e.Revoking || e.Interrupted {
 			continue
 		}
 		if e.Registration.Source == teamrepos.Personal && !e.RefreshExpires.After(s.now()) {
@@ -143,6 +168,9 @@ func (s *Service) catalog(r teamrepos.GitHubRegistration, t teamrepos.GitHubToke
 }
 
 func (s *Service) register(ctx context.Context, r teamrepos.GitHubRegistration, code, verifier string) error {
+	if !s.allowed(r) {
+		return teamrepos.ErrDenied
+	}
 	candidate := &proof{}
 	catalog, err := s.catalog(r, candidate)
 	if err != nil {
@@ -150,11 +178,11 @@ func (s *Service) register(ctx context.Context, r teamrepos.GitHubRegistration, 
 	}
 	s.mu.Lock()
 	existing := s.entries[r.InstallationID]
-	if s.root == nil || existing != nil && (existing.Registration != r || existing.disconnected || existing.busy != nil) {
+	if s.root == nil || existing != nil && (existing.Registration != r || existing.Revoking || existing.busy != nil) {
 		s.mu.Unlock()
 		return teamrepos.ErrDenied
 	}
-	e := &entry{record: record{Registration: r, Interrupted: true}, busy: make(chan struct{})}
+	e := &entry{record: record{Registration: r, Interrupted: true, File: "teamgithub-v2-" + rand.Text()}, busy: make(chan struct{})}
 	if existing != nil {
 		e.record = existing.record
 	}
@@ -171,35 +199,49 @@ func (s *Service) register(ctx context.Context, r teamrepos.GitHubRegistration, 
 	if err == nil {
 		_, err = catalog.Installation(ctx, r.Principal)
 	}
-	if err == nil && ctx.Err() != nil {
-		err = teamrepos.ErrUnavailable
-	}
-	return s.finish(e, next, err, existing == nil)
+	return s.finish(ctx, e, next, err, existing == nil, false)
 }
 
-// Publish the result before waking either token readers or a disconnect
-// waiting to revoke the newly rotated credential.
-func (s *Service) finish(e *entry, next record, err error, first bool) error {
+func (s *Service) finish(ctx context.Context, e *entry, next record, err error, first, rotation bool) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	defer close(e.busy)
-	e.busy = nil
-	if e.disconnected || s.root == nil {
-		if err == nil && next.Access != "" {
-			e.Access = next.Access
-		}
-		return teamrepos.ErrDenied
+	old := e.Access
+	next.File = e.File
+	if s.protected(e.Registration, next.Access) {
+		next.Access = ""
+		err = teamrepos.ErrDenied
+	}
+	if e.Revoking || s.root == nil {
+		err = teamrepos.ErrDenied
+	} else if ctx.Err() != nil && err == nil {
+		err = teamrepos.ErrUnavailable
 	}
 	if err == nil {
 		err = s.save(next)
 	}
+	unused := next.Access
 	if err == nil {
 		e.record = next
-	} else if first {
+		unused = old
+	} else if first && !e.Revoking {
 		delete(s.entries, e.Registration.InstallationID)
-	} else if e.Registration.Source == teamrepos.Personal && e.Refresh == "" {
+	} else if rotation {
 		e.Interrupted = true
 	}
+	if unused == e.Access {
+		unused = ""
+	}
+	if unused != "" {
+		s.mu.Unlock()
+		cleanupErr := s.discard(ctx, next.Registration, unused)
+		s.mu.Lock()
+		if e.Revoking {
+			e.cleanupErr = cleanupErr
+			err = teamrepos.ErrDenied
+		}
+	}
+	close(e.busy)
+	e.busy = nil
+	s.mu.Unlock()
 	return err
 }
 
@@ -220,7 +262,7 @@ func (s *Service) UserToken(ctx context.Context, r teamrepos.GitHubRegistration)
 	for {
 		s.mu.Lock()
 		e := s.entries[r.InstallationID]
-		if e == nil || e.disconnected || r.Source != teamrepos.Personal || e.Registration != r {
+		if e == nil || e.Revoking || r.Source != teamrepos.Personal || e.Registration != r {
 			s.mu.Unlock()
 			return "", teamrepos.ErrDenied
 		}
@@ -267,10 +309,9 @@ func (s *Service) UserToken(ctx context.Context, r teamrepos.GitHubRegistration)
 				_, err = c.Installation(ctx, r.Principal)
 			}
 		}
-		if err = s.finish(e, next, err, false); err != nil {
+		if err = s.finish(ctx, e, next, err, false, true); err != nil {
 			return "", err
 		}
-		return next.Access, nil
 	}
 }
 
@@ -278,7 +319,7 @@ func (s *Service) authorized(r teamrepos.GitHubRegistration) *entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e := s.entries[r.InstallationID]
-	if r.Source != teamrepos.Organization || e == nil || e.Registration != r || e.Interrupted || e.disconnected {
+	if r.Source != teamrepos.Organization || e == nil || e.Registration != r || e.Interrupted || e.Revoking {
 		return nil
 	}
 	return e
@@ -297,44 +338,4 @@ func (s *Service) AppJWT(ctx context.Context, r teamrepos.GitHubRegistration) (s
 		return "", teamrepos.ErrDenied
 	}
 	return signed, err
-}
-
-// Disconnect blocks new lookups before waiting for an in-flight exchange.
-// Removing an organization binding does not uninstall the shared GitHub App.
-func (s *Service) Disconnect(ctx context.Context, r teamrepos.GitHubRegistration) error {
-	s.mu.Lock()
-	e := s.entries[r.InstallationID]
-	if s.root == nil || e != nil && (e.Registration != r || e.disconnected) {
-		s.mu.Unlock()
-		return teamrepos.ErrDenied
-	}
-	if e == nil {
-		s.mu.Unlock()
-		return nil
-	}
-	e.disconnected = true
-	storageErr := s.remove(r)
-	done := e.busy
-	s.mu.Unlock()
-	if done != nil {
-		<-done
-	}
-	var revokeErr error
-	if r.Source == teamrepos.Personal && e.Access != "" {
-		revokeErr = s.revoke(ctx, e.Access)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if storageErr != nil {
-		// Keep the binding disabled and allow a subsequent removal after repair.
-		e.Interrupted = true
-		e.disconnected = false
-		e.Refresh = ""
-		if revokeErr == nil {
-			e.Access = ""
-		}
-		return storageErr
-	}
-	delete(s.entries, r.InstallationID)
-	return revokeErr
 }

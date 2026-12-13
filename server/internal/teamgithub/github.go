@@ -91,10 +91,19 @@ func (s *Service) exchange(ctx context.Context, r teamrepos.GitHubRegistration, 
 	if err = s.send(req, 200, &v); err != nil {
 		return record{}, err
 	}
-	if v.Error != "" || v.Scope != "" || !strings.EqualFold(v.Type, "bearer") ||
-		!validToken(v.Access) || !validToken(v.Refresh) || v.Refresh == refresh || v.Refresh == v.Access ||
-		v.Expires <= 60 || v.Expires > 28800 || v.RefreshExpires <= v.Expires || v.RefreshExpires > 366*86400 {
+	if v.Error != "" || !validToken(v.Access) {
 		return record{}, teamrepos.ErrUnavailable
+	}
+	s.mu.Lock()
+	blocked := s.protected(r, v.Access)
+	s.mu.Unlock()
+	if blocked {
+		return record{}, teamrepos.ErrDenied
+	}
+	if v.Scope != "" || !strings.EqualFold(v.Type, "bearer") ||
+		!validToken(v.Refresh) || v.Refresh == refresh || v.Refresh == v.Access ||
+		v.Expires <= 60 || v.Expires > 28800 || v.RefreshExpires <= v.Expires || v.RefreshExpires > 366*86400 {
+		return record{Registration: r, Access: v.Access}, teamrepos.ErrUnavailable
 	}
 	return record{Registration: r, Access: v.Access, Refresh: v.Refresh, Expires: now.Add(time.Duration(v.Expires) * time.Second), RefreshExpires: now.Add(time.Duration(v.RefreshExpires) * time.Second)}, nil
 }

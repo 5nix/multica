@@ -112,6 +112,7 @@ func openTeamGitHub(h *handler.Handler, raw, repoDir, fileDir, uploads string, t
 	if err != nil {
 		return nil, err
 	}
+	cfg.DirectoryBindings = registrations
 	g.Service, err = teamgithub.Open(cfg)
 	if err != nil {
 		return nil, err

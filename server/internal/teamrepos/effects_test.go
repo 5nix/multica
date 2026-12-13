@@ -162,7 +162,7 @@ func TestLocalEffectInterruptionAndClose(t *testing.T) {
 		t.Fatal("released lock during dispatch")
 	}
 	want(t, dispatch(t, f), ErrDenied)
-	want(t, f.reserve(effectKey("w", "task", "fresh")), ErrDenied)
+	want(t, f.reserve(effectKey("w", "task", "fresh"), authorization{}), ErrDenied)
 	unblock.Do(func() { close(release) })
 	want(t, <-done, nil)
 	for range 2 {
