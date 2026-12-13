@@ -49,6 +49,7 @@ type PersonalRun struct {
 	user, agent, session string
 	reviewVersion        int64
 	permit               atomic.Pointer[teammanaged.Permit]
+	stopWatch            func() bool // protected by personalRuns.mu
 	closed               atomic.Bool
 	mu                   sync.Mutex
 	version              string
@@ -84,7 +85,23 @@ func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *t
 		return nil, teamfiles.ErrDenied
 	}
 	runs.active[c.Task] = run
+	run.watchLocked(runs, p)
 	return run, nil
+}
+
+// An old callback can already be scheduled when the permit is renewed.
+// Check ownership under the same lock used for replacement.
+func (r *PersonalRun) watchLocked(runs *personalRuns, p *teammanaged.Permit) {
+	if r.stopWatch != nil {
+		r.stopWatch()
+	}
+	r.stopWatch = p.OnEnd(func() {
+		runs.mu.Lock()
+		defer runs.mu.Unlock()
+		if r.permit.Load() == p {
+			r.invalidateLocked(runs)
+		}
+	})
 }
 
 // Renew requires continuous authority. After a lapse the controller must
@@ -95,23 +112,38 @@ func (r *PersonalRun) Renew(p *teammanaged.Permit) error {
 	if !r.authorized() || !r.h.personalRuns.identity.Valid(p, r.claim) {
 		return teamfiles.ErrDenied
 	}
+	runs := r.h.personalRuns
+	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	if runs.active[r.claim.Task] != r || r.closed.Load() {
+		return teamfiles.ErrDenied
+	}
 	r.permit.Store(p)
+	r.watchLocked(runs, p)
 	return nil
 }
 
 // invalidate may run while the file grant lock is held. Losing the private
 // context permanently retires this handle, even if access later returns.
 func (r *PersonalRun) invalidate() {
-	r.closed.Store(true)
 	runs := r.h.personalRuns
 	runs.mu.Lock()
+	defer runs.mu.Unlock()
+	r.invalidateLocked(runs)
+}
+
+func (r *PersonalRun) invalidateLocked(runs *personalRuns) {
+	r.closed.Store(true)
+	if r.stopWatch != nil {
+		r.stopWatch()
+		r.stopWatch = nil
+	}
 	if runs.active[r.claim.Task] == r {
 		delete(runs.active, r.claim.Task)
 		if reader := runs.readers[r.claim.Task]; reader != nil {
 			reader.cancel()
 		}
 	}
-	runs.mu.Unlock()
 }
 
 func (r *PersonalRun) Close() {

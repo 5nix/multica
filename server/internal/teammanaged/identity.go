@@ -2,6 +2,7 @@ package teammanaged
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
@@ -88,12 +89,28 @@ type proof struct {
 	expires time.Time
 	state   proofState
 	permit  *Permit
+	cancel  context.CancelFunc
 }
 
 // Permit is an opaque process-local handle. Copies have no authority.
 type Permit struct {
-	issuer *issuer
-	nonce  [32]byte
+	issuer   *issuer
+	nonce    [32]byte
+	lifetime context.Context
+}
+
+// OnEnd interrupts idle work as well as active requests. The returned stop
+// function detaches a watcher on renewal. It never extends the original proof.
+func (p *Permit) OnEnd(fn func()) func() bool {
+	return context.AfterFunc(p.lifetime, fn)
+}
+
+// Caller holds the issuer lock. Cancellation schedules callbacks asynchronously.
+func (a *issuer) retire(n [32]byte, r *proof) {
+	delete(a.proofs, n)
+	if r.cancel != nil {
+		r.cancel()
+	}
 }
 
 // NewIdentity is a trust boundary. registered must resolve a pre-enrolled key
@@ -125,7 +142,7 @@ func (i *Identity) Challenge(c Claim) ([32]byte, error) {
 	now := time.Now()
 	for nonce, r := range a.proofs {
 		if !now.Before(r.expires) {
-			delete(a.proofs, nonce)
+			a.retire(nonce, r)
 		}
 	}
 	if revision != a.revision || n == [32]byte{} || a.proofs[n] != nil || len(a.proofs) >= maxProofs {
@@ -161,7 +178,9 @@ func (i *Identity) Verify(c Claim, n [32]byte, signature []byte) (*Permit, error
 		return nil, errProof
 	}
 	r.state = granted
-	r.permit = &Permit{issuer: a, nonce: n}
+	lifetime, cancel := context.WithDeadline(context.Background(), r.expires)
+	r.cancel = cancel
+	r.permit = &Permit{issuer: a, nonce: n, lifetime: lifetime}
 	return r.permit, nil
 }
 
@@ -198,7 +217,7 @@ func (p *Permit) Valid(c Claim) bool {
 		return false
 	}
 	if !ok || !time.Now().Before(r.expires) {
-		delete(a.proofs, n)
+		a.retire(n, r)
 		return false
 	}
 	return true
@@ -216,7 +235,7 @@ func (i *Identity) Revoke(owner, daemon string) {
 	a.revision++
 	for n, r := range a.proofs {
 		if strings.EqualFold(r.claim.Owner, owner) && r.claim.Daemon == daemon {
-			delete(a.proofs, n)
+			a.retire(n, r)
 		}
 	}
 }

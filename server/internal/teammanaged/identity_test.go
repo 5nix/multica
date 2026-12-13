@@ -311,3 +311,49 @@ func TestIdentityRevokeDuringLookup(t *testing.T) {
 		t.Fatal("challenge survived concurrent revocation")
 	}
 }
+
+func TestPermitEndWithoutSubsequentReads(t *testing.T) {
+	for _, reason := range []string{"expires", "revoke", "isolation lost"} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				k, c := machineKey(t), machineClaim()
+				live := true
+				id := machineIdentity(t, k, func(Claim) bool { return live })
+				n, s := signed(t, id, k, c)
+				time.Sleep(proofLifetime / 2)
+				p, err := id.Verify(c, n, s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ended := make(chan struct{})
+				stop := p.OnEnd(func() { close(ended) })
+				defer stop()
+				detached := p.OnEnd(func() { t.Error("stopped watcher called") })
+				if !detached() {
+					t.Fatal("ended too early")
+				}
+				switch reason {
+				case "expires":
+					time.Sleep(proofLifetime / 2)
+				case "revoke":
+					id.Revoke(c.Owner, c.Daemon)
+				case "isolation lost":
+					live = false
+					if p.Valid(c) {
+						t.Fatal("unexpected authorization")
+					}
+				}
+				synctest.Wait()
+				select {
+				case <-ended:
+				default:
+					t.Fatal("missing withdrawal notification")
+				}
+				id.Revoke(c.Owner, c.Daemon)
+				if p.Valid(c) {
+					t.Fatal("retired permit remained valid")
+				}
+			})
+		})
+	}
+}
