@@ -1510,6 +1510,9 @@
     "include": "包含此账号拥有的现有仓库和以后新建的仓库。",
     "restore": "保存后将恢复上次手选且仍有权限的仓库。",
     "expand": "要开启全部仓库，请先将此账号的 GitHub App 安装权限扩大到全部仓库。",
+    "configure": "打开 GitHub 设置",
+    "return_confirm": "在 GitHub 保存修改后，回到这里验证权限并开启全部仓库。",
+    "verify_enable": "验证并开启",
     "failed": "无法加载仓库权限。",
     "retry": "重试",
     "changed": "权限或选择已变更，请核对最新设置后重试。"

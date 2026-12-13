@@ -37,3 +37,17 @@ it("scopes search and versioned selection to one installation and workspace", as
     expect(init?.headers).toMatchObject({ "X-Workspace-ID": "w", "X-Workspace-Slug": "" });
   }
 });
+
+it("only accepts an explicit GitHub marker and ignores supplied destinations", async () => {
+  const item = {
+    id: 42, source: "organization", account: "octo", all: false,
+    installation_all: false, selected: [], version: 1,
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ installations: [
+    { ...item, github_installation: "true", settings_url: "https://example.test" },
+    { ...item, id: 43, github_installation: true, settings_url: "https://example.test" },
+  ] })));
+  expect(await client.listTeamInstallations("w")).toEqual({
+    installations: [item, { ...item, id: 43, github_installation: true }],
+  });
+});

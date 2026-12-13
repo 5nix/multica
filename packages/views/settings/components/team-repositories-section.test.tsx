@@ -27,12 +27,12 @@ const account = {
   installation_all: true, selected: [1],
 };
 const resources = { en: { common, settings } };
-function setup() {
+function setup(source: "personal" | "organization" = "personal") {
   const client = new QueryClient();
   const view = () => (
     <QueryClientProvider client={client}>
       <I18nProvider locale="en" resources={resources}>
-        <TeamRepositoriesSection source="personal" />
+        <TeamRepositoriesSection source={source} />
       </I18nProvider>
     </QueryClientProvider>
   );
@@ -114,9 +114,92 @@ describe("team repositories", () => {
     await open();
     await user.click(screen.getByRole("switch"));
     expect(screen.getByRole("status").textContent).toContain(settings.team_repos.expand);
+    expect(screen.queryByRole("link")).toBeNull();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     await user.click(screen.getByText("Cancel"));
     expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["personal", "https://github.com/settings/installations/42"],
+    ["organization", "https://github.com/organizations/octo/settings/installations/42"],
+  ] as const)("requires explicit confirmation after refreshing %s access", async (source, href) => {
+    const partial = { ...account, source, github_installation: true, installation_all: false };
+    mocks.list.mockResolvedValue({ installations: [partial] });
+    const { open, user, client } = setup(source);
+    await open();
+    await user.click(screen.getByRole("switch"));
+    const link = screen.getByRole("link");
+    expect(link).toHaveAttribute("href", href);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    mocks.list.mockResolvedValue({ installations: [{ ...partial, installation_all: true, selected: [1, 2] }] });
+    await client.refetchQueries({ queryKey: ["team-repositories", "ws", "user", source], exact: true });
+    await screen.findByText(settings.team_repos.include);
+    expect(mocks.update).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Verify and enable" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledExactlyOnceWith("ws", 42, {
+      version: 7, change: "enable", expected_user_id: "user",
+    }));
+  });
+
+  it("rechecks partial access on confirmation without waiting for a focus refresh", async () => {
+    mocks.list.mockResolvedValue({ installations: [{ ...account, github_installation: true, installation_all: false }] });
+    mocks.update.mockRejectedValue(new ApiError("expand", 409, "", { reason_code: "github_installation_expansion_required" }));
+    const { open, user } = setup();
+    await open();
+    await user.click(screen.getByRole("switch"));
+    await user.click(screen.getByRole("button", { name: settings.team_repos.verify_enable }));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(settings.team_repos.expand));
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith("ws", 42, {
+      version: 7, change: "enable", expected_user_id: "user",
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await open();
+    expect(screen.getByRole("switch")).not.toBeChecked();
+  });
+
+  it.each(["Cancel", "Escape"])("leaves partial access unchanged on %s", async (action) => {
+    mocks.list.mockResolvedValue({ installations: [{ ...account, github_installation: true, installation_all: false }] });
+    const { open, user } = setup();
+    await open();
+    await user.click(screen.getByRole("switch"));
+    await screen.findByRole("link");
+    if (action === "Escape") await user.keyboard("{Escape}");
+    else await user.click(screen.getByText("Cancel"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await open();
+    expect(screen.getByRole("switch")).not.toBeChecked();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it.each(["disconnect", "version", "user", "ws"])("drops pending expansion on %s", async (event) => {
+    const partial = { ...account, github_installation: true, installation_all: false };
+    mocks.list.mockResolvedValue({ installations: [partial] });
+    const { open, user, client, refresh } = setup();
+    await open();
+    await user.click(screen.getByRole("switch"));
+    await screen.findByRole("link");
+    if (event === "user" || event === "ws") {
+      mocks[event] = "other";
+      refresh();
+    } else {
+      mocks.list.mockResolvedValue({ installations: event === "disconnect" ? [] : [{ ...partial, version: 8 }] });
+      await client.refetchQueries({ queryKey: ["team-repositories", "ws", "user", "personal"], exact: true });
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("does not use a display label containing path segments for organization settings", async () => {
+    mocks.list.mockResolvedValue({ installations: [{
+      ...account, source: "organization", account: "../other", github_installation: true, installation_all: false,
+    }] });
+    const { open, user } = setup("organization");
+    await open();
+    await user.click(screen.getByRole("switch"));
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it.each([true, false])("changes all=%s without overwriting manual IDs", async (all) => {

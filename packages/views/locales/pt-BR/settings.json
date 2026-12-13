@@ -1521,6 +1521,9 @@
     "include": "Inclui os repositórios atuais e futuros desta conta.",
     "restore": "Salve para restaurar os repositórios da seleção anterior que ainda estão acessíveis.",
     "expand": "Para ativar, conceda ao GitHub App acesso a todos os repositórios desta conta.",
+    "configure": "Abrir configurações do GitHub",
+    "return_confirm": "Salve a alteração no GitHub e volte aqui para verificar o acesso e ativar todos os repositórios.",
+    "verify_enable": "Verificar e ativar",
     "failed": "Não foi possível carregar as permissões dos repositórios.",
     "retry": "Tentar novamente",
     "changed": "As permissões ou a seleção mudaram. Confira as configurações e tente novamente."

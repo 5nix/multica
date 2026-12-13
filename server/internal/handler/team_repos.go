@@ -73,13 +73,14 @@ func (*TeamRepoAdapter) Resolve(context.Context, teamrepos.Claim, teamrepos.Oper
 }
 
 type repoSettings struct {
-	ID              int64            `json:"id"`
-	Account         string           `json:"account"`
-	Source          teamrepos.Source `json:"source"`
-	All             bool             `json:"all"`
-	InstallationAll bool             `json:"installation_all"`
-	Selected        []int64          `json:"selected"`
-	Version         uint64           `json:"version"`
+	ID                 int64            `json:"id"`
+	Account            string           `json:"account"`
+	Source             teamrepos.Source `json:"source"`
+	All                bool             `json:"all"`
+	GitHubInstallation bool             `json:"github_installation,omitempty"`
+	InstallationAll    bool             `json:"installation_all"`
+	Selected           []int64          `json:"selected"`
+	Version            uint64           `json:"version"`
 }
 
 func teamRepoError(w http.ResponseWriter, err error) {
@@ -112,6 +113,7 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 	param := chi.URLParam(r, "installationId")
 	if param == "" && r.Method == http.MethodGet {
 		list := []repoSettings{}
+		_, github := a.catalog.(*teamrepos.GitHubCatalog)
 		for _, id := range a.catalog.IDs() {
 			_, scope, account, ok := a.catalog.Manager(user, id)
 			if !ok {
@@ -125,7 +127,11 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 				teamRepoError(w, err)
 				return
 			}
-			list = append(list, repoSettings{ID: id, Account: account, Source: scope.Source, All: policy.All, InstallationAll: installation.All, Selected: append([]int64{}, policy.Selected...), Version: policy.Version})
+			list = append(list, repoSettings{
+				ID: id, Account: account, Source: scope.Source, GitHubInstallation: github,
+				All: policy.All, InstallationAll: installation.All,
+				Selected: append([]int64{}, policy.Selected...), Version: policy.Version,
+			})
 		}
 		writeJSON(w, 200, map[string]any{"installations": list})
 		return
@@ -151,9 +157,10 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"repositories": repos, "next_cursor": next})
 	case http.MethodPut:
 		var body struct {
-			Version *uint64          `json:"version"`
-			Change  teamrepos.Change `json:"change"`
-			IDs     []int64          `json:"ids"`
+			ExpectedUserID *string          `json:"expected_user_id"`
+			Version        *uint64          `json:"version"`
+			Change         teamrepos.Change `json:"change"`
+			IDs            []int64          `json:"ids"`
 		}
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 		d.DisallowUnknownFields()
@@ -163,9 +170,13 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "invalid repository change")
 			return
 		}
+		if body.ExpectedUserID != nil && *body.ExpectedUserID != user.User {
+			teamRepoError(w, teamrepos.ErrStale)
+			return
+		}
 		token, err := a.service.Begin(ctx, scope, *body.Version, body.Change, body.IDs)
 		if errors.Is(err, teamrepos.ErrExpand) {
-			// This endpoint has no external consent flow. Consume the pending intent.
+			// Confirmation starts a fresh versioned PUT. Never retain an intent across the GitHub visit.
 			if cancelErr := a.service.Finish(ctx, scope, token, false); cancelErr != nil {
 				err = cancelErr
 			}

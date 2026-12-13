@@ -69,7 +69,7 @@ func TestTeamReposManagement(t *testing.T) {
 	if list := settings(owner); len(list) != 1 || list[0].ID != 1 || !list[0].InstallationAll || list[0].Selected == nil || list[0].All {
 		t.Fatal(list)
 	}
-	if list := settings(admin); len(list) != 1 || list[0].ID != 2 || list[0].InstallationAll {
+	if list := settings(admin); len(list) != 1 || list[0].ID != 2 || list[0].GitHubInstallation || list[0].InstallationAll {
 		t.Fatal(list)
 	}
 	call(request(admin, "1", "", nil)).Want(404)
@@ -234,12 +234,17 @@ func teamRepoRequestAs(t *testing.T, user, id, query string, body any) *http.Req
 }
 
 type repoSettingsProvider struct {
-	t      *testing.T
-	status int
-	calls  int
+	t            *testing.T
+	status       int
+	calls        int
+	partial      bool
+	disconnected bool
 }
 
 func (p *repoSettingsProvider) UserToken(context.Context, teamrepos.GitHubRegistration) (string, error) {
+	if p.disconnected {
+		return "", teamrepos.ErrDenied
+	}
 	return "fixture-user", nil
 }
 func (p *repoSettingsProvider) AppJWT(context.Context, teamrepos.GitHubRegistration) (string, error) {
@@ -261,6 +266,9 @@ func (p *repoSettingsProvider) RoundTrip(r *http.Request) (*http.Response, error
 		body = `{"id":11,"type":"User"}`
 	case "/user/installations":
 		body = `{"total_count":1,"installations":[{"id":1,"app_id":7,"account":{"id":11,"type":"User"},"repository_selection":"all","suspended_at":null,"permissions":{"contents":"read"}}]}`
+		if p.partial {
+			body = strings.Replace(body, `"all"`, `"selected"`, 1)
+		}
 	case "/user/installations/1/repositories":
 		body = `{"total_count":1,"repositories":[{"id":101,"name":"First","owner":{"id":11}}]}`
 	default:
@@ -297,16 +305,94 @@ func TestTeamReposGitHubCatalog(t *testing.T) {
 	}
 	call(owner, "1", nil).Want(200)
 	call(owner, "1", map[string]any{"change": "select", "version": 0, "ids": []int{101}}).Want(204)
-	call(owner, "1", map[string]any{"change": "enable", "version": 1}).Want(204)
+	provider.partial = true
+	var out struct{ Installations []repoSettings }
+	call(owner, "", nil).Want(200).JSON(&out)
+	if len(out.Installations) != 1 || !out.Installations[0].GitHubInstallation || out.Installations[0].InstallationAll {
+		t.Fatal(out)
+	}
+	enable := map[string]any{"change": "enable", "version": 1, "expected_user_id": owner}
+	call(owner, "1", enable).Want(409)
+	provider.partial = false
+	provider.disconnected = true
+	call(owner, "1", enable).Want(404)
+	provider.disconnected = false
+	call(owner, "", nil).Want(200).JSON(&out)
+	if len(out.Installations) != 1 || out.Installations[0].All || !out.Installations[0].InstallationAll || out.Installations[0].Version != 1 {
+		t.Fatal(out)
+	}
+	call(owner, "1", enable).Want(204)
+	call(owner, "1", enable).Want(409)
 	provider.status = 429
 	call(owner, "1", map[string]any{"change": "disable", "version": 2}).Want(503)
 	provider.status = 200
-	var out struct{ Installations []repoSettings }
 	call(owner, "", nil).Want(200).JSON(&out)
 	if len(out.Installations) != 1 || !out.Installations[0].All || out.Installations[0].Version != 2 || !slices.Equal(out.Installations[0].Selected, []int64{101}) {
 		t.Fatal(out)
 	}
 	if _, err = testHandler.TeamRepos.Resolve(t.Context(), teamrepos.Claim{}, teamrepos.Read); !errors.Is(err, teamrepos.ErrDenied) {
 		t.Fatal(err)
+	}
+}
+
+type repoOrganizationProvider struct {
+	repoSettingsProvider
+	selections []string
+}
+
+func (p *repoOrganizationProvider) AppJWT(context.Context, teamrepos.GitHubRegistration) (string, error) {
+	return "fixture-app", nil
+}
+
+func (p *repoOrganizationProvider) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != "GET" || r.URL.String() != "https://api.github.com/app/installations/2" || r.Header.Get("Authorization") != "Bearer fixture-app" || len(p.selections) == 0 {
+		p.t.Fatal("unexpected organization request")
+	}
+	body := fmt.Sprintf(`{"id":2,"app_id":7,"account":{"id":22,"type":"Organization"},"repository_selection":%q,"suspended_at":null,"permissions":{"contents":"read"}}`, p.selections[0])
+	p.selections = p.selections[1:]
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestTeamReposOrganizationExpansion(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	admin := createWorkspaceAdmin(t, uuid.NewString()+"@multica.test")
+	other := createWorkspaceAdmin(t, uuid.NewString()+"@multica.test")
+	withFeatureFlag(t, testHandler, featureflags.TeamRepos, true)
+	provider := &repoOrganizationProvider{repoSettingsProvider: repoSettingsProvider{t: t}}
+	scope := teamrepos.Scope{Workspace: testWorkspaceID, Source: teamrepos.Organization, AccountID: 22, InstallationID: 2}
+	catalog, err := teamrepos.NewGitHubCatalog([]teamrepos.GitHubRegistration{{
+		Principal: teamrepos.Principal{Scope: scope}, Account: "example-org", AppID: 7, OrganizationApproved: true,
+	}}, provider, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := testHandler.TeamRepos
+	if err := testHandler.OpenTeamRepoCatalog(catalog, t.TempDir()+"/policies"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testHandler.TeamRepos.Close(); testHandler.TeamRepos = old })
+	call := func(user, id string, body any) *testutil.Response {
+		return testutil.Call(t, testHandler.TeamRepoRequest, teamRepoRequestAs(t, user, id, "", body))
+	}
+	provider.selections = []string{"selected"}
+	var out struct{ Installations []repoSettings }
+	call(admin, "", nil).Want(200).JSON(&out)
+	if len(out.Installations) != 1 || !out.Installations[0].GitHubInstallation || out.Installations[0].InstallationAll || out.Installations[0].Source != teamrepos.Organization {
+		t.Fatal(out)
+	}
+	enable := map[string]any{"change": "enable", "version": 0, "expected_user_id": admin}
+	call(other, "2", enable).Want(409)
+	provider.selections = []string{"all", "selected"}
+	call(admin, "2", enable).Want(409)
+	provider.selections = []string{"all", "all"}
+	call(admin, "2", enable).Want(204)
+	provider.selections = []string{"all"}
+	call(admin, "2", enable).Want(409)
+	provider.selections = []string{"all"}
+	call(admin, "", nil).Want(200).JSON(&out)
+	if len(out.Installations) != 1 || !out.Installations[0].All || out.Installations[0].Version != 1 {
+		t.Fatal(out)
 	}
 }

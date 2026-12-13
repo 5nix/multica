@@ -7,6 +7,7 @@ const installation = z.object({
   account: z.string().min(1),
   source: z.enum(["personal", "organization"]),
   all: z.boolean(),
+  github_installation: z.literal(true).optional().catch(undefined),
   installation_all: z.boolean(),
   selected: z.array(id),
   version: z.number().int().nonnegative().safe(),
@@ -17,6 +18,7 @@ export type TeamRepositoryChange = {
   version: number;
   change: "select" | "enable" | "disable";
   ids?: number[];
+  expected_user_id?: string;
 };
 
 const installations = z.object({

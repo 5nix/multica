@@ -1521,6 +1521,9 @@
     "include": "Inclut les dépôts actuels et futurs de ce compte.",
     "restore": "Enregistrez pour rétablir les dépôts encore accessibles de votre sélection précédente.",
     "expand": "Pour activer cette option, autorisez la GitHub App à accéder à tous les dépôts de ce compte.",
+    "configure": "Ouvrir les paramètres GitHub",
+    "return_confirm": "Enregistrez la modification sur GitHub, puis revenez ici pour vérifier l’accès et activer tous les dépôts.",
+    "verify_enable": "Vérifier et activer",
     "failed": "Impossible de charger les droits d’accès aux dépôts.",
     "retry": "Réessayer",
     "changed": "Les droits ou la sélection ont changé. Vérifiez les paramètres et réessayez."

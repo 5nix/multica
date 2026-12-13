@@ -1521,6 +1521,9 @@
     "include": "Incluye los repositorios actuales y futuros de esta cuenta.",
     "restore": "Guarda para restaurar la selección anterior que siga disponible.",
     "expand": "Para activar esta opción, permite que la GitHub App acceda a todos los repositorios de esta cuenta.",
+    "configure": "Abrir ajustes de GitHub",
+    "return_confirm": "Guarda el cambio en GitHub y vuelve aquí para verificar el acceso y activar todos los repositorios.",
+    "verify_enable": "Verificar y activar",
     "failed": "No se pudieron cargar los permisos de los repositorios.",
     "retry": "Reintentar",
     "changed": "Los permisos o la selección han cambiado. Revisa la configuración y vuelve a intentarlo."

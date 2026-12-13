@@ -7,7 +7,7 @@ import { api, ApiError, dispatchReasonCode, type TeamInstallation, type TeamRepo
 import { useAuthStore } from "@multica/core/auth";
 import { useFeatureEnabled } from "@multica/core/config";
 import { useCurrentWorkspace } from "@multica/core/paths";
-import { Button } from "@multica/ui/components/ui/button";
+import { Button, buttonVariants } from "@multica/ui/components/ui/button";
 import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
@@ -65,7 +65,7 @@ function Installations(scope: Scope) {
             </Button>
           </SettingsRow>
         ) : accounts?.map((item) => (
-          <InstallationRow key={JSON.stringify([item.id, item.account, item.version, item.all, item.installation_all, item.selected])}
+          <InstallationRow key={JSON.stringify([item.id, item.account, item.version, item.all, item.github_installation])}
             scope={scope} item={item} />
         ))}
       </SettingsCard>
@@ -80,7 +80,10 @@ function InstallationRow({ scope, item }: RowProps) {
   const [open, setOpen] = useState(false);
   const client = useQueryClient();
   const save = useMutation({
-    mutationFn: (input: TeamRepositoryChange) => api.updateTeamRepositories(scope.wsId, item.id, input),
+    retry: false,
+    networkMode: "always",
+    mutationFn: (input: TeamRepositoryChange) => api.updateTeamRepositories(scope.wsId, item.id,
+      item.github_installation ? { ...input, expected_user_id: scope.userId } : input),
     onError: (err) => {
       if (dispatchReasonCode(err) === "github_installation_expansion_required") {
         toast.error(t(($) => $.team_repos.expand));
@@ -115,6 +118,13 @@ function InstallationRow({ scope, item }: RowProps) {
   );
 }
 
+function installationSettings(item: TeamInstallation) {
+  if (!item.github_installation) return null;
+  if (item.source === "personal") return `https://github.com/settings/installations/${item.id}`;
+  if (!/^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$/.test(item.account)) return null;
+  return `https://github.com/organizations/${item.account}/settings/installations/${item.id}`;
+}
+
 function Picker({ scope, item, close, saving, submit }: RowProps & {
   close: () => void;
   saving: boolean;
@@ -122,8 +132,11 @@ function Picker({ scope, item, close, saving, submit }: RowProps & {
 }) {
   const { t } = useT("settings");
   const client = useQueryClient();
-  const [all, setAll] = useState(item.all);
-  const [ids, setIds] = useState(() => new Set(item.selected));
+  const [mode, setMode] = useState<"manual" | "all" | "expand">(item.all ? "all" : "manual");
+  const all = mode !== "manual";
+  // A live access refresh can reveal or hide saved IDs without changing the policy version.
+  const [draft, setDraft] = useState<{ base: number[]; ids: Set<number> }>();
+  const ids = draft?.base === item.selected ? draft.ids : new Set(item.selected);
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search.trim(), 250);
   const manual = !all && !item.all;
@@ -149,6 +162,8 @@ function Picker({ scope, item, close, saving, submit }: RowProps & {
   const loading = q !== search.trim() || repositories.isPending || (repositories.isFetching && !repositories.isFetchingNextPage);
   const rows = repositories.data?.pages.flatMap((page) => page.repositories) ?? [];
   const blocked = all && !item.installation_all;
+  const settings = item.installation_all ? null : installationSettings(item);
+  const confirm = all && !item.all && (mode === "expand" || settings !== null);
   return (
     <>
       <DialogHeader>
@@ -157,11 +172,22 @@ function Picker({ scope, item, close, saving, submit }: RowProps & {
       </DialogHeader>
       <label className="flex items-center justify-between gap-3 text-body font-medium">
         {t(($) => $.team_repos.all)}
-        <Switch checked={all} onCheckedChange={setAll} disabled={saving || changed} />
+        <Switch checked={all} disabled={saving || changed} onCheckedChange={(checked) => {
+          setMode(!checked ? "manual" : settings ? "expand" : "all");
+        }} />
       </label>
       <div className="flex h-64 min-h-0 flex-col gap-3 text-body">
         {!manual ? (
-          <p role="status">{blocked ? t(($) => $.team_repos.expand) : all ? t(($) => $.team_repos.include) : t(($) => $.team_repos.restore)}</p>
+          <>
+            <p role="status">{blocked ? t(($) => $.team_repos.expand) : all ? t(($) => $.team_repos.include) : t(($) => $.team_repos.restore)}</p>
+            {blocked && settings ? (
+              <a className={buttonVariants({ size: "sm", variant: "outline", className: "self-start" })}
+                href={settings} target="_blank" rel="noopener noreferrer">
+                {t(($) => $.team_repos.configure)}
+              </a>
+            ) : null}
+            {confirm && blocked ? <p>{t(($) => $.team_repos.return_confirm)}</p> : null}
+          </>
         ) : (
           <>
             <Input value={search} onChange={(event) => setSearch(event.target.value)}
@@ -180,7 +206,7 @@ function Picker({ scope, item, close, saving, submit }: RowProps & {
                     const next = new Set(ids);
                     if (checked) next.add(repo.id);
                     else next.delete(repo.id);
-                    setIds(next);
+                    setDraft({ base: item.selected, ids: next });
                   }} />
                   <span className="truncate">{repo.name}</span>
                 </label>
@@ -198,11 +224,11 @@ function Picker({ scope, item, close, saving, submit }: RowProps & {
       </div>
       <DialogFooter>
         <Button variant="ghost" disabled={saving} onClick={close}>{t(($) => $.repositories.github_cancel)}</Button>
-        <Button disabled={saving || blocked || (manual ? !changed || loading || repositories.isError : all === item.all)}
+        <Button disabled={saving || (blocked && !confirm) || (manual ? !changed || loading || repositories.isError : all === item.all)}
           onClick={() => submit(manual
             ? { version: item.version, change: "select", ids: [...ids] }
             : { version: item.version, change: all ? "enable" : "disable" })}>
-          {t(($) => $.repositories.save)}
+          {confirm ? t(($) => $.team_repos.verify_enable) : t(($) => $.repositories.save)}
         </Button>
       </DialogFooter>
     </>

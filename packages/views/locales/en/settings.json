@@ -1521,6 +1521,9 @@
     "include": "Includes current and future repositories owned by this account.",
     "restore": "Save to restore your previous selections that are still accessible.",
     "expand": "To enable all repositories, grant the GitHub App access to all repositories for this account.",
+    "configure": "Open GitHub settings",
+    "return_confirm": "Save the change on GitHub, then return here to verify access and enable all repositories.",
+    "verify_enable": "Verify and enable",
     "failed": "Could not load repository access.",
     "retry": "Retry",
     "changed": "Access or selections changed. Check the latest settings and try again."
