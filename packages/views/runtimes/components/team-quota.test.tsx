@@ -149,7 +149,7 @@ describe("team quota on the runtimes page", () => {
     expect(requests.summary).toHaveBeenCalledWith("ws");
     expect(requests.usage).toHaveBeenCalledWith("ws");
     act(() => {
-      client.setQueryData(teamQuotaOptions("ws").queryKey, {
+      client.setQueryData(teamQuotaOptions("ws", "u").queryKey, {
         subscriptions: [],
         can_view_usage: false,
       });

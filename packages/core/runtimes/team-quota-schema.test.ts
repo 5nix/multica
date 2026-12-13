@@ -8,6 +8,10 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("team quota", () => {
   it("scopes both queries and requests to the selected workspace", async () => {
+    for (const options of [teamQuotaOptions, teamQuotaUsageOptions]) {
+      expect(options("a", "viewer").queryKey).not.toEqual(options("a", "other").queryKey);
+      expect(options("a", "").enabled).toBe(false);
+    }
     const fetchMock = vi.fn().mockImplementation(async () => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
     const client = new ApiClient("https://example.test");
@@ -18,8 +22,8 @@ describe("team quota", () => {
       expect(headers.get("X-Workspace-ID")).toBe(id);
       expect(headers.get("X-Workspace-Slug")).toBeFalsy();
     }
-    expect(teamQuotaOptions("a").queryKey).not.toEqual(teamQuotaOptions("b").queryKey);
-    expect(teamQuotaUsageOptions("a").queryKey).not.toEqual(teamQuotaOptions("a").queryKey);
+    expect(teamQuotaOptions("a", "viewer").queryKey).not.toEqual(teamQuotaOptions("b", "viewer").queryKey);
+    expect(teamQuotaUsageOptions("a", "viewer").queryKey).not.toEqual(teamQuotaOptions("a", "viewer").queryKey);
   });
 
   it("drops malformed fields and never infers exhaustion from an unknown state", () => {

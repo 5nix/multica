@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useAuthStore } from "@multica/core/auth";
 import { useFeatureEnabled } from "@multica/core/config";
 import {
   teamQuotaOptions,
@@ -13,11 +14,16 @@ import { ProviderLogo } from "./provider-logo";
 
 export function TeamQuota({ wsId }: { wsId: string }) {
   const enabled = useFeatureEnabled("team_quota", false);
-  return enabled && wsId ? <QuotaSummary key={wsId} wsId={wsId} /> : null;
+  const userId = useAuthStore((state) => state.user?.id);
+  return enabled && wsId && userId
+    ? <QuotaSummary key={wsId + "/" + userId} wsId={wsId} userId={userId} />
+    : null;
 }
 
-function QuotaSummary({ wsId }: { wsId: string }) {
-  const { data, dataUpdatedAt, isError } = useQuery(teamQuotaOptions(wsId));
+type Viewer = { wsId: string; userId: string };
+
+function QuotaSummary({ wsId, userId }: Viewer) {
+  const { data, dataUpdatedAt, isError, isFetchedAfterMount } = useQuery(teamQuotaOptions(wsId, userId));
   const { t, i18n } = useT("runtimes");
   const timeAgo = useTimeAgo();
   const timeZone = useViewingTimezone();
@@ -40,7 +46,7 @@ function QuotaSummary({ wsId }: { wsId: string }) {
     return () => clearTimeout(timer);
   }, [data, now]);
 
-  if (!data || isError || (!data.subscriptions.length && !data.can_view_usage)) return null;
+  if (!isFetchedAfterMount || !data || isError || (!data.subscriptions.length && !data.can_view_usage)) return null;
 
   const percent = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 });
   const resetFormat = new Intl.DateTimeFormat(i18n.language, {
@@ -111,15 +117,15 @@ function QuotaSummary({ wsId }: { wsId: string }) {
           </div>
         </section>
       )}
-      {data.can_view_usage && <TeamUsage wsId={wsId} />}
+      {data.can_view_usage && <TeamUsage wsId={wsId} userId={userId} />}
     </div>
   );
 }
 
-function TeamUsage({ wsId }: { wsId: string }) {
-  const { data, isError } = useQuery(teamQuotaUsageOptions(wsId));
+function TeamUsage({ wsId, userId }: Viewer) {
+  const { data, isError, isFetchedAfterMount } = useQuery(teamQuotaUsageOptions(wsId, userId));
   const { t, i18n } = useT("runtimes");
-  if (isError || !data?.usage.length) return null;
+  if (!isFetchedAfterMount || isError || !data?.usage.length) return null;
   const format = new Intl.NumberFormat(i18n.language);
   return (
     <div className="overflow-x-auto">

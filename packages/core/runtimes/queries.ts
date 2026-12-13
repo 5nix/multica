@@ -15,22 +15,24 @@ export const runtimeKeys = {
   rateLimits: (rid: string) => ["runtimes", "rate-limits", rid] as const,
 };
 
-export function teamQuotaOptions(wsId: string) {
+export function teamQuotaOptions(wsId: string, userId: string) {
   return queryOptions({
-    queryKey: [...runtimeKeys.all(wsId), "team-quota"],
+    queryKey: [...runtimeKeys.all(wsId), "team-quota", userId],
     queryFn: () => api.getTeamQuota(wsId),
-    enabled: !!wsId,
+    enabled: !!wsId && !!userId,
+    refetchOnMount: "always",
     refetchInterval: 60_000,
     gcTime: 0,
     retry: false,
   });
 }
 
-export function teamQuotaUsageOptions(wsId: string) {
+export function teamQuotaUsageOptions(wsId: string, userId: string) {
   return queryOptions({
-    queryKey: [...runtimeKeys.all(wsId), "team-quota-usage"],
+    queryKey: ["team-quota-usage", wsId, userId],
     queryFn: () => api.getTeamQuotaUsage(wsId),
-    enabled: !!wsId,
+    enabled: !!wsId && !!userId,
+    refetchOnMount: "always",
     refetchInterval: 60_000,
     gcTime: 0,
     retry: false,
