@@ -94,13 +94,25 @@ func TestWriteInstallationTokenRejectResponse(t *testing.T) {
 		{`"write"`, `"write","issues":"read"`}, {`"write"`, `"write","pull_requests":"write"`},
 	} {
 		body := strings.Replace(valid, tc.from, tc.to, 1)
-		p.intercept = func(*http.Request) (*http.Response, error) { return reply(201, body), nil }
+		p.intercept = func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodDelete {
+				checkInstallationRelease(t, req)
+				return reply(204, ""), nil
+			}
+			return reply(201, body), nil
+		}
 		if token, err := s.WriteInstallationToken(t.Context(), org, 7, teamrepos.Push); token != "" || err != teamrepos.ErrUnavailable {
 			t.Fatal("unsafe response accepted", tc)
 		}
 	}
 	for _, permissions := range []string{`{"contents":"read"}`, `{"contents":"write","pull_requests":"write"}`, `{"pull_requests":"write"}`} {
-		p.intercept = func(*http.Request) (*http.Response, error) { return reply(201, writeResponse(p, permissions)), nil }
+		p.intercept = func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodDelete {
+				checkInstallationRelease(t, req)
+				return reply(204, ""), nil
+			}
+			return reply(201, writeResponse(p, permissions)), nil
+		}
 		if token, err := s.WriteInstallationToken(t.Context(), org, 7, teamrepos.CreatePR); token != "" || err != teamrepos.ErrUnavailable {
 			t.Fatal("incorrect PR permissions accepted")
 		}
@@ -114,7 +126,13 @@ func TestWriteInstallationTokenInterrupted(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			started, resume := make(chan struct{}), make(chan struct{})
+			releases := 0
 			p.intercept = func(req *http.Request) (*http.Response, error) {
+				if req.Method == "DELETE" {
+					checkInstallationRelease(t, req)
+					releases++
+					return reply(204, ""), nil
+				}
 				if req.Method != "POST" {
 					return nil, nil
 				}
@@ -154,6 +172,9 @@ func TestWriteInstallationTokenInterrupted(t *testing.T) {
 			if got := <-done; got.token != "" || got.err != want {
 				t.Fatal("interrupted mint returned credential or wrong error", got.err)
 			}
+			if releases != 1 {
+				t.Fatalf("interrupted grant releases: %d", releases)
+			}
 		})
 	}
 }
@@ -162,6 +183,10 @@ func TestPullRequestInspectionScope(t *testing.T) {
 	p, s := writeFixture(t)
 	for _, level := range []string{"read", "write"} {
 		p.intercept = func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodDelete {
+				checkInstallationRelease(t, req)
+				return reply(204, ""), nil
+			}
 			var got installationGrant
 			if json.NewDecoder(req.Body).Decode(&got) != nil || !reflect.DeepEqual(got, installationGrant{RepositoryIDs: []int64{7}, Permissions: map[string]string{"contents": "read", "pull_requests": "read"}}) {
 				t.Fatal("inspection scope")
@@ -172,5 +197,32 @@ func TestPullRequestInspectionScope(t *testing.T) {
 		if level == "read" && (err != nil || tok == "") || level == "write" && (err == nil || tok != "") {
 			t.Fatal(level, err)
 		}
+	}
+}
+
+func checkInstallationRelease(t *testing.T, req *http.Request) {
+	t.Helper()
+	if req.Method != http.MethodDelete || req.URL.String() != "https://api.github.com/installation/token" ||
+		req.Header.Get("Authorization") != "Bearer synthetic-write" || req.Body != nil {
+		t.Error("unexpected installation release request")
+	}
+	if deadline, ok := req.Context().Deadline(); !ok || time.Until(deadline) > 5*time.Second || req.Context().Err() != nil {
+		t.Error("release needs a live, bounded context")
+	}
+}
+
+func TestRefusedWriteGrantReleased(t *testing.T) {
+	p, s := writeFixture(t)
+	releases := 0
+	p.intercept = func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodDelete {
+			checkInstallationRelease(t, req)
+			releases++
+			return reply(503, ""), nil
+		}
+		return reply(201, writeResponse(p, `{"contents":"write","issues":"write"}`)), nil
+	}
+	if token, err := s.WriteInstallationToken(t.Context(), org, 7, teamrepos.Push); token != "" || err != teamrepos.ErrUnavailable || releases != 1 {
+		t.Fatalf("rejected grant releases: %d, error: %v", releases, err)
 	}
 }

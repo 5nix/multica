@@ -198,6 +198,7 @@ func (c *GitHubCatalog) checkTarget(ctx context.Context, a authorization, token 
 }
 
 type pullRequestReader interface {
+	ReleaseInstallationToken(string)
 	PullRequestReadToken(context.Context, GitHubRegistration, int64) (string, error)
 }
 
@@ -218,6 +219,7 @@ func (c *GitHubCatalog) findDraft(ctx context.Context, a authorization, p Public
 		if err != nil {
 			return draftPR{}, tokenError(err)
 		}
+		defer issuer.ReleaseInstallationToken(token)
 	}
 	var data struct {
 		Node struct {

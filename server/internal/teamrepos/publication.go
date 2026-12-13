@@ -110,6 +110,7 @@ type PublicationResult struct {
 }
 
 type writeTokens interface {
+	ReleaseInstallationToken(string)
 	WriteInstallationToken(context.Context, GitHubRegistration, int64, Operation) (string, error)
 }
 
@@ -156,6 +157,7 @@ func (s *Service) Publish(ctx context.Context, claim Claim, id int64, plan Publi
 		if err != nil {
 			return abort(tokenError(err))
 		}
+		defer tokens.ReleaseInstallationToken(token)
 	}
 	// A token may have rotated while resolving refs. Recheck membership in
 	// this installation with precisely the credential used for the mutation.

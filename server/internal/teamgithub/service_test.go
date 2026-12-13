@@ -291,7 +291,15 @@ func TestDisconnectedDuringMint(t *testing.T) {
 	if err := s.RegisterOrganization(t.Context(), org); err != nil {
 		t.Fatal(err)
 	}
-	p.intercept = func(*http.Request) (*http.Response, error) {
+	released := false
+	p.intercept = func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodDelete {
+			if req.URL.String() != "https://api.github.com/installation/token" || req.Header.Get("Authorization") != "Bearer short-installation" || released {
+				t.Fatal("incorrect late token cleanup")
+			}
+			released = true
+			return reply(204, ""), nil
+		}
 		if err := s.Disconnect(t.Context(), org); err != nil {
 			t.Fatal(err)
 		}
@@ -299,5 +307,8 @@ func TestDisconnectedDuringMint(t *testing.T) {
 	}
 	if token, err := s.InstallationToken(t.Context(), org); token != "" || err != teamrepos.ErrDenied {
 		t.Fatal("late token escaped")
+	}
+	if !released {
+		t.Fatal("late token retained after disconnect")
 	}
 }

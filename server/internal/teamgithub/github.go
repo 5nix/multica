@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -146,12 +147,31 @@ func (s *Service) WriteInstallationToken(ctx context.Context, r teamrepos.GitHub
 	return s.mintInstallationToken(ctx, r, grant)
 }
 
+// ReleaseInstallationToken only accepts a fresh installation token owned by
+// one operation. Cancellation must not skip cleanup, and cleanup failure must
+// not change a publication receipt or cause another mutation.
+func (s *Service) ReleaseInstallationToken(token string) {
+	if !validToken(token) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "https://api.github.com/installation/token", nil)
+	if err == nil {
+		req.Header.Set("Authorization", "Bearer "+token)
+		err = s.send(req, http.StatusNoContent, nil)
+	}
+	if err != nil {
+		slog.Warn("could not confirm GitHub installation token revocation")
+	}
+}
+
 type installationGrant struct {
 	RepositoryIDs []int64           `json:"repository_ids,omitempty"`
 	Permissions   map[string]string `json:"permissions"`
 }
 
-func (s *Service) mintInstallationToken(ctx context.Context, r teamrepos.GitHubRegistration, grant installationGrant) (string, error) {
+func (s *Service) mintInstallationToken(ctx context.Context, r teamrepos.GitHubRegistration, grant installationGrant) (token string, err error) {
 	if ctx.Err() != nil {
 		return "", teamrepos.ErrUnavailable
 	}
@@ -186,6 +206,13 @@ func (s *Service) mintInstallationToken(ctx context.Context, r teamrepos.GitHubR
 	if err = s.send(req, 201, &out); err != nil {
 		return "", err
 	}
+	// A grant can arrive after cancellation or loss of the registration.
+	// Until validation completes, the issuer owns the cleanup.
+	defer func() {
+		if token == "" {
+			s.ReleaseInstallationToken(out.Token)
+		}
+	}()
 	if s.authorized(r) != e {
 		return "", teamrepos.ErrDenied
 	}

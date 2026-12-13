@@ -14,11 +14,12 @@ import (
 
 type publicationStub struct {
 	*githubStub
-	orgSource            bool
-	operation            Operation
-	head, fault          string
-	mutations            int
-	onTarget, onDispatch func()
+	orgSource                     bool
+	operation                     Operation
+	head, fault                   string
+	mutations                     int
+	releasedWrites, releasedReads int
+	onTarget, onDispatch          func()
 }
 
 func (s *publicationStub) WriteInstallationToken(_ context.Context, r GitHubRegistration, id int64, op Operation) (string, error) {
@@ -32,6 +33,17 @@ func (s *publicationStub) PullRequestReadToken(_ context.Context, r GitHubRegist
 		s.t.Fatal("wrong inspection scope")
 	}
 	return "fixture-inspect", nil
+}
+
+func (s *publicationStub) ReleaseInstallationToken(token string) {
+	switch token {
+	case "fixture-scoped":
+		s.releasedWrites++
+	case "fixture-inspect":
+		s.releasedReads++
+	default:
+		s.t.Fatal("released a credential outside the single-repository grant")
+	}
 }
 
 func (s *publicationStub) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -229,6 +241,9 @@ func TestPublicationOnceAcrossHandoff(t *testing.T) {
 							t.Fatal("missing confirmed result")
 						}
 					}
+					if (org && s.releasedWrites != 1) || (!org && s.releasedWrites != 0) {
+						t.Fatalf("write releases after dispatch: %d", s.releasedWrites)
+					}
 					restart()
 					for range 2 {
 						obs, err := f.InspectPublication(ctx, b.Claim, b.RepositoryID, p)
@@ -238,6 +253,9 @@ func TestPublicationOnceAcrossHandoff(t *testing.T) {
 						}
 						_, err = f.Publish(ctx, b.Claim, b.RepositoryID, p)
 						want(t, err, replayErr)
+					}
+					if org && op == CreatePR && s.releasedReads != 2 {
+						t.Fatalf("draft inspection releases: %d", s.releasedReads)
 					}
 					p.Title = "different approval"
 					b.ApprovedWrite, err = p.Digest(*b)
@@ -330,6 +348,9 @@ func TestPublicationDraftMove(t *testing.T) {
 	s.onTarget = func() { s.head = dirID }
 	_, err := f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
 	want(t, err, ErrStale)
+	if s.releasedWrites != 1 {
+		t.Fatal("stale draft retained the write token")
+	}
 	if s.mutations != 0 {
 		t.Fatal("branch change detected too late")
 	}
@@ -341,6 +362,9 @@ func TestPublicationPostDispatchWithdrawal(t *testing.T) {
 	s.onDispatch = func() { b.OrganizationApproved = false }
 	result, err := f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
 	want(t, err, ErrDuplicate)
+	if s.releasedWrites != 1 {
+		t.Fatal("withdrawal retained the write token")
+	}
 	if result != (PublicationResult{}) {
 		t.Fatal("returned outcome after withdrawal")
 	}
