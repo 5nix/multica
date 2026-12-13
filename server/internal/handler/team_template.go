@@ -35,18 +35,28 @@ type templateSnapshot struct {
 
 // A review covers only the portable instruction text and ordered choices.
 // Never serialize the source agent, its secrets, or an inaccessible row.
-func (h *Handler) templatePreview(ctx context.Context, tx pgx.Tx, a db.Agent, viewer pgtype.UUID) (templateSnapshot, error) {
+func (h *Handler) templatePreview(ctx context.Context, tx pgx.Tx, a db.Agent, viewer pgtype.UUID, deciding bool) (templateSnapshot, error) {
 	var empty templateSnapshot
 	if a.Kind != "user" || a.SystemKey.String != "" || a.ArchivedAt.Valid || a.PermissionMode != "public_to" || fallbackHasOverrides(a) || strings.TrimSpace(a.Instructions) == "" {
 		return empty, nil
 	}
-	if _, err := fallbackMember(ctx, tx, a.WorkspaceID, a.OwnerID); err != nil {
+	q := h.Queries.WithTx(tx)
+	var owner db.Member
+	var err error
+	if deciding {
+		owner, err = fallbackMember(ctx, tx, a.WorkspaceID, a.OwnerID)
+	} else {
+		owner, err = q.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{WorkspaceID: a.WorkspaceID, UserID: a.OwnerID})
+	}
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errFallbackForbidden) {
 			return empty, nil
 		}
 		return empty, err
 	}
-	q := h.Queries.WithTx(tx)
+	if !roleAllowed(owner.Role, "member", "owner", "admin") {
+		return empty, nil
+	}
 	skills, err := q.ListAgentSkills(ctx, a.ID)
 	if err != nil || len(skills) > 0 {
 		return empty, err
@@ -66,11 +76,13 @@ func (h *Handler) templatePreview(ctx context.Context, tx pgx.Tx, a db.Agent, vi
 		if err != nil {
 			return empty, nil
 		}
-		if err := lockFallbackRuntime(ctx, tx, a.WorkspaceID, id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return empty, nil
+		if deciding {
+			if err := lockFallbackRuntime(ctx, tx, a.WorkspaceID, id); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return empty, nil
+				}
+				return empty, err
 			}
-			return empty, err
 		}
 		rt, err := q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{WorkspaceID: a.WorkspaceID, ID: id})
 		if err != nil {
@@ -83,7 +95,7 @@ func (h *Handler) templatePreview(ctx context.Context, tx pgx.Tx, a db.Agent, vi
 		s.Rows = append(s.Rows, templateRow{Row: row, RuntimeName: rt.Name})
 		bindings = append(bindings, binding{rt.OwnerID, rt.Provider, rt.DaemonID.String})
 	}
-	data, err := json.Marshal([]any{"template-v1", a.WorkspaceID, a.ID, a.OwnerID, a.MaxConcurrentTasks, c.Version, s.Instructions, s.Rows, bindings})
+	data, err := json.Marshal([]any{"template-v2", a.WorkspaceID, a.ID, a.OwnerID, a.MaxConcurrentTasks, c.Version, s.Instructions, c.Rows, bindings})
 	if err != nil {
 		return empty, err
 	}
@@ -92,8 +104,8 @@ func (h *Handler) templatePreview(ctx context.Context, tx pgx.Tx, a db.Agent, vi
 	return s, nil
 }
 
-func templateReviewer(ctx context.Context, tx pgx.Tx, review db.TeamTemplateReview) bool {
-	m, err := fallbackMember(ctx, tx, review.WorkspaceID, review.ReviewedBy)
+func templateReviewer(ctx context.Context, q *db.Queries, review db.TeamTemplateReview) bool {
+	m, err := q.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{WorkspaceID: review.WorkspaceID, UserID: review.ReviewedBy})
 	return err == nil && isWorkspaceAdmin(m)
 }
 
@@ -167,14 +179,14 @@ func (h *Handler) TeamTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if change.Approved == nil || *change.Approved {
-		s, err := h.templatePreview(ctx, tx, a, reviewer.UserID)
+		s, err := h.templatePreview(ctx, tx, a, reviewer.UserID, change.Approved != nil)
 		if err != nil {
 			writeError(w, 503, "review unavailable")
 			return
 		}
 		if change.Approved == nil {
 			s.Version = review.Version
-			s.Approved = s.Eligible && s.Fingerprint == review.Fingerprint && templateReviewer(ctx, tx, review)
+			s.Approved = s.Eligible && s.Fingerprint == review.Fingerprint && templateReviewer(ctx, q, review)
 			writeJSON(w, 200, s)
 			return
 		}

@@ -46,7 +46,7 @@ func (r *PersonalRun) ReviewedTemplate(ctx context.Context) (ReviewedTemplate, e
 		Version: r.reviewVersion, Instructions: a.Instructions, Candidate: fallbackPrimary(a)}, nil
 }
 
-// Rebuild the projection under the same source lock as a review. A new
+// Rebuild the projection from one committed snapshot. A new
 // decision only applies to subsequently enqueued work, even if identical.
 func (r *PersonalRun) reviewMatches(ctx context.Context, t db.AgentTaskQueue, selected db.Agent) bool {
 	h := r.h
@@ -58,20 +58,26 @@ func (r *PersonalRun) reviewMatches(ctx context.Context, t db.AgentTaskQueue, se
 		return false
 	}
 	defer tx.Rollback(ctx)
+	// A concurrent heartbeat holds a row lock without changing authority.
+	// Use a fresh snapshot on every check, including after resource I/O.
+	if _, err = tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
+		return false
+	}
 	q := h.Queries.WithTx(tx)
-	source, err := q.GetAgentForUpdate(ctx, t.AgentID)
+	source, err := q.GetAgent(ctx, t.AgentID)
 	if err != nil || source.WorkspaceID != selected.WorkspaceID || source.OwnerID != selected.OwnerID || source.Instructions != selected.Instructions {
 		return false
 	}
 	review, err := q.GetTeamTemplateReview(ctx, db.GetTeamTemplateReviewParams{WorkspaceID: source.WorkspaceID, AgentID: source.ID})
 	if err != nil || review.Version != r.reviewVersion || !review.ReviewedAt.Valid || !review.ReviewedAt.Time.Before(t.CreatedAt.Time) ||
-		review.Fingerprint == "" || !templateReviewer(ctx, tx, review) {
+		review.Fingerprint == "" || !templateReviewer(ctx, q, review) {
 		return false
 	}
-	if _, err := fallbackMember(ctx, tx, source.WorkspaceID, t.InitiatorUserID); err != nil {
+	caller, err := q.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{WorkspaceID: source.WorkspaceID, UserID: t.InitiatorUserID})
+	if err != nil || !roleAllowed(caller.Role, "member", "owner", "admin") {
 		return false
 	}
-	preview, err := h.templatePreview(ctx, tx, source, review.ReviewedBy)
+	preview, err := h.templatePreview(ctx, tx, source, review.ReviewedBy, false)
 	if err != nil || !preview.Eligible || preview.Fingerprint != review.Fingerprint {
 		return false
 	}
