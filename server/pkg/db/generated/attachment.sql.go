@@ -335,6 +335,7 @@ const deleteAttachmentsBySourceContext = `-- name: DeleteAttachmentsBySourceCont
 DELETE FROM attachment
 WHERE workspace_id = $1
   AND source_context_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 RETURNING id, workspace_id, issue_id, comment_id, uploader_type, uploader_id, filename, url, content_type, size_bytes, created_at, chat_session_id, chat_message_id, task_id, source_context_id, width, height
 `
 
@@ -382,9 +383,15 @@ func (q *Queries) DeleteAttachmentsBySourceContext(ctx context.Context, arg Dele
 }
 
 const deleteCommentAttachments = `-- name: DeleteCommentAttachments :many
-DELETE FROM attachment
-WHERE comment_id = $1 AND workspace_id = $2
-RETURNING url
+WITH detached_chat AS (
+  UPDATE attachment SET comment_id = NULL, issue_id = NULL
+  WHERE comment_id = $1 AND workspace_id = $2
+    AND (chat_session_id IS NOT NULL OR chat_message_id IS NOT NULL OR task_id IS NOT NULL)
+)
+DELETE FROM attachment AS a
+WHERE a.comment_id = $1 AND a.workspace_id = $2
+  AND a.chat_session_id IS NULL AND a.chat_message_id IS NULL AND a.task_id IS NULL
+RETURNING a.url
 `
 
 type DeleteCommentAttachmentsParams struct {
@@ -394,6 +401,7 @@ type DeleteCommentAttachmentsParams struct {
 
 // Part of the comment delete transaction: removes the deleted comment's
 // attachments and returns their storage URLs for cleanup after commit.
+// Detach legacy chat rows before a hard delete can cascade to them.
 func (q *Queries) DeleteCommentAttachments(ctx context.Context, arg DeleteCommentAttachmentsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, deleteCommentAttachments, arg.CommentID, arg.WorkspaceID)
 	if err != nil {
@@ -695,8 +703,9 @@ func (q *Queries) LinkAttachmentsToIssue(ctx context.Context, arg LinkAttachment
 
 const listAttachmentURLsByIssueOrComments = `-- name: ListAttachmentURLsByIssueOrComments :many
 SELECT a.url FROM attachment a
-WHERE a.issue_id = $1
-   OR a.comment_id IN (SELECT c.id FROM comment c WHERE c.issue_id = $1)
+WHERE (a.issue_id = $1
+   OR a.comment_id IN (SELECT c.id FROM comment c WHERE c.issue_id = $1))
+  AND a.chat_session_id IS NULL AND a.chat_message_id IS NULL AND a.task_id IS NULL
 `
 
 func (q *Queries) ListAttachmentURLsByIssueOrComments(ctx context.Context, issueID pgtype.UUID) ([]string, error) {

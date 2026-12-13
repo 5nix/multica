@@ -78,15 +78,23 @@ ORDER BY created_at ASC, id ASC;
 
 -- name: ListAttachmentURLsByIssueOrComments :many
 SELECT a.url FROM attachment a
-WHERE a.issue_id = $1
-   OR a.comment_id IN (SELECT c.id FROM comment c WHERE c.issue_id = $1);
+WHERE (a.issue_id = $1
+   OR a.comment_id IN (SELECT c.id FROM comment c WHERE c.issue_id = $1))
+  AND a.chat_session_id IS NULL AND a.chat_message_id IS NULL AND a.task_id IS NULL;
 
 -- name: DeleteCommentAttachments :many
 -- Part of the comment delete transaction: removes the deleted comment's
 -- attachments and returns their storage URLs for cleanup after commit.
-DELETE FROM attachment
-WHERE comment_id = @comment_id AND workspace_id = @workspace_id
-RETURNING url;
+-- Detach legacy chat rows before a hard delete can cascade to them.
+WITH detached_chat AS (
+  UPDATE attachment SET comment_id = NULL, issue_id = NULL
+  WHERE comment_id = @comment_id AND workspace_id = @workspace_id
+    AND (chat_session_id IS NOT NULL OR chat_message_id IS NOT NULL OR task_id IS NOT NULL)
+)
+DELETE FROM attachment AS a
+WHERE a.comment_id = @comment_id AND a.workspace_id = @workspace_id
+  AND a.chat_session_id IS NULL AND a.chat_message_id IS NULL AND a.task_id IS NULL
+RETURNING a.url;
 
 -- name: LinkAttachmentsToComment :exec
 -- An unbound upload is a draft and joins only its own uploader's comment
@@ -363,6 +371,7 @@ ORDER BY created_at ASC, id ASC;
 DELETE FROM attachment
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND source_context_id = sqlc.arg(source_context_id)
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 RETURNING *;
 
 -- name: ListSourceContextAttachmentURLsByWorkspace :many

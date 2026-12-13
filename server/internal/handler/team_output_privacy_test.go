@@ -296,3 +296,46 @@ func TestTeamOutputPrivacyChatAttachmentRetry(t *testing.T) {
 	dbfx.Exec(t, "UPDATE agent_task_queue SET retry_of_task_id=NULL WHERE id=$1", retry.ID)
 	read(input, 404)
 }
+
+func TestTeamOutputPrivacyLegacyDeletion(t *testing.T) {
+	for _, mode := range []string{"comment", "issue", "issue_with_comment"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFallbackChat(t, false)
+			issue := dbfx.Issue(t, "Attachment ownership")
+			var comment string
+			if mode != "issue" {
+				comment = dbfx.Comment(t, issue, "legacy comment")
+			}
+			private := seedAttachmentURL(t, "chat/private", "private.txt", "text/plain", 4)
+			ordinary := seedAttachmentURL(t, "issue/regular", "regular.txt", "text/plain", 4)
+			dbfx.Exec(t, "UPDATE attachment SET issue_id=$1, comment_id=NULLIF($2::text, '')::uuid WHERE id IN ($3,$4)", issue, comment, private, ordinary)
+			dbfx.Exec(t, "UPDATE attachment SET chat_session_id=$2, uploader_id=$3 WHERE id=$1", private, f.session, f.member.UserID)
+			var urls []string
+			if mode == "comment" {
+				result, err := testHandler.deleteComment(t.Context(), parseUUID(comment), parseUUID(testWorkspaceID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				urls = result.AttachmentURLs
+			} else {
+				entity, err := testHandler.Queries.GetIssueInWorkspace(t.Context(), db.GetIssueInWorkspaceParams{ID: parseUUID(issue), WorkspaceID: parseUUID(testWorkspaceID)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := testHandler.deleteIssueAndCollectAttachmentURLs(t.Context(), entity, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				urls = result.AttachmentURLs
+			}
+			if len(urls) != 1 || urls[0] != "issue/regular" {
+				t.Errorf("unexpected cleanup list %v", urls)
+			}
+			var retained bool
+			dbfx.QueryRow(t, "SELECT EXISTS (SELECT 1 FROM attachment WHERE id=$1 AND chat_session_id=$2 AND issue_id IS NULL AND comment_id IS NULL)", private, f.session).Scan(&retained)
+			if !retained {
+				t.Fatal("chat attachment lost during cleanup")
+			}
+		})
+	}
+}
