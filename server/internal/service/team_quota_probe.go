@@ -76,7 +76,13 @@ func TeamQuotaView(ctx context.Context, q *db.Queries, r *teamquota.Registry, ws
 	var conflicts []teamquota.Binding
 	for _, b := range bindings {
 		row, ok := byID[b.RuntimeID]
-		if ok && row.Generation >= b.Generation {
+		if !ok || !row.OwnerID.Valid || row.Provider != b.Provider ||
+			(b.LoginOwnerID.Valid && row.OwnerID != b.LoginOwnerID) {
+			conflicts = append(conflicts, b)
+			continue
+		}
+		b.SnapshotOwner = row.OwnerID
+		if row.Generation >= b.Generation {
 			if row.Generation != b.Generation || !row.OwnerMatches || !bytes.Equal(row.BindingHash, b.Fingerprint[:]) {
 				conflicts = append(conflicts, b)
 				continue

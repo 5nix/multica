@@ -27,7 +27,7 @@ func (h *Handler) GetTeamQuotaUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var runtimes []pgtype.UUID
+	var runtimes, owners []pgtype.UUID
 	var providers []string
 	var starts []time.Time
 	view, err := service.TeamQuotaView(r.Context(), h.Queries, h.TeamQuota, member.WorkspaceID)
@@ -38,6 +38,7 @@ func (h *Handler) GetTeamQuotaUsage(w http.ResponseWriter, r *http.Request) {
 	for _, b := range view.Snapshot(member.WorkspaceID) {
 		if b.ShareSummary {
 			runtimes = append(runtimes, b.RuntimeID)
+			owners = append(owners, b.SnapshotOwner)
 			providers = append(providers, b.Provider)
 			starts = append(starts, b.Since)
 		}
@@ -50,9 +51,9 @@ func (h *Handler) GetTeamQuotaUsage(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.DB.Query(r.Context(), `
 		WITH RECURSIVE attempts AS (
 		    SELECT t.id, t.agent_id, SUM(tu.input_tokens) AS inputs, SUM(tu.output_tokens) AS outputs
-		    FROM unnest($2::uuid[], $3::text[], $4::timestamptz[]) b(runtime_id, provider, since)
+		    FROM unnest($2::uuid[], $3::text[], $4::timestamptz[], $5::uuid[]) b(runtime_id, provider, since, owner_id)
 		    JOIN agent_runtime rt ON rt.id = b.runtime_id AND rt.provider = b.provider
-		        AND rt.workspace_id = $1 AND rt.owner_id IS NOT NULL
+		        AND rt.workspace_id = $1 AND rt.owner_id = b.owner_id
 		    JOIN agent_task_queue t ON t.runtime_id = rt.id
 		    JOIN agent a ON a.id = t.agent_id AND a.workspace_id = $1
 		    JOIN task_usage tu ON tu.task_id = t.id
@@ -89,7 +90,7 @@ func (h *Handler) GetTeamQuotaUsage(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN member m ON m.workspace_id = $1 AND m.user_id = req.user_id
 		LEFT JOIN "user" u ON u.id = m.user_id
 		GROUP BY m.user_id, u.name, a.id, a.name, attribution
-		ORDER BY m.user_id NULLS LAST, a.id, attribution`, member.WorkspaceID, runtimes, providers, starts)
+		ORDER BY m.user_id NULLS LAST, a.id, attribution`, member.WorkspaceID, runtimes, providers, starts, owners)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load team usage")
 		return

@@ -35,10 +35,12 @@ func (q *Queries) GetTeamQuotaProbe(ctx context.Context, arg GetTeamQuotaProbePa
 }
 
 const listTeamQuotaProbes = `-- name: ListTeamQuotaProbes :many
-SELECT p.workspace_id, p.runtime_id, p.owner_id, p.generation, p.binding_hash, p.samples, COALESCE(p.owner_id = r.owner_id, false)::boolean AS owner_matches
-FROM team_quota_probe p
-LEFT JOIN agent_runtime r ON r.id = p.runtime_id AND r.workspace_id = p.workspace_id
-WHERE p.workspace_id=$1 AND p.runtime_id = ANY($2::uuid[])
+SELECT r.id AS runtime_id, r.owner_id, r.provider,
+    COALESCE(p.generation, 0)::bigint AS generation, p.binding_hash, p.samples,
+    COALESCE(p.owner_id = r.owner_id, false)::boolean AS owner_matches
+FROM agent_runtime r
+LEFT JOIN team_quota_probe p ON p.runtime_id = r.id AND p.workspace_id = r.workspace_id
+WHERE r.workspace_id=$1 AND r.id = ANY($2::uuid[])
 `
 
 type ListTeamQuotaProbesParams struct {
@@ -47,15 +49,16 @@ type ListTeamQuotaProbesParams struct {
 }
 
 type ListTeamQuotaProbesRow struct {
-	WorkspaceID  pgtype.UUID `json:"workspace_id"`
 	RuntimeID    pgtype.UUID `json:"runtime_id"`
 	OwnerID      pgtype.UUID `json:"owner_id"`
+	Provider     string      `json:"provider"`
 	Generation   int64       `json:"generation"`
 	BindingHash  []byte      `json:"binding_hash"`
 	Samples      []byte      `json:"samples"`
 	OwnerMatches bool        `json:"owner_matches"`
 }
 
+// Registration still needs a current runtime owner before the first sample.
 func (q *Queries) ListTeamQuotaProbes(ctx context.Context, arg ListTeamQuotaProbesParams) ([]ListTeamQuotaProbesRow, error) {
 	rows, err := q.db.Query(ctx, listTeamQuotaProbes, arg.WorkspaceID, arg.RuntimeIds)
 	if err != nil {
@@ -66,9 +69,9 @@ func (q *Queries) ListTeamQuotaProbes(ctx context.Context, arg ListTeamQuotaProb
 	for rows.Next() {
 		var i ListTeamQuotaProbesRow
 		if err := rows.Scan(
-			&i.WorkspaceID,
 			&i.RuntimeID,
 			&i.OwnerID,
+			&i.Provider,
 			&i.Generation,
 			&i.BindingHash,
 			&i.Samples,

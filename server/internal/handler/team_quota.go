@@ -63,7 +63,7 @@ func (h *Handler) GetTeamQuota(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "failed to load subscription")
 			return
 		}
-		if rt.Provider != binding.Provider || !rt.OwnerID.Valid {
+		if rt.Provider != binding.Provider || !rt.OwnerID.Valid || rt.OwnerID != binding.SnapshotOwner {
 			continue
 		}
 		// A team probe can publish its own summary independently of machine access.

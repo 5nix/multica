@@ -17,7 +17,9 @@ import (
 )
 
 type Binding struct {
-	Fingerprint [32]byte `json:"-"`
+	// Read-only snapshot identity for rechecking subsequent summary and usage queries.
+	SnapshotOwner pgtype.UUID `json:"-"`
+	Fingerprint   [32]byte    `json:"-"`
 	// Explicitly authorize the collector to report subscription login state.
 	LoginOwnerID pgtype.UUID `json:"login_owner_id"`
 	WorkspaceID  pgtype.UUID `json:"workspace_id"`

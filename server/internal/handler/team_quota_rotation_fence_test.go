@@ -97,3 +97,31 @@ func TestTeamQuotaRotationFenceHold(t *testing.T) {
 	useSharedQuota(next.registry(t))
 	f.deliver(t, task, f.primary, false)
 }
+
+// Owner pinning applies before the first collector report as well as after
+// rotation. A runtime with a new owner cannot represent the old subscription.
+func TestTeamQuotaRegistrationOwnerBeforeProbe(t *testing.T) {
+	for _, seeded := range []bool{false, true} {
+		name := "first_report_pending"
+		if seeded {
+			name = "previous_generation"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newSharedQuota(t)
+			if seeded {
+				useSharedQuota(f.registry(t))
+				f.put(t, 204, f.report(3*time.Minute, 10))
+				f.binding.Generation++
+			}
+			f.binding.LoginOwnerID = parseUUID(uuid.NewString())
+			useSharedQuota(f.registry(t))
+			f.reportNativeSession(t, time.Minute, 100)
+			f.put(t, 400, f.report(0, 100))
+			if got := sharedQuotaSummary(t, testWorkspaceID); len(got) != 0 {
+				t.Errorf("published subscription for a different registered owner: %d", len(got))
+			}
+			task := f.assign(t, f.primary)
+			f.deliver(t, task, f.primary, false)
+		})
+	}
+}

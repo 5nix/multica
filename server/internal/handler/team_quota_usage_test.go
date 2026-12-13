@@ -114,6 +114,10 @@ func TestTeamQuotaUsage(t *testing.T) {
 	wrong.Provider = "other"
 	configure(wrong)
 	assertEmpty()
+	wrong = binding
+	wrong.LoginOwnerID = parseUUID(sender)
+	configure(wrong)
+	assertEmpty()
 	unowned := fx.Runtime(t, "Unowned", testutil.Cols{"owner_id": nil})
 	for _, id := range []string{fx.Runtime(t, "Personal"), unowned} {
 		record(fx.Task(t, first, testutil.Cols{"status": "completed", "runtime_id": id}), "a", 999, 999)
