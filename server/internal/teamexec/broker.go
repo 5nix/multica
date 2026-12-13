@@ -1,7 +1,7 @@
 //go:build darwin || linux
 
 // Package teamexec models a local synthetic broker. Only the broker can
-// access its private store. No process sandbox or real provider is supported.
+// access its private store. Only isolated fixture programs are supported.
 package teamexec
 
 import (

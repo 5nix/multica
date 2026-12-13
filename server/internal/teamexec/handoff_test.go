@@ -1,22 +1,43 @@
+//go:build darwin || linux
+
 package teamexec
 
 import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
 
-func TestIsolatedHandoff(t *testing.T) {
+func buildIsolatedWorker(t *testing.T, source string) string {
+	t.Helper()
 	exe := filepath.Join(t.TempDir(), "isolated-worker")
-	build := exec.CommandContext(t.Context(), "go", "build", "-race=false", "-o", exe, "./testdata/isolated-worker")
+	build := exec.CommandContext(t.Context(), "go", "build", "-race=false", "-o", exe, source)
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build isolated worker: %v: %s", err, output)
 	}
 
+	return exe
+}
+
+func TestIsolatedHandoff(t *testing.T) {
+	exe := buildIsolatedWorker(t, "./testdata/isolated-worker")
+	if runtime.GOOS == "linux" {
+		for _, helper := range []string{"/usr/bin/bwrap", "/usr/bin/prlimit"} {
+			if _, err := os.Stat(helper); errors.Is(err, fs.ErrNotExist) {
+				b := openBroker(t, t.TempDir())
+				check(t, b.provision(alice))
+				reject(t, b.runIsolated(t.Context(), alice, first, 1, exe, "prepare"))
+				t.Skipf("verified refusal without %s", helper)
+			}
+		}
+	}
 	t.Run("persistence and separation", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()

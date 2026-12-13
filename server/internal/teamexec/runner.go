@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package teamexec
 
 import (
@@ -15,6 +17,9 @@ func (b *broker) runIsolated(parent context.Context, id binding, n *node, genera
 	cmd, err := isolatedCommand(ctx, executable, args...)
 	if err != nil {
 		return err
+	}
+	for _, f := range cmd.ExtraFiles {
+		defer f.Close()
 	}
 	if err := ctx.Err(); err != nil {
 		return err
