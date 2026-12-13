@@ -72,7 +72,7 @@ func NewLocal(identity Identity, github GitHub, dir string) (*Service, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.Join(err, s.Close())
 	}
-	if err := s.local.load(s.policies); err != nil {
+	if err := s.local.load(s.policies, s.writes); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	return s, nil
@@ -80,15 +80,23 @@ func NewLocal(identity Identity, github GitHub, dir string) (*Service, error) {
 
 // Close invalidates outstanding changes before releasing directory ownership.
 func (s *Service) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.local == nil || s.closed {
+	if s.local == nil {
 		return nil
 	}
-	s.closed = true
-	clear(s.changes)
-	clear(s.policies)
-	return errors.Join(s.local.root.Remove(lockName), s.local.root.Close())
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		clear(s.changes)
+		s.mu.Unlock()
+		// Keep the directory and policies until all dispatched writes settle.
+		s.inFlight.Wait()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		clear(s.policies)
+		clear(s.writes)
+		s.closeErr = errors.Join(s.local.root.Remove(lockName), s.local.root.Close())
+	})
+	return s.closeErr
 }
 
 func (r record) valid() bool {
@@ -107,7 +115,7 @@ func (r record) valid() bool {
 
 var errInvalidState = errors.New("invalid repository policy storage")
 
-func (l *localStore) load(policies map[Principal]Policy) error {
+func (l *localStore) load(policies map[Principal]Policy, writes map[effect]error) error {
 	info, err := l.root.Lstat(stateName)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -123,16 +131,35 @@ func (l *localStore) load(policies map[Principal]Policy) error {
 		return err
 	}
 	var state snapshotFile
-	var rows []record
-	if json.Unmarshal(raw, &state) != nil || sha256.Sum256(state.Records) != state.Digest ||
-		json.Unmarshal(state.Records, &rows) != nil || len(rows) == 0 {
+	if json.Unmarshal(raw, &state) != nil || sha256.Sum256(state.Records) != state.Digest {
+		return errInvalidState
+	}
+	var data localData
+	// The original payload was a bare array of policies.
+	if len(state.Records) > 0 && state.Records[0] == '[' {
+		if json.Unmarshal(state.Records, &data.Policies) != nil {
+			return errInvalidState
+		}
+	} else {
+		if json.Unmarshal(state.Records, &data) != nil || data.Effects == nil {
+			return errInvalidState
+		}
+		encoded, err := json.Marshal(data)
+		if err != nil || !bytes.Equal(encoded, state.Records) {
+			return errInvalidState
+		}
+		if err := data.restore(writes); err != nil {
+			return err
+		}
+	}
+	if len(data.Policies) == 0 {
 		return errInvalidState
 	}
 	canonical, err := json.Marshal(state)
 	if err != nil || !bytes.Equal(bytes.TrimSpace(raw), canonical) {
 		return errInvalidState
 	}
-	for _, r := range rows {
+	for _, r := range data.Policies {
 		if !r.valid() || policies[r.Principal].Version != 0 {
 			return errInvalidState
 		}
@@ -141,19 +168,29 @@ func (l *localStore) load(policies map[Principal]Policy) error {
 	return nil
 }
 
-// save runs under Service.mu. Rename is the commit point.
-func (l *localStore) save(policies map[Principal]Policy, p Principal, next Policy) error {
-	update := record{p, next}
-	if !update.valid() {
-		return errInvalidState
+// save runs under Service.mu. A nil update persists an effect transition.
+func (s *Service) save(update *record) error {
+	l := s.local
+	state := localData{Effects: make(map[effect]string, len(s.writes))}
+	if update != nil {
+		if !update.valid() {
+			return errInvalidState
+		}
+		state.Policies = append(state.Policies, *update)
 	}
-	rows := []record{update}
-	for key, v := range policies {
-		if key != p {
-			rows = append(rows, record{key, v})
+	for key, v := range s.policies {
+		if update == nil || key != update.Principal {
+			state.Policies = append(state.Policies, record{key, v})
 		}
 	}
-	data, err := json.Marshal(rows)
+	for key, result := range s.writes {
+		if result == ErrDuplicate {
+			state.Effects[key] = "completed"
+		} else {
+			state.Effects[key] = "reserved"
+		}
+	}
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -172,10 +209,14 @@ func (l *localStore) save(policies map[Principal]Policy, p Principal, next Polic
 	if err := l.root.Rename(tempName, stateName); err != nil {
 		return err
 	}
-	// Directory sync is best effort: a successful rename already published the policy.
-	if dir, err := l.root.Open("."); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
+	// A reservation must survive a crash before dispatch. Policy updates
+	// retain their original rename commit point.
+	dir, err := l.root.Open(".")
+	if err == nil {
+		err = errors.Join(dir.Sync(), dir.Close())
+	}
+	if update == nil {
+		return err
 	}
 	return nil
 }

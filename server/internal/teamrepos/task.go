@@ -30,8 +30,6 @@ type Binding struct {
 	EffectID                              string
 }
 
-type effect struct{ workspace, task, id string }
-
 func (s *Service) authorize(ctx context.Context, claim Claim, id int64, op Operation) (Binding, error) {
 	if claim.Workspace == "" || claim.Task == "" || claim.Project == "" || claim.Agent == "" || claim.Runtime == "" || claim.Generation == 0 || id <= 0 {
 		return Binding{}, ErrDenied
@@ -87,19 +85,13 @@ func (s *Service) Write(ctx context.Context, claim Claim, id int64, op Operation
 	if b.EffectID == "" {
 		return ErrDenied
 	}
-	key := effect{claim.Workspace, claim.Task, b.EffectID}
-	s.mu.Lock()
-	if previous := s.writes[key]; previous != nil {
-		s.mu.Unlock()
-		return previous
+	key := effectKey(claim.Workspace, claim.Task, b.EffectID)
+	if err := s.reserve(key); err != nil {
+		return err
 	}
-	s.writes[key] = ErrUncertain
-	s.mu.Unlock()
+	defer s.inFlight.Done()
 	if err = s.github.Write(ctx, b, op); err != nil {
 		return ErrUncertain
 	}
-	s.mu.Lock()
-	s.writes[key] = ErrDuplicate
-	s.mu.Unlock()
-	return nil
+	return s.complete(key)
 }

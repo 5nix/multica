@@ -1,6 +1,9 @@
 package teamfiles
 
-import "context"
+import (
+	"bytes"
+	"context"
+)
 
 // TaskAuthorizer is optional. ResolveTask must verify active task ownership,
 // current initiator membership, node registration, isolation, generation and
@@ -21,11 +24,13 @@ type Attempt struct {
 	AudienceIncludesGuests bool
 }
 
-// Selection is an in-process reference, never a serialized bearer credential.
+// Selection is local to one service. Restore creates a fresh reference from
+// the persisted binding after authenticating the active attempt.
 type Selection struct {
 	service      *Service
 	id, revision string
 	attempt      Attempt
+	proof        selectionProof
 }
 
 func (s *Service) resolve(ctx context.Context, ws, task string, r record, read bool) (Selection, error) {
@@ -53,7 +58,7 @@ func (s *Service) resolve(ctx context.Context, ws, task string, r record, read b
 	default:
 		return Selection{}, ErrDenied
 	}
-	return Selection{s, r.ID, r.Revision, a}, nil
+	return Selection{service: s, id: r.ID, revision: r.Revision, attempt: a}, nil
 }
 
 func (s *Service) Select(ctx context.Context, ws, task, id string) (Selection, error) {
@@ -62,7 +67,20 @@ func (s *Service) Select(ctx context.Context, ws, task, id string) (Selection, e
 		return Selection{}, err
 	}
 	defer o.mu.Unlock()
-	return s.resolve(ctx, ws, task, o.record, false)
+	ref, err := s.resolve(ctx, ws, task, o.record, false)
+	if err != nil {
+		return Selection{}, err
+	}
+	return s.persist(ctx, o.record, ref, nil)
+}
+
+func (s *Service) checkReader(ctx context.Context, r record, ref Selection) bool {
+	current, err := s.resolve(ctx, r.Workspace, ref.attempt.Task, r, true)
+	if err != nil || current.attempt != ref.attempt || current.revision != ref.revision {
+		return false
+	}
+	p, err := s.proof(selectionName(r, ref.attempt.Task))
+	return err == nil && p == ref.proof && p.valid(r, ref.attempt)
 }
 
 func (s *Service) ReadTask(ctx context.Context, ref Selection) ([]byte, error) {
@@ -74,18 +92,16 @@ func (s *Service) ReadTask(ctx context.Context, ref Selection) ([]byte, error) {
 		return nil, err
 	}
 	defer o.mu.Unlock()
-	check := func() bool {
-		current, err := s.resolve(ctx, ref.attempt.Initiator.Workspace, ref.attempt.Task, o.record, true)
-		return err == nil && current == ref
-	}
-	if !check() {
+	if !s.checkReader(ctx, o.record, ref) {
 		return nil, ErrDenied
 	}
 	data, err := s.read(o.record)
 	if err != nil {
 		return nil, err
 	}
-	if !check() {
+	h := contentHash(o.record)
+	h.Write(data)
+	if !bytes.Equal(h.Sum(nil), ref.proof.Content[:]) || !s.checkReader(ctx, o.record, ref) {
 		return nil, ErrDenied
 	}
 	return data, nil

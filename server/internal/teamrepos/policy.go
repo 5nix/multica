@@ -87,14 +87,17 @@ type pending struct {
 }
 
 type Service struct {
-	identity Identity
-	github   GitHub
-	mu       sync.Mutex
-	local    *localStore
-	closed   bool
-	policies map[Principal]Policy
-	changes  map[Principal]*pending
-	writes   map[effect]error
+	identity  Identity
+	github    GitHub
+	mu        sync.Mutex
+	local     *localStore
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
+	inFlight  sync.WaitGroup
+	policies  map[Principal]Policy
+	changes   map[Principal]*pending
+	writes    map[effect]error
 }
 
 func New(identity Identity, github GitHub) *Service {
@@ -161,6 +164,9 @@ func (s *Service) check(ctx context.Context, p Principal, id int64, op Operation
 func (s *Service) snapshot(p Principal) Policy {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return Policy{}
+	}
 	v := s.policies[p]
 	v.Selected = slices.Clone(v.Selected)
 	return v
@@ -312,7 +318,7 @@ func (s *Service) Finish(ctx context.Context, scope Scope, token string, confirm
 	}
 	v.Version++
 	if s.local != nil {
-		if err := s.local.save(s.policies, p, v); err != nil {
+		if err := s.save(&record{p, v}); err != nil {
 			return err
 		}
 	}
