@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -129,7 +128,7 @@ func (h *Handler) taskSelection(w http.ResponseWriter, req *http.Request, withdr
 			r.mu.Lock()
 			removed := withdraw(r, change.Version)
 			if removed {
-				r.version = rand.Text()
+				r.grantsChanged()
 			}
 			r.mu.Unlock()
 			if removed {
@@ -193,7 +192,7 @@ func (h *Handler) resourceTasks(w http.ResponseWriter, req *http.Request, change
 			teamFileError(w, err)
 			return
 		}
-		r.version = rand.Text()
+		r.grantsChanged()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

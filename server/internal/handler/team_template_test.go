@@ -14,7 +14,7 @@ func enableTemplateReview(t *testing.T, f fallbackChatFixture) {
 	t.Helper()
 	withFeatureFlag(t, testHandler, featureflags.TeamTemplates, true)
 	p := featureflag.NewStaticProvider()
-	for _, k := range []string{featureflags.TeamFiles, featureflags.TeamTemplates} {
+	for _, k := range []string{featureflags.TeamFiles, featureflags.TeamRepos, featureflags.TeamTemplates} {
 		p.Set(k, featureflag.Rule{Default: true})
 	}
 	testHandler.FeatureFlags = featureflag.NewService(p)

@@ -23,6 +23,7 @@ type personalRuns struct {
 	identity *teammanaged.Identity
 	mu       sync.Mutex
 	active   map[string]*PersonalRun
+	readers  map[string]*resourceRead
 }
 
 // ConfigurePersonalRuns is for startup only. The controller must verify live
@@ -31,7 +32,7 @@ func (h *Handler) ConfigurePersonalRuns(identity *teammanaged.Identity) error {
 	if identity == nil || h.personalRuns != nil {
 		return teamfiles.ErrDenied
 	}
-	h.personalRuns = &personalRuns{identity: identity, active: make(map[string]*PersonalRun)}
+	h.personalRuns = &personalRuns{identity: identity, active: make(map[string]*PersonalRun), readers: make(map[string]*resourceRead)}
 	return nil
 }
 
@@ -79,7 +80,7 @@ func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *t
 	}
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
-	if runs.active[c.Task] != nil || len(runs.active) >= 1024 {
+	if runs.active[c.Task] != nil || runs.readers[c.Task] != nil || len(runs.active) >= 1024 {
 		return nil, teamfiles.ErrDenied
 	}
 	runs.active[c.Task] = run
@@ -106,6 +107,9 @@ func (r *PersonalRun) invalidate() {
 	runs.mu.Lock()
 	if runs.active[r.claim.Task] == r {
 		delete(runs.active, r.claim.Task)
+		if reader := runs.readers[r.claim.Task]; reader != nil {
+			reader.cancel()
+		}
 	}
 	runs.mu.Unlock()
 }
@@ -144,11 +148,15 @@ func (r *PersonalRun) validate(ctx context.Context) (db.Agent, error) {
 		t.DispatchedAt.Time.UnixMicro() <= 0 || uint64(t.DispatchedAt.Time.UnixMicro()) != c.Generation ||
 		uuidToString(t.RuntimeID) != c.Runtime || uuidToString(t.AgentID) != r.agent ||
 		!t.InitiatorUserID.Valid || uuidToString(t.InitiatorUserID) != r.user ||
-		t.OriginatorUserID != t.InitiatorUserID || t.OriginatorSource.String != attribution.SourceDirectHuman.String() ||
-		!t.ChatSessionID.Valid || uuidToString(t.ChatSessionID) != r.session || t.ChatInputTaskID != t.ID ||
-		t.IssueID.Valid || t.DocID.Valid || t.ChannelContextRevision.Valid || t.RerunOfTaskID.Valid ||
-		t.DelegatedFromTaskID.Valid || t.ParentTaskID.Valid || t.RetryOfTaskID.Valid || t.AutopilotRunID.Valid ||
-		t.RuleVersionID.Valid || t.SquadID.Valid || len(t.RuntimeMcpOverlay) != 0 || len(t.RuntimeConnectedApps) != 0 {
+		!t.OriginatorSource.Valid || t.OriginatorSource.String != attribution.SourceDirectHuman.String() ||
+		uuidToString(t.ChatSessionID) != r.session || !personalChatOrigin(t) {
+		return deny()
+	}
+	input, err := h.Queries.ListChatInputMessages(ctx, t.ID)
+	if err != nil || !personalChatInput(t, input) {
+		return deny()
+	}
+	if _, err := h.Queries.GetChannelTaskDelivery(ctx, t.ID); !errors.Is(err, pgx.ErrNoRows) {
 		return deny()
 	}
 	a, err := h.Queries.GetAgent(ctx, t.AgentID)
@@ -229,7 +237,7 @@ func (r *PersonalRun) ReadFile(ctx context.Context, id string) ([]byte, error) {
 	data, err := r.h.TeamFiles.ReadTask(r.fileContext(ctx), f.ref)
 	if err != nil || !r.authorized() {
 		delete(r.files, id)
-		r.version = rand.Text()
+		r.grantsChanged()
 		if err != nil {
 			return nil, err
 		}

@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -143,7 +142,7 @@ func (r *PersonalRun) ReadRepositoryFile(ctx context.Context, installation, repo
 	// that was checked, even if another grant was issued during the read.
 	if err != nil || !r.authorized() || !r.h.TeamRepos.service.CurrentReadScope(choice.read, r.user, choice.scope, repository) {
 		delete(r.repos, choice.key)
-		r.version = rand.Text()
+		r.grantsChanged()
 		if err != nil {
 			return nil, err
 		}
