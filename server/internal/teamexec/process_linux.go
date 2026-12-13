@@ -75,7 +75,8 @@ func isolatedCommand(ctx context.Context, executable string, args ...string) (*e
 		return nil, denied
 	}
 	switch args[0] {
-	case "prepare", "handoff", "peer", "resume", "hold", "fail", "silent", "trailing", "lost", "revoked":
+	case "prepare", "handoff", "peer", "resume", "hold", "fail", "silent", "trailing", "lost", "revoked",
+		"resource-a", "resource-b", "resource-ab":
 	default:
 		return nil, denied
 	}

@@ -2,8 +2,11 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"time"
 )
@@ -31,6 +34,23 @@ func main() {
 	}
 	private := []string{"cache", "history", "log"}
 	switch os.Args[1] {
+	case "resource-a", "resource-b", "resource-ab":
+		for _, alias := range []byte(os.Args[1][len("resource-"):]) {
+			if _, err := os.Stdout.Write([]byte{alias, '\n'}); err != nil {
+				os.Exit(1)
+			}
+			var size uint32
+			if binary.Read(os.Stdin, binary.BigEndian, &size) != nil || size > 1<<20 {
+				os.Exit(1)
+			}
+			hash := sha256.New()
+			if _, err := io.CopyN(hash, os.Stdin, int64(size)); err != nil {
+				os.Exit(1)
+			}
+			if _, err := os.Stdout.Write(hash.Sum(nil)); err != nil {
+				os.Exit(1)
+			}
+		}
 	case "prepare":
 		expect("install", "", true, "")
 		expect("write", "uncommitted", true, "")

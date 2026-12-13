@@ -5,6 +5,8 @@ package teamexec
 import (
 	"context"
 	"errors"
+	"io"
+	"os/exec"
 	"syscall"
 	"time"
 )
@@ -33,6 +35,23 @@ func (b *broker) runIsolated(parent context.Context, id binding, n *node, genera
 			err = errors.Join(err, a.transition("lost"))
 		}
 	}()
+	if err := exchange(ctx, cancel, cmd, a.serveTools); err != nil {
+		return err
+	}
+	// A normal exit cannot clear a concurrent loss of authority or revocation.
+	return b.update(id, func(r *record) error {
+		if *r != a.issued || r.Status != "active" {
+			return denied
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r.Status = "ready"
+		return nil
+	})
+}
+
+func exchange(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, serve func(context.Context, io.Reader, io.Writer) error) error {
 	in, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -52,7 +71,7 @@ func (b *broker) runIsolated(parent context.Context, id binding, n *node, genera
 	})
 	defer stop()
 
-	streamErr := a.serveTools(ctx, in, out)
+	streamErr := serve(ctx, in, out)
 	if streamErr != nil {
 		cancel()
 	}
@@ -64,15 +83,5 @@ func (b *broker) runIsolated(parent context.Context, id binding, n *node, genera
 	if syscall.Kill(-cmd.Process.Pid, 0) != syscall.ESRCH {
 		return denied
 	}
-	// A normal exit cannot clear a concurrent loss of authority or revocation.
-	return b.update(id, func(r *record) error {
-		if *r != a.issued || r.Status != "active" {
-			return denied
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		r.Status = "ready"
-		return nil
-	})
+	return ctx.Err()
 }
