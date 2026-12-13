@@ -94,6 +94,7 @@ func (c *GitHubCatalog) publicationTarget(ctx context.Context, a authorization, 
 	if err != nil {
 		return empty, err
 	}
+	defer c.releaseRead(a.principal, token)
 	if a.all && !install.All {
 		return empty, ErrDenied
 	}

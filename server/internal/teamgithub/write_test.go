@@ -226,3 +226,25 @@ func TestRefusedWriteGrantReleased(t *testing.T) {
 		t.Fatalf("rejected grant releases: %d, error: %v", releases, err)
 	}
 }
+
+func TestMalformedInstallationGrantReleased(t *testing.T) {
+	p, s := writeFixture(t)
+	for _, body := range []string{
+		`{"token":"synthetic-write","permissions":{"contents":"write","unexpected":{}}}`,
+		`{"token":"synthetic-write","repositories":"invalid"}`,
+		`{"expires_at":"invalid","token":"synthetic-write"}`,
+	} {
+		releases := 0
+		p.intercept = func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodDelete {
+				checkInstallationRelease(t, req)
+				releases++
+				return reply(204, ""), nil
+			}
+			return reply(201, body), nil
+		}
+		if token, err := s.WriteInstallationToken(t.Context(), org, 7, teamrepos.Push); token != "" || err != teamrepos.ErrUnavailable || releases != 1 {
+			t.Errorf("malformed grant releases: %d, error: %v", releases, err)
+		}
+	}
+}

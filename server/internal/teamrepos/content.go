@@ -48,21 +48,22 @@ func (s *Service) ReadFile(ctx context.Context, claim Claim, id int64, commit, p
 	if err != nil {
 		return nil, err
 	}
-	access, token, err := c.fileAccess(ctx, a)
+	var data []byte
+	access, err := c.fileAccess(ctx, a, func(token, path string) error {
+		if err := s.confirm(ctx, a); err != nil {
+			return err
+		}
+		var readErr error
+		data, readErr = c.readBlob(ctx, token, path, commit, parts)
+		return readErr
+	})
 	if err != nil {
 		return nil, err
 	}
 	if err = s.confirm(ctx, a); err != nil {
 		return nil, err
 	}
-	data, err := c.readBlob(ctx, token, access.path, commit, parts)
-	if err != nil {
-		return nil, err
-	}
-	if err = s.confirm(ctx, a); err != nil {
-		return nil, err
-	}
-	current, _, err := c.fileAccess(ctx, a)
+	current, err := c.fileAccess(ctx, a, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -80,20 +81,26 @@ type fileGrant struct {
 	path         string
 }
 
-func (c *GitHubCatalog) fileAccess(ctx context.Context, a authorization) (fileGrant, string, error) {
+func (c *GitHubCatalog) fileAccess(ctx context.Context, a authorization, use func(token, path string) error) (fileGrant, error) {
 	p := a.principal
 	i, token, err := c.access(ctx, p)
 	if err != nil {
-		return fileGrant{}, "", err
+		return fileGrant{}, err
 	}
+	defer c.releaseRead(p, token)
 	if a.all && !i.All {
-		return fileGrant{}, "", ErrDenied
+		return fileGrant{}, ErrDenied
 	}
 	repo, err := c.repositoryWithToken(ctx, p, a.RepositoryID, token)
 	if err != nil {
-		return fileGrant{}, "", err
+		return fileGrant{}, err
 	}
-	return fileGrant{i, repo.path()}, token, nil
+	if use != nil {
+		if err := use(token, repo.path()); err != nil {
+			return fileGrant{}, err
+		}
+	}
+	return fileGrant{i, repo.path()}, nil
 }
 
 type treeEntry struct {

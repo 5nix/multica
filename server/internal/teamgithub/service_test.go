@@ -36,12 +36,12 @@ var personal = teamrepos.GitHubRegistration{Principal: teamrepos.Principal{Scope
 var org = teamrepos.GitHubRegistration{Principal: teamrepos.Principal{Scope: teamrepos.Scope{Workspace: workspace, Source: teamrepos.Organization, AccountID: 2, InstallationID: 22}}, AppID: 202, Account: "TeamAccount", OrganizationApproved: true}
 
 type provider struct {
-	t                             *testing.T
-	cfg                           Config
-	now                           time.Time
-	key                           *rsa.PrivateKey
-	refresh, mint, revoked, calls atomic.Int32
-	intercept                     func(*http.Request) (*http.Response, error)
+	t                                       *testing.T
+	cfg                                     Config
+	now                                     time.Time
+	key                                     *rsa.PrivateKey
+	refresh, mint, revoked, calls, released atomic.Int32
+	intercept                               func(*http.Request) (*http.Response, error)
 }
 
 func fixture(t *testing.T, organization bool) *provider {
@@ -138,6 +138,12 @@ func (p *provider) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		p.mint.Add(1)
 		return reply(201, fmt.Sprintf(`{"token":"short-installation","expires_at":%q,"permissions":{"metadata":"read","contents":"read"}}`, p.now.Add(time.Hour).Format(time.RFC3339))), nil
+	case "DELETE /installation/token":
+		if auth != "Bearer short-installation" {
+			p.t.Error("release targeted a user credential")
+		}
+		p.released.Add(1)
+		return reply(204, ""), nil
 	case "GET /installation/repositories?per_page=100&page=1":
 		if auth != "Bearer short-installation" {
 			p.t.Error("wrong organization credential")
@@ -230,6 +236,9 @@ func TestCatalogRestartAndDisconnect(t *testing.T) {
 		if _, err := c.Installation(t.Context(), r.Principal); err != teamrepos.ErrDenied || p.calls.Load() != before {
 			t.Fatal("stale catalog retained access")
 		}
+	}
+	if p.mint.Load() != p.released.Load() {
+		t.Fatalf("organization reads minted %d grants but released %d", p.mint.Load(), p.released.Load())
 	}
 	if p.revoked.Load() != 1 || p.mint.Load() != 2 {
 		t.Fatal("unexpected remote effects")

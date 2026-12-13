@@ -37,6 +37,10 @@ func (s *publicationStub) PullRequestReadToken(_ context.Context, r GitHubRegist
 
 func (s *publicationStub) ReleaseInstallationToken(token string) {
 	switch token {
+	case "fixture-install":
+		if !s.orgSource {
+			s.t.Fatal("released an installation token for a personal source")
+		}
 	case "fixture-scoped":
 		s.releasedWrites++
 	case "fixture-inspect":

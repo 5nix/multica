@@ -320,6 +320,16 @@ func (c *GitHubCatalog) access(ctx context.Context, p Principal) (Installation, 
 	return i, token, nil
 }
 
+// Issuers that mint a fresh installation credential for every lookup opt
+// into cleanup. User tokens and app JWTs have independent lifetimes.
+func (c *GitHubCatalog) releaseRead(p Principal, token string) {
+	if p.Source == Organization {
+		if issuer, ok := c.tokens.(interface{ ReleaseInstallationToken(string) }); ok {
+			issuer.ReleaseInstallationToken(token)
+		}
+	}
+}
+
 type githubRepository struct {
 	ID          int64
 	Name        string
@@ -400,6 +410,7 @@ func (c *GitHubCatalog) Search(ctx context.Context, p Principal, q, cursor strin
 	if err != nil {
 		return nil, "", err
 	}
+	defer c.releaseRead(p, token)
 	next, err := c.walkWithToken(ctx, p, token, page, func(r githubRepository) {
 		if strings.Contains(strings.ToLower(r.Name), q) {
 			result = append(result, Repository{Scope: p.Scope, ID: r.ID, Name: r.Name})
@@ -419,6 +430,7 @@ func (c *GitHubCatalog) Repository(ctx context.Context, p Principal, id int64, o
 	if err != nil {
 		return Repository{}, err
 	}
+	defer c.releaseRead(p, token)
 	r, err := c.repositoryWithToken(ctx, p, id, token)
 	if err != nil {
 		return Repository{}, err
@@ -465,6 +477,7 @@ func (c *GitHubCatalog) readableBatch(ctx context.Context, p Principal, ids []in
 	if err != nil {
 		return nil, err
 	}
+	defer c.releaseRead(p, token)
 	_, err = c.walkWithToken(ctx, p, token, 0, func(r githubRepository) {
 		if _, ok := found[r.ID]; ok {
 			found[r.ID] = r

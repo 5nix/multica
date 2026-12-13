@@ -192,7 +192,7 @@ func (s *Service) mintInstallationToken(ctx context.Context, r teamrepos.GitHubR
 	req.Header.Set("Authorization", "Bearer "+signed)
 	var out struct {
 		Token        string
-		Expires      time.Time `json:"expires_at"`
+		Expires      json.RawMessage `json:"expires_at"`
 		Permissions  map[string]string
 		Selection    string `json:"repository_selection"`
 		Repositories []struct {
@@ -203,21 +203,22 @@ func (s *Service) mintInstallationToken(ctx context.Context, r teamrepos.GitHubR
 			}
 		}
 	}
-	if err = s.send(req, 201, &out); err != nil {
-		return "", err
-	}
-	// A grant can arrive after cancellation or loss of the registration.
-	// Until validation completes, the issuer owns the cleanup.
+	// A type error elsewhere in the response can leave a decoded token.
+	// Keep cleanup armed through decoding and all authorization checks.
 	defer func() {
 		if token == "" {
 			s.ReleaseInstallationToken(out.Token)
 		}
 	}()
+	if err = s.send(req, 201, &out); err != nil {
+		return "", err
+	}
 	if s.authorized(r) != e {
 		return "", teamrepos.ErrDenied
 	}
 	now := s.now()
-	if ctx.Err() != nil || !validToken(out.Token) || !out.Expires.After(now) || out.Expires.After(now.Add(61*time.Minute)) {
+	var expires time.Time
+	if ctx.Err() != nil || !validToken(out.Token) || json.Unmarshal(out.Expires, &expires) != nil || !expires.After(now) || expires.After(now.Add(61*time.Minute)) {
 		return "", teamrepos.ErrUnavailable
 	}
 	if out.Permissions["metadata"] == "read" {

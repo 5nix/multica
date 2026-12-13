@@ -232,18 +232,23 @@ func (s *Service) InspectPublication(ctx context.Context, claim Claim, id int64,
 			observed.DivergedDraft = draft.Number
 		}
 	}
-	install, token, err := c.access(ctx, a.principal)
-	if err != nil {
-		return empty, err
-	}
-	if a.all && !install.All {
-		return empty, ErrDenied
-	}
-	if err = c.checkTarget(ctx, a, token, repo); err != nil {
+	if err = c.recheckPublication(ctx, a, repo); err != nil {
 		return empty, err
 	}
 	if err = s.confirm(ctx, a); err != nil {
 		return empty, err
 	}
 	return observed, nil
+}
+
+func (c *GitHubCatalog) recheckPublication(ctx context.Context, a authorization, repo publicationTarget) error {
+	install, token, err := c.access(ctx, a.principal)
+	if err != nil {
+		return err
+	}
+	defer c.releaseRead(a.principal, token)
+	if a.all && !install.All {
+		return ErrDenied
+	}
+	return c.checkTarget(ctx, a, token, repo)
 }

@@ -69,6 +69,53 @@ func fileFixture(t *testing.T, org bool) (*fixture, *fileTransport, Principal) {
 	return f, tr, p.Principal
 }
 
+type readGrantTracker struct {
+	GitHubTokens
+	released []string
+}
+
+func (g *readGrantTracker) ReleaseInstallationToken(token string) {
+	g.released = append(g.released, token)
+}
+
+func TestReadFileGrantLifetime(t *testing.T) {
+	for _, org := range []bool{false, true} {
+		for _, status := range []int{200, 503} {
+			t.Run(fmt.Sprintf("org=%t/status=%d", org, status), func(t *testing.T) {
+				f, tr, _ := fileFixture(t, org)
+				c := f.github.(*GitHubCatalog)
+				g := &readGrantTracker{GitHubTokens: c.tokens}
+				c.tokens = g
+				tr.status = status
+				tr.onBlob = func() {
+					if len(g.released) != 0 {
+						t.Fatal("grant expired before the blob request")
+					}
+				}
+				data, err := f.ReadFile(t.Context(), f.binding.Claim, f.binding.RepositoryID, commitID, "dir/file")
+				if (err == nil) != (status == 200) || (data != nil) != (status == 200) {
+					t.Fatalf("unexpected read result: %v", err)
+				}
+				expected := 0
+				if org {
+					expected = 1
+					if status == 200 {
+						expected++ // The final authorization check mints its own token.
+					}
+				}
+				if len(g.released) != expected {
+					t.Fatalf("released %d grants, want %d", len(g.released), expected)
+				}
+				for _, token := range g.released {
+					if token != "fixture-install" {
+						t.Fatal("released a non-installation credential")
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestReadFile(t *testing.T) {
 	for _, org := range []bool{false, true} {
 		f, _, _ := fileFixture(t, org)
