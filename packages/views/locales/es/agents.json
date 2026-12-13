@@ -157,6 +157,9 @@
     "id_copied_toast": "ID del agente copiado"
   },
   "inspector": {
+    "fallback_add": "Añadir alternativa",
+    "fallback_move": "Arrastra la fila {{position}} o muévela con las flechas arriba y abajo",
+    "fallback_remove": "Eliminar fila {{position}}",
     "section_profile": "Perfil",
     "section_execution": "Ejecución",
     "section_access": "Acceso",

@@ -149,6 +149,9 @@
     "id_copied_toast": "AI 代理 ID 已複製"
   },
   "inspector": {
+    "fallback_add": "新增備用設定",
+    "fallback_move": "拖曳或按上下方向鍵移動第 {{position}} 列",
+    "fallback_remove": "刪除第 {{position}} 列",
     "section_profile": "資料",
     "section_execution": "執行配置",
     "qoder_execution_note": "模型、工具和 skill 在 Qoder Cloud Agents 中的 AI 代理上設定。",

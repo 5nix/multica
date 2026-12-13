@@ -149,6 +149,9 @@
     "id_copied_toast": "エージェント ID をコピーしました"
   },
   "inspector": {
+    "fallback_add": "予備の設定を追加",
+    "fallback_move": "ドラッグまたは上下の矢印キーで {{position}} 行目を移動",
+    "fallback_remove": "{{position}} 行目を削除",
     "section_profile": "プロフィール",
     "section_execution": "実行設定",
     "qoder_execution_note": "モデル、ツール、スキルは Qoder Cloud Agents のエージェントで設定します。",

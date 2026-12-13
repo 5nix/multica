@@ -157,6 +157,9 @@
     "id_copied_toast": "ID de l'agent copié"
   },
   "inspector": {
+    "fallback_add": "Ajouter une configuration de secours",
+    "fallback_move": "Déplacer la ligne {{position}} par glisser-déposer ou avec les flèches haut et bas",
+    "fallback_remove": "Supprimer la ligne {{position}}",
     "section_profile": "Profil",
     "section_execution": "Exécution",
     "qoder_execution_note": "Le modèle, les outils et les skills se configurent sur l’agent dans Qoder Cloud Agents.",
