@@ -129,6 +129,48 @@ func (q *Queries) FailInvalidTeamFallback(ctx context.Context, arg FailInvalidTe
 	return items, nil
 }
 
+const getChatSessionForClaim = `-- name: GetChatSessionForClaim :one
+SELECT c.id, c.workspace_id, c.agent_id, c.creator_id, c.title, c.session_id, c.work_dir, c.status, c.created_at, c.updated_at, c.unread_since, c.runtime_id, c.last_read_at, c.is_agent_intro, c.pinned_at, c.project_id, c.explicitly_created_at, EXISTS (
+    SELECT 1 FROM agent_task_queue t
+    WHERE t.chat_session_id = c.id AND t.agent_id = c.agent_id
+      AND t.context ? 'team_fallback'
+) AS routed_history
+FROM chat_session c WHERE c.id = $1
+`
+
+type GetChatSessionForClaimRow struct {
+	ChatSession   ChatSession `json:"chat_session"`
+	RoutedHistory bool        `json:"routed_history"`
+}
+
+// Keep the provenance check when a chat returns to native routing. A plain
+// task can follow a routed turn after a configuration or project change.
+func (q *Queries) GetChatSessionForClaim(ctx context.Context, id pgtype.UUID) (GetChatSessionForClaimRow, error) {
+	row := q.db.QueryRow(ctx, getChatSessionForClaim, id)
+	var i GetChatSessionForClaimRow
+	err := row.Scan(
+		&i.ChatSession.ID,
+		&i.ChatSession.WorkspaceID,
+		&i.ChatSession.AgentID,
+		&i.ChatSession.CreatorID,
+		&i.ChatSession.Title,
+		&i.ChatSession.SessionID,
+		&i.ChatSession.WorkDir,
+		&i.ChatSession.Status,
+		&i.ChatSession.CreatedAt,
+		&i.ChatSession.UpdatedAt,
+		&i.ChatSession.UnreadSince,
+		&i.ChatSession.RuntimeID,
+		&i.ChatSession.LastReadAt,
+		&i.ChatSession.IsAgentIntro,
+		&i.ChatSession.PinnedAt,
+		&i.ChatSession.ProjectID,
+		&i.ChatSession.ExplicitlyCreatedAt,
+		&i.RoutedHistory,
+	)
+	return i, err
+}
+
 const getTeamFallbackConfig = `-- name: GetTeamFallbackConfig :one
 SELECT workspace_id, agent_id, version, rows FROM team_agent_fallback WHERE workspace_id = $1 AND agent_id = $2
 `
@@ -244,6 +286,7 @@ FROM agent_task_queue t
 JOIN chat_session c ON c.id = t.chat_session_id AND c.agent_id = t.agent_id
 WHERE c.id = $1 AND c.workspace_id = $2 AND c.agent_id = $3
   AND t.status IN ('completed', 'failed', 'cancelled')
+  AND (t.started_at IS NOT NULL OR t.status = 'completed')
   AND t.regenerate_quick_actions_for IS NULL
 ORDER BY COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) DESC, t.id DESC
 LIMIT 1
@@ -427,6 +470,33 @@ func (q *Queries) LockTeamFallbackPending(ctx context.Context, arg LockTeamFallb
 		&i.FirstDispatchedAt,
 	)
 	return i, err
+}
+
+const replaceTeamFallbackChatPointer = `-- name: ReplaceTeamFallbackChatPointer :exec
+UPDATE chat_session SET session_id = $1,
+    work_dir = $2, runtime_id = $3,
+    updated_at = now()
+WHERE id = $4 AND agent_id = $5
+`
+
+type ReplaceTeamFallbackChatPointerParams struct {
+	SessionID pgtype.Text `json:"session_id"`
+	WorkDir   pgtype.Text `json:"work_dir"`
+	RuntimeID pgtype.UUID `json:"runtime_id"`
+	ID        pgtype.UUID `json:"id"`
+	AgentID   pgtype.UUID `json:"agent_id"`
+}
+
+// A directory alone cannot complete a pointer from a different attempt.
+func (q *Queries) ReplaceTeamFallbackChatPointer(ctx context.Context, arg ReplaceTeamFallbackChatPointerParams) error {
+	_, err := q.db.Exec(ctx, replaceTeamFallbackChatPointer,
+		arg.SessionID,
+		arg.WorkDir,
+		arg.RuntimeID,
+		arg.ID,
+		arg.AgentID,
+	)
+	return err
 }
 
 const setTeamFallbackReleaseGrant = `-- name: SetTeamFallbackReleaseGrant :execrows

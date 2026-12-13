@@ -111,7 +111,7 @@ func TestTeamFallbackChatResumePointerOnly(t *testing.T) {
 	if err != nil || prior.SessionID.String != "local" || prior.WorkDir.String != "/local" {
 		t.Fatalf("same-node pointer lost: %v", err)
 	}
-	dbfx.Task(t, f.agent, testutil.Cols{"chat_session_id": id, "runtime_id": f.backup.RuntimeID, "status": "failed", "completed_at": time.Now()})
+	dbfx.Task(t, f.agent, testutil.Cols{"chat_session_id": id, "runtime_id": f.backup.RuntimeID, "status": "failed", "started_at": time.Now().Add(-time.Minute), "completed_at": time.Now()})
 	prior, err = testHandler.currentFallbackChatSession(t.Context(), cs, task, db.GetLastChatTaskSessionRow{})
 	if err != nil || prior.SessionID.Valid || prior.WorkDir.Valid {
 		t.Fatalf("unexpected resume after sessionless turn: %v", err)

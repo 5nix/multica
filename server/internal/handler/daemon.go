@@ -4207,7 +4207,8 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 
 	// Chat task: populate workspace/session info from the chat_session table.
 	if task.ChatSessionID.Valid {
-		cs, chatErr := h.Queries.GetChatSession(r.Context(), task.ChatSessionID)
+		chat, chatErr := h.Queries.GetChatSessionForClaim(r.Context(), task.ChatSessionID)
+		cs := chat.ChatSession
 		if chatErr != nil {
 			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount,
 				h.rejectClaimSourceLoad(r.Context(), task, chatErr, "chat session", uuidToString(task.ChatSessionID))
@@ -4283,7 +4284,8 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if fallback && (!directFallback || cs.AgentID != task.AgentID || cs.ProjectID.Valid || cs.CreatorID != task.InitiatorUserID) {
 			return resp, nil, nil, 0, 0, h.rejectFallbackDelivery(r.Context(), task)
 		}
-		if !directFallback && !task.ForceFreshSession && !task.ChannelContextRevision.Valid {
+		guardResume := directFallback || (chat.RoutedHistory && !task.ChannelContextRevision.Valid)
+		if !guardResume && !task.ForceFreshSession && !task.ChannelContextRevision.Valid {
 			// Resume chat sessions only when the stored pointer was produced
 			// by the same runtime as the claiming task. When the chat_session
 			// pointer is missing (legacy NULL runtime_id), stale (last task
@@ -4364,7 +4366,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					ChannelContextRevision: contextRevision,
 				})
 				h.Metrics.ObserveChatClaimLastSessionQuery(time.Since(started).Seconds())
-				if directFallback && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
+				if guardResume && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
 					prior, err = h.currentFallbackChatSession(r.Context(), cs, *task, prior)
 					if err != nil {
 						return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount,
@@ -4377,7 +4379,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					if resp.PriorSessionID == "" && prior.RuntimeID == task.RuntimeID {
 						resp.PriorSessionID = prior.SessionID.String
 					}
-					if prior.WorkDir.Valid && (!fallback || prior.RuntimeID == task.RuntimeID) && resp.PriorWorkDir == "" {
+					if prior.WorkDir.Valid && (!chat.RoutedHistory || prior.RuntimeID == task.RuntimeID) && resp.PriorWorkDir == "" {
 						resp.PriorWorkDir = prior.WorkDir.String
 					}
 				case errors.Is(err, pgx.ErrNoRows):

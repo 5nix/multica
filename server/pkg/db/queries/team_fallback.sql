@@ -92,9 +92,27 @@ FROM agent_task_queue t
 JOIN chat_session c ON c.id = t.chat_session_id AND c.agent_id = t.agent_id
 WHERE c.id = @chat_session_id AND c.workspace_id = @workspace_id AND c.agent_id = @agent_id
   AND t.status IN ('completed', 'failed', 'cancelled')
+  AND (t.started_at IS NOT NULL OR t.status = 'completed')
   AND t.regenerate_quick_actions_for IS NULL
 ORDER BY COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) DESC, t.id DESC
 LIMIT 1;
+
+-- name: GetChatSessionForClaim :one
+-- Keep the provenance check when a chat returns to native routing. A plain
+-- task can follow a routed turn after a configuration or project change.
+SELECT sqlc.embed(c), EXISTS (
+    SELECT 1 FROM agent_task_queue t
+    WHERE t.chat_session_id = c.id AND t.agent_id = c.agent_id
+      AND t.context ? 'team_fallback'
+) AS routed_history
+FROM chat_session c WHERE c.id = @id;
+
+-- name: ReplaceTeamFallbackChatPointer :exec
+-- A directory alone cannot complete a pointer from a different attempt.
+UPDATE chat_session SET session_id = sqlc.narg(session_id),
+    work_dir = sqlc.narg(work_dir), runtime_id = sqlc.narg(runtime_id),
+    updated_at = now()
+WHERE id = @id AND agent_id = @agent_id;
 
 -- name: TeamFallbackDocPermitted :one
 -- Repeat the workspace and author checks when a discussion changes hands.

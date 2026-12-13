@@ -3431,6 +3431,30 @@ func lockChatSessionForTaskWrite(ctx context.Context, qtx *db.Queries, taskID pg
 	return nil
 }
 
+// Native turns can incrementally refresh a pointer. A routed turn must
+// publish one complete binding or clear it, never combine two runtimes.
+func updateChatPointer(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, session, dir string) error {
+	var runtime pgtype.UUID
+	if session != "" {
+		runtime = t.RuntimeID
+	}
+	if IsTeamFallbackTask(t) {
+		if !t.StartedAt.Valid && t.Status != "completed" {
+			return nil
+		}
+		return q.ReplaceTeamFallbackChatPointer(ctx, db.ReplaceTeamFallbackChatPointerParams{
+			ID: t.ChatSessionID, AgentID: t.AgentID, RuntimeID: runtime,
+			SessionID: pgtype.Text{String: session, Valid: session != ""},
+			WorkDir:   pgtype.Text{String: dir, Valid: session != "" && dir != ""},
+		})
+	}
+	return q.UpdateChatSessionSession(ctx, db.UpdateChatSessionSessionParams{
+		ID: t.ChatSessionID, RuntimeID: runtime,
+		SessionID: pgtype.Text{String: session, Valid: session != ""},
+		WorkDir:   pgtype.Text{String: dir, Valid: dir != ""},
+	})
+}
+
 // chatInputOwnerID resolves the id the task's user-message input batch is
 // keyed on: chat_input_task_id when set (auto-retry clones inherit their
 // parent's, so provenance checks reach the parent's sealed messages), falling
@@ -5195,26 +5219,11 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 		}
 
 		if t.ChatSessionID.Valid {
-			// Pin the chat_session's runtime_id alongside the session_id so the
-			// next claim can apply the runtime-guard. Both fields move together:
-			// when there's no session_id to record, leave runtime_id untouched
-			// (NULL → COALESCE keeps the existing value).
-			var sessionRuntimeID pgtype.UUID
-			if sessionID != "" {
-				sessionRuntimeID = t.RuntimeID
-			}
-			// COALESCE in SQL guarantees empty inputs don't wipe the
-			// existing resume pointer; we still surface DB errors.
-			if err := qtx.UpdateChatSessionSession(ctx, db.UpdateChatSessionSessionParams{
-				ID:        t.ChatSessionID,
-				SessionID: pgtype.Text{String: sessionID, Valid: sessionID != ""},
-				WorkDir:   pgtype.Text{String: workDir, Valid: workDir != ""},
-				RuntimeID: sessionRuntimeID,
-			}); err != nil {
+			if err := updateChatPointer(ctx, qtx, t, sessionID, workDir); err != nil {
 				return fmt.Errorf("update chat session resume pointer: %w", err)
 			}
 			// A turn that recovered by abandoning its session still has to
-			// retire it here. The COALESCE above cannot: a fresh retry that
+			// retire it here. A native pointer update cannot: a fresh retry that
 			// succeeds without emitting a new id passes sessionID == "", which
 			// preserves the pointer — and the pointer is the poisoned session
 			// (GH #6066). Runs after the update so a real new id wins first and
@@ -5784,20 +5793,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		// check passes an un-upgraded daemon's agent_error.unknown row, which
 		// would re-pin the very session the clear above just removed.
 		if t.ChatSessionID.Valid && !ResumeUnsafeFailure(failureReason, errMsg) {
-			// Pin the chat_session's runtime_id alongside the session_id so the
-			// next claim can apply the runtime-guard. Both fields move together:
-			// when there's no session_id to record, leave runtime_id untouched
-			// (NULL → COALESCE keeps the existing value).
-			var sessionRuntimeID pgtype.UUID
-			if report.SessionID != "" {
-				sessionRuntimeID = t.RuntimeID
-			}
-			if err := qtx.UpdateChatSessionSession(ctx, db.UpdateChatSessionSessionParams{
-				ID:        t.ChatSessionID,
-				SessionID: pgtype.Text{String: report.SessionID, Valid: report.SessionID != ""},
-				WorkDir:   pgtype.Text{String: report.WorkDir, Valid: report.WorkDir != ""},
-				RuntimeID: sessionRuntimeID,
-			}); err != nil {
+			if err := updateChatPointer(ctx, qtx, t, report.SessionID, report.WorkDir); err != nil {
 				return fmt.Errorf("update chat session resume pointer: %w", err)
 			}
 		}
