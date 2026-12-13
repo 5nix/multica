@@ -34,7 +34,7 @@ func newFallbackSimulation(t *testing.T) (fallbackSimulation, []teamfallback.Can
 		snapshot jsonb NOT NULL, expired boolean NOT NULL DEFAULT false, delivered boolean NOT NULL DEFAULT false)`)
 	dbfx.Exec(t, `CREATE TABLE `+s.schema+`.nodes (
 		workspace uuid, agent uuid, runtime uuid, authorized boolean NOT NULL,
-		online boolean NOT NULL, busy boolean NOT NULL, exhausted boolean NOT NULL,
+		online boolean NOT NULL, busy boolean NOT NULL, exhausted boolean NOT NULL, recovered boolean NOT NULL,
 		holder uuid, generation integer, PRIMARY KEY (workspace, agent, runtime))`)
 	first := dbfx.Runtime(t, "Simulated primary")
 	second := dbfx.Runtime(t, "Simulated alternate")
@@ -51,10 +51,10 @@ func newFallbackSimulation(t *testing.T) (fallbackSimulation, []teamfallback.Can
 
 func (s fallbackSimulation) setNode(t *testing.T, n teamfallback.Candidate) {
 	t.Helper()
-	dbfx.Exec(t, `INSERT INTO `+s.schema+`.nodes (workspace,agent,runtime,authorized,online,busy,exhausted) VALUES ($1,$2,$3,$4,$5,$6,$7)
+	dbfx.Exec(t, `INSERT INTO `+s.schema+`.nodes (workspace,agent,runtime,authorized,online,busy,exhausted,recovered) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (workspace,agent,runtime) DO UPDATE SET authorized=excluded.authorized,
-		online=excluded.online,busy=excluded.busy,exhausted=excluded.exhausted`,
-		s.workspace, s.agent, n.Row.RuntimeID, n.Authorized, n.Online, n.Busy, n.Exhausted)
+		online=excluded.online,busy=excluded.busy,exhausted=excluded.exhausted,recovered=excluded.recovered`,
+		s.workspace, s.agent, n.Row.RuntimeID, n.Authorized, n.Online, n.Busy, n.Exhausted, n.QuotaRecovered)
 }
 
 func (s fallbackSimulation) assign(t *testing.T, title string) fallbackSimulation {
@@ -113,9 +113,9 @@ func (s fallbackSimulation) apply(ctx context.Context, e teamfallback.Event, row
 		for _, id := range slices.Compact(ids) {
 			var n teamfallback.Candidate
 			err := tx.QueryRow(ctx, `SELECT authorized,online,
-				busy OR (holder IS NOT NULL AND holder <> $4),exhausted FROM `+s.schema+`.nodes
+				busy OR (holder IS NOT NULL AND holder <> $4),exhausted,recovered FROM `+s.schema+`.nodes
 				WHERE workspace=$1 AND agent=$2 AND runtime=$3 FOR UPDATE`,
-				s.workspace, s.agent, id, s.task).Scan(&n.Authorized, &n.Online, &n.Busy, &n.Exhausted)
+				s.workspace, s.agent, id, s.task).Scan(&n.Authorized, &n.Online, &n.Busy, &n.Exhausted, &n.QuotaRecovered)
 			if e.Kind == "cancel" && errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
@@ -507,4 +507,34 @@ func TestTeamFallbackCapacity(t *testing.T) {
 	c.expect(t, run, "running", 1)
 	c.expect(t, teamfallback.Event{Kind: "cancel"}, "cancelled", 1)
 	s.assign(t, "Unconfirmed writer").expect(t, init, "queued", 1, first, second)
+}
+
+func TestTeamFallbackPreflightRecovery(t *testing.T) {
+	s, nodes := newFallbackSimulation(t)
+	req := s.assign(t, "Preflight recovery")
+	first, second := nodes[0].Row, nodes[1].Row
+	for i := range nodes {
+		nodes[i].Exhausted = true
+		s.setNode(t, nodes[i])
+	}
+	req.expect(t, teamfallback.Event{Kind: "init"}, "waiting", 0, first, second)
+	poll := teamfallback.Event{Kind: "select"}
+	// An expired reading leaves the last confirmed block in place.
+	nodes[0].Exhausted = false
+	s.setNode(t, nodes[0])
+	req.expect(t, poll, "waiting", 0)
+	nodes[1].QuotaRecovered = true
+	s.setNode(t, nodes[1])
+	req.expect(t, poll, "waiting", 0)
+	nodes[1].Exhausted = false
+	s.setNode(t, nodes[1])
+	c := req.expect(t, poll, "ready", 1)
+	if c.Attempts[0].Row != second {
+		t.Fatal(c)
+	}
+	nodes[0].QuotaRecovered = true
+	s.setNode(t, nodes[0])
+	if c := req.expect(t, poll, "ready", 1); c.Attempts[0].Row != second {
+		t.Fatal(c)
+	}
 }

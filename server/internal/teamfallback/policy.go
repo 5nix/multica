@@ -48,8 +48,11 @@ type Candidate struct {
 	Row                      Row
 	Authorized, Online, Busy bool
 	// Only confirmed exhaustion counts. Unknown, stale and predicted usage leave this false.
-	Exhausted    bool
-	LoginExpired bool
+	Exhausted bool
+	// A fresh positive observation after the preflight block, never inferred
+	// from the absence of exhaustion. A failed attempt also needs its generation.
+	QuotaRecovered bool
+	LoginExpired   bool
 }
 
 // Select scans forward from the task's zero-based cursor. A fresh task starts

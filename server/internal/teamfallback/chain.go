@@ -162,8 +162,14 @@ func (c *Chain) ApplyObserved(e Event, live []Candidate, obs Observation) error 
 // A live exhaustion report takes precedence over a recovery observation.
 func (c *Chain) observeQuota(live []Candidate, recovered string) {
 	blocked := exhaustedRuntimes(live)
+	available := make(map[string]bool)
+	for _, node := range live {
+		if node.Authorized && node.QuotaRecovered {
+			available[node.Row.RuntimeID] = true
+		}
+	}
 	for id, exhausted := range c.ExhaustedRuntimes {
-		if exhausted && id != recovered {
+		if exhausted && id != recovered && !available[id] {
 			blocked[id] = true
 		}
 	}
