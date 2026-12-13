@@ -619,3 +619,32 @@ func TestTerminalReportLateAcknowledgementPreservesNewClaim(t *testing.T) {
 		t.Fatalf("new claim lost: items=%v err=%v", items, err)
 	}
 }
+
+func TestTerminalReportJSONAcknowledgement(t *testing.T) {
+	for _, report := range []terminalTaskReport{
+		{kind: terminalTaskReportComplete, taskID: "complete", output: "answer\xff\xfe", workDir: "dir\xff"},
+		{kind: terminalTaskReportFail, taskID: "failure", errorMessage: "failed\xff\xfe"},
+	} {
+		t.Run(report.taskID, func(t *testing.T) {
+			store := newTerminalReportStore(Config{WorkspacesRoot: t.TempDir()})
+			if err := store.enqueue(report); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.enqueue(report); err != nil {
+				t.Error(err)
+			}
+			item := pendingTerminalTaskReport{fileName: terminalReportFileName(report.taskID), report: report}
+			different := item
+			different.report.output += "!"
+			if err := store.acknowledge(different); err == nil {
+				t.Fatal("acknowledged a different report")
+			}
+			if err := store.acknowledge(item); err != nil {
+				t.Fatal(err)
+			}
+			if items, err := store.list(); err != nil || len(items) != 0 {
+				t.Fatalf("items=%d err=%v", len(items), err)
+			}
+		})
+	}
+}

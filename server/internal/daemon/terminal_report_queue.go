@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -228,6 +229,21 @@ func ensureTerminalReportDir(dir string) error {
 func sameTerminalReport(a, b terminalTaskReport) bool {
 	a.executionRelease = a.verifiedExecutionRelease()
 	b.executionRelease = b.verifiedExecutionRelease()
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	// A subprocess can return arbitrary bytes. JSON replaces each invalid
+	// byte with one replacement rune, including adjacent invalid bytes.
+	// Leave the task ID, claim and release evidence byte-exact.
+	normalize := func(r *terminalTaskReport) {
+		for _, field := range []*string{&r.output, &r.errorMessage, &r.branchName, &r.sessionID, &r.workDir, &r.durableWorkDir, &r.retiredSessionID} {
+			if !utf8.ValidString(*field) {
+				*field = string([]rune(*field))
+			}
+		}
+	}
+	normalize(&a)
+	normalize(&b)
 	return reflect.DeepEqual(a, b)
 }
 
