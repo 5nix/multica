@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
-var errFallbackDenied = errors.New("task fallback is no longer authorized")
+var errFallbackDenied = fmt.Errorf("task fallback is no longer authorized: %w", pgx.ErrNoRows)
 
 type fallbackTarget struct {
 	teamfallback.Row
@@ -188,7 +189,7 @@ func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.Age
 		return t, err
 	}
 	cfg, rows, err := fallbackConfig(ctx, q, a)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err == pgx.ErrNoRows {
 		return t, nil
 	}
 	if err != nil || len(rows) < 2 {
@@ -277,7 +278,7 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	if !s.fallbackEnabled(ctx) || !t.IssueID.Valid || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" || t.WorkDir.String != "" {
 		return nil, nil
 	}
-	if !prelaunch && (!t.StartedAt.Valid || !report.NoToolCallsStarted || report.FailureReason == "" || report.FailureReason != t.FailureReason.String) {
+	if !prelaunch && (!t.StartedAt.Valid || !releasedForClaim(t, report.ExecutionRelease) || !report.NoToolCallsStarted || report.FailureReason == "" || report.FailureReason != t.FailureReason.String) {
 		return nil, nil
 	}
 	f, targets, err := loadFallback(ctx, q, t)
@@ -350,4 +351,47 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		plan.fireAt = pgtype.Timestamptz{Time: time.Now().Add(delay), Valid: true}
 	}
 	return plan, nil
+}
+
+func releasedForClaim(t db.AgentTaskQueue, release *protocol.TaskExecutionRelease) bool {
+	if release == nil || !release.ProcessStopped || !release.WriterReleased || !t.DispatchedAt.Valid || release.RuntimeID != util.UUIDToString(t.RuntimeID) {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, release.DispatchedAt)
+	return err == nil && at.Equal(t.DispatchedAt.Time)
+}
+
+// SettleUnavailableFallback closes only an unstarted claim. A failed compare
+// against its generation never authorizes a successor.
+func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentTaskQueue) (bool, error) {
+	if t.Status != "dispatched" || !IsTeamFallbackTask(t) || !s.fallbackEnabled(ctx) {
+		return false, nil
+	}
+	f, targets, err := loadFallback(ctx, s.Queries, t)
+	if err != nil {
+		return false, err
+	}
+	rt, err := s.Queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: t.RuntimeID, WorkspaceID: f.WorkspaceID})
+	if err != nil {
+		return false, err
+	}
+	reason := taskfailure.ReasonRuntimeOffline
+	if rt.Status != "offline" {
+		if err := s.checkFallbackStart(ctx, s.Queries, t); err != nil {
+			return false, err
+		}
+		sample, err := s.Queries.GetRuntimeRateLimit(ctx, rt.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		if sample.WorkspaceID != f.WorkspaceID {
+			sample = db.RuntimeRateLimit{}
+		}
+		if !s.TeamQuota.Exhausted(f.WorkspaceID, rt.ID, rt.Provider, targets[f.RowIndex].Model, sample.Snapshot, sample.UpdatedAt.Time, time.Now()) {
+			return false, nil
+		}
+		reason = taskfailure.ReasonAgentProviderQuotaLimit
+	}
+	_, err = s.FailClaimedTask(ctx, t, "Selected runtime became unavailable before launch.", reason.String())
+	return err == nil, err
 }

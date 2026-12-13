@@ -5811,6 +5811,9 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		createRetry := wantRetry
 		var plan *fallbackRetry
 		if IsTeamFallbackTask(t) {
+			if err := qtx.DeleteTaskTokensByTask(ctx, t.ID); err != nil {
+				return fmt.Errorf("retire previous dispatch token: %w", err)
+			}
 			plan, err = s.planFallbackRetry(ctx, qtx, t, report, fence != nil)
 			if err != nil && !errors.Is(err, errFallbackDenied) && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("resolve failure route: %w", err)

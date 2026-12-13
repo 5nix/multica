@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/teamfallback"
@@ -173,11 +174,96 @@ func TestTeamFallbackNativeNetworkRetry(t *testing.T) {
 	if _, err := svc.StartTask(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := svc.FailTaskWithTransition(t.Context(), id, protocol.TaskFailRequest{Error: "connection reset", FailureReason: string(taskfailure.ReasonAgentProviderNetwork), NoToolCallsStarted: true}); err != nil {
+	if _, _, err := svc.FailTaskWithTransition(t.Context(), id, protocol.TaskFailRequest{Error: "connection reset", FailureReason: string(taskfailure.ReasonAgentProviderNetwork), NoToolCallsStarted: true, ExecutionRelease: nativeRelease(t, task)}); err != nil {
 		t.Fatal(err)
 	}
 	retry := nativeFallbackTask{issue: task.issue}
 	dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1 AND issue_id=$2 AND agent_id=$3 AND status='deferred' AND fire_at IS NOT NULL`, task.id, task.issue, f.agent).Scan(&retry.id)
 	dbfx.Exec(t, `UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1`, retry.id)
 	f.deliver(t, retry, f.backup, true)
+}
+
+func nativeRelease(t *testing.T, task nativeFallbackTask) *protocol.TaskExecutionRelease {
+	t.Helper()
+	claim, err := testHandler.Queries.GetAgentTask(t.Context(), parseUUID(task.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &protocol.TaskExecutionRelease{RuntimeID: uuidToString(claim.RuntimeID), DispatchedAt: claim.DispatchedAt.Time.Format(time.RFC3339Nano), ProcessStopped: true, WriterReleased: true}
+}
+
+func TestTeamFallbackNativeTerminalEvidence(t *testing.T) {
+	for _, tc := range []string{"released", "legacy", "writer held", "wrong generation", "prior tools", "cancel", "disabled", "no retry", "denied"} {
+		t.Run(tc, func(t *testing.T) {
+			f := newNativeFallback(t, true)
+			f.recoverPrimary(t)
+			task := f.assign(t, f.primary)
+			f.deliver(t, task, f.primary, false)
+			id := parseUUID(task.id)
+			svc := testHandler.TaskService
+			if _, err := svc.StartTask(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			req := protocol.TaskFailRequest{Error: "quota exhausted", FailureReason: taskfailure.ReasonAgentProviderQuotaLimit.String(), NoToolCallsStarted: true, ExecutionRelease: nativeRelease(t, task)}
+			switch tc {
+			case "legacy":
+				req.ExecutionRelease = nil
+			case "writer held":
+				req.ExecutionRelease.WriterReleased = false
+			case "wrong generation":
+				req.ExecutionRelease.DispatchedAt = time.Unix(1, 0).Format(time.RFC3339Nano)
+			case "prior tools":
+				req.NoToolCallsStarted = false
+			case "cancel":
+				cancel := newRequest(http.MethodPost, "/api/issues/"+task.issue+"/tasks/"+task.id+"/cancel", nil)
+				testutil.Call(t, testHandler.CancelTask, withURLParams(cancel, "id", task.issue, "taskId", task.id)).Want(http.StatusOK)
+			case "disabled":
+				withFeatureFlag(t, testHandler, featureflags.TeamFallback, false)
+			case "no retry":
+				dbfx.Exec(t, `UPDATE agent_task_queue SET max_attempts=1 WHERE id=$1`, id)
+			case "denied":
+				req.FailureReason = "agent_error.provider_auth_or_access"
+			}
+			for i := 0; i < 2; i++ {
+				_, transitioned, err := svc.FailTaskWithTransition(t.Context(), id, req)
+				if err != nil || transitioned != (i == 0 && tc != "cancel") {
+					t.Fatalf("report %d transition=%v err=%v", i, transitioned, err)
+				}
+			}
+			children := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1`, id)
+			if tc != "released" {
+				if children != 0 {
+					t.Fatalf("unexpected retry for %s", tc)
+				}
+				return
+			}
+			if children != 1 {
+				t.Fatalf("successors: %d", children)
+			}
+			child := nativeFallbackTask{issue: task.issue}
+			dbfx.QueryRow(t, `SELECT q.id FROM agent_task_queue q JOIN team_task_fallback f ON f.task_id=q.id
+     WHERE q.retry_of_task_id=$1 AND f.root_task_id=$1 AND f.version=1 AND f.row_index=1 AND q.force_fresh_session`, id).Scan(&child.id)
+			if dbfx.Count(t, `SELECT count(*) FROM task_token WHERE task_id=$1`, id) != 0 {
+				t.Fatal("old token survived transition")
+			}
+			f.deliver(t, child, f.backup, true)
+		})
+	}
+}
+
+func TestTeamFallbackNativeBeforeStart(t *testing.T) {
+	f := newNativeFallback(t, true)
+	f.recoverPrimary(t)
+	task := f.assign(t, f.primary)
+	f.deliver(t, task, f.primary, false)
+	claim := nativeRelease(t, task)
+	observed := time.Now().UTC()
+	snapshot := map[string]any{"source": "native", "observed_at": observed, "windows": []map[string]any{{"kind": "weekly", "status": "rejected"}}}
+	dbfx.Exec(t, `INSERT INTO runtime_rate_limit(runtime_id,workspace_id,snapshot,observed_at) VALUES($1,$2,$3,$4)`, f.primary.RuntimeID, testWorkspaceID, snapshot, observed)
+	dbfx.Cleanup(t, `DELETE FROM runtime_rate_limit WHERE runtime_id=$1`, f.primary.RuntimeID)
+	start := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+task.id+"/start", map[string]string{"runtime_id": claim.RuntimeID, "dispatched_at": claim.DispatchedAt})
+	testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", task.id)).Want(http.StatusConflict)
+	child := nativeFallbackTask{issue: task.issue}
+	dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1 AND status='queued'`, task.id).Scan(&child.id)
+	f.deliver(t, child, f.backup, true)
 }

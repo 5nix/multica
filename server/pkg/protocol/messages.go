@@ -248,6 +248,15 @@ type TaskUsageUpdatedPayload struct {
 	DocID         string `json:"doc_id,omitempty"`
 }
 
+// TaskExecutionRelease is optional evidence for a specific failed dispatch.
+// Omit it if the process tree or exclusive writer cannot be accounted for.
+type TaskExecutionRelease struct {
+	RuntimeID      string `json:"runtime_id"`
+	DispatchedAt   string `json:"dispatched_at"`
+	ProcessStopped bool   `json:"process_stopped"`
+	WriterReleased bool   `json:"writer_released"`
+}
+
 // TaskFailRequest reports the terminal failure of a daemon task.
 type TaskFailRequest struct {
 	Error          string `json:"error"`
@@ -262,7 +271,8 @@ type TaskFailRequest struct {
 	// A known unresumable session must also be retired for subsequent tasks.
 	RetiredSessionID string `json:"retired_session_id,omitempty"`
 	// Older daemons and incomplete transcripts leave this proof unset.
-	NoToolCallsStarted bool `json:"no_tool_calls_started,omitempty"`
+	NoToolCallsStarted bool                  `json:"no_tool_calls_started,omitempty"`
+	ExecutionRelease   *TaskExecutionRelease `json:"execution_release,omitempty"`
 }
 
 // TaskCompletedPayload is sent from daemon to server when a task finishes.
