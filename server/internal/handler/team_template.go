@@ -83,7 +83,7 @@ func (h *Handler) templatePreview(ctx context.Context, tx pgx.Tx, a db.Agent, vi
 		s.Rows = append(s.Rows, templateRow{Row: row, RuntimeName: rt.Name})
 		bindings = append(bindings, binding{rt.OwnerID, rt.Provider, rt.DaemonID.String})
 	}
-	data, err := json.Marshal([]any{"template-v1", a.WorkspaceID, a.ID, a.OwnerID, a.UpdatedAt.Time.UnixMicro(), a.MaxConcurrentTasks, c.Version, s.Instructions, s.Rows, bindings})
+	data, err := json.Marshal([]any{"template-v1", a.WorkspaceID, a.ID, a.OwnerID, a.MaxConcurrentTasks, c.Version, s.Instructions, s.Rows, bindings})
 	if err != nil {
 		return empty, err
 	}

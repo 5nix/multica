@@ -46,6 +46,7 @@ type PersonalRun struct {
 	h                    *Handler
 	claim                teammanaged.Claim
 	user, agent, session string
+	reviewVersion        int64
 	permit               atomic.Pointer[teammanaged.Permit]
 	closed               atomic.Bool
 	mu                   sync.Mutex
@@ -55,6 +56,10 @@ type PersonalRun struct {
 }
 
 func (h *Handler) OpenPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit) (*PersonalRun, error) {
+	return h.openPersonalRun(ctx, c, p, 0)
+}
+
+func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit, reviewVersion int64) (*PersonalRun, error) {
 	runs := h.personalRuns
 	if runs == nil || !runs.identity.Valid(p, c) {
 		return nil, teamfiles.ErrDenied
@@ -67,7 +72,7 @@ func (h *Handler) OpenPersonalRun(ctx context.Context, c teammanaged.Claim, p *t
 	if err != nil {
 		return nil, teamfiles.ErrDenied
 	}
-	run := &PersonalRun{h: h, claim: c, user: uuidToString(t.InitiatorUserID), agent: uuidToString(t.AgentID), session: uuidToString(t.ChatSessionID), version: rand.Text(), files: make(map[string]runFile)}
+	run := &PersonalRun{h: h, reviewVersion: reviewVersion, claim: c, user: uuidToString(t.InitiatorUserID), agent: uuidToString(t.AgentID), session: uuidToString(t.ChatSessionID), version: rand.Text(), files: make(map[string]runFile)}
 	run.permit.Store(p)
 	if _, err := run.validate(ctx); err != nil {
 		return nil, err
@@ -147,11 +152,11 @@ func (r *PersonalRun) validate(ctx context.Context) (db.Agent, error) {
 		return deny()
 	}
 	a, err := h.Queries.GetAgent(ctx, t.AgentID)
-	if err != nil || a.ArchivedAt.Valid || a.OwnerID != t.InitiatorUserID || uuidToString(a.WorkspaceID) != c.Workspace {
+	if err != nil || a.ArchivedAt.Valid || (a.OwnerID != t.InitiatorUserID) != (r.reviewVersion > 0) || uuidToString(a.WorkspaceID) != c.Workspace {
 		return deny()
 	}
 	chat, err := h.Queries.GetPublicChatSessionInWorkspace(ctx, db.GetPublicChatSessionInWorkspaceParams{ID: t.ChatSessionID, WorkspaceID: a.WorkspaceID})
-	if err != nil || chat.AgentID != a.ID || chat.CreatorID != a.OwnerID || chat.ProjectID.Valid || chat.IsAgentIntro || chat.Status != "active" {
+	if err != nil || chat.AgentID != a.ID || chat.CreatorID != t.InitiatorUserID || chat.ProjectID.Valid || chat.IsAgentIntro || chat.Status != "active" {
 		return deny()
 	}
 	if _, err := h.Queries.GetChannelChatSessionBindingBySessionAny(ctx, chat.ID); !errors.Is(err, pgx.ErrNoRows) {
@@ -163,17 +168,24 @@ func (r *PersonalRun) validate(ctx context.Context) (db.Agent, error) {
 		!h.TeamManaged.BlocksCLIUpdate(rt.OwnerID, rt.DaemonID) || !service.RuntimeAllowsUser(rt, a.OwnerID) {
 		return deny()
 	}
+	selected := a
 	if service.IsTeamFallbackTask(t) {
-		if _, err = h.TaskService.ResolveTeamFallback(ctx, h.Queries, t, a); err != nil {
+		if selected, err = h.TaskService.ResolveTeamFallback(ctx, h.Queries, t, a); err != nil {
 			return deny()
 		}
 	} else if t.RuntimeID != a.RuntimeID {
 		return deny()
 	}
-	if ok, err := h.TaskService.MemberMayInvokeAgent(ctx, a.ID, a.OwnerID); err != nil || !ok || !r.authorized() {
+	if r.reviewVersion > 0 {
+		if !service.RuntimeAllowsUser(rt, t.InitiatorUserID) || t.SessionID.String != "" || t.WorkDir.String != "" || chat.SessionID.String != "" || chat.WorkDir.String != "" ||
+			!r.reviewMatches(ctx, t, selected) {
+			return deny()
+		}
+	}
+	if ok, err := h.TaskService.MemberMayInvokeAgent(ctx, a.ID, t.InitiatorUserID); err != nil || !ok || !r.authorized() {
 		return deny()
 	}
-	return a, nil
+	return selected, nil
 }
 
 type personalRunKey struct{}

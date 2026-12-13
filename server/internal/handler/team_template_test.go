@@ -67,19 +67,26 @@ func TestTeamTemplateReview(t *testing.T) {
 	if s.Approved || !s.Eligible || s.Fingerprint == old["fingerprint"] {
 		t.Fatal(s)
 	}
-	old["version"] = 1
+	if s.Version != 2 {
+		t.Fatal("edit did not advance version")
+	}
+	old["version"] = s.Version
 	templateAPI(t, f, testUserID, old, 409)
+	dbfx.Exec(t, "UPDATE agent SET instructions='Summarize selected input' WHERE id=$1", f.agent)
+	if restored := templateAPI(t, f, testUserID, nil, 200); restored.Approved {
+		t.Fatal("undo restored a withdrawn review")
+	}
 	dbfx.Exec(t, `UPDATE agent SET custom_env='{"private":"value"}' WHERE id=$1`, f.agent)
 	s = templateAPI(t, f, testUserID, nil, 200)
 	if s.Approved || s.Eligible || s.Fingerprint != "" || len(s.Rows) != 0 || s.Instructions != "" {
 		t.Fatal(s)
 	}
-	withdrawal := map[string]any{"approved": false, "version": 1, "expected_user_id": uuidToString(f.member.UserID)}
+	withdrawal := map[string]any{"approved": false, "version": s.Version, "expected_user_id": uuidToString(f.member.UserID)}
 	templateAPI(t, f, testUserID, withdrawal, 403)
 	withdrawal["expected_user_id"] = testUserID
 	templateAPI(t, f, testUserID, withdrawal, 204)
 	templateAPI(t, f, testUserID, withdrawal, 409)
-	if s := templateAPI(t, f, testUserID, nil, 200); s.Version != 2 || s.Approved {
+	if s := templateAPI(t, f, testUserID, nil, 200); s.Version != 3 || s.Approved {
 		t.Fatal(s)
 	}
 }

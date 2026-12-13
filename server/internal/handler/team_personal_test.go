@@ -28,6 +28,11 @@ type personalFixture struct {
 
 func newPersonalFixture(t *testing.T) *personalFixture {
 	t.Helper()
+	return personalChatFixture(t, false)
+}
+
+func personalChatFixture(t *testing.T, shared bool) *personalFixture {
+	t.Helper()
 	f := newFallbackChat(t, false)
 	f.recoverPrimary(t)
 	h := testHandler
@@ -40,16 +45,25 @@ func newPersonalFixture(t *testing.T) *personalFixture {
 	withFeatureFlag(t, h, featureflags.TeamFiles, true)
 	ctx := t.Context()
 	var err error
-	f.member, err = h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{WorkspaceID: parseUUID(testWorkspaceID), UserID: parseUUID(testUserID)})
-	if err != nil {
-		t.Fatal(err)
+	if !shared {
+		f.member, err = h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{WorkspaceID: parseUUID(testWorkspaceID), UserID: parseUUID(testUserID)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbfx.Exec(t, "UPDATE chat_session SET creator_id=$2,session_id=NULL,work_dir=NULL WHERE id=$1", f.session, testUserID)
+	} else {
+		dbfx.Exec(t, "UPDATE chat_session SET session_id=NULL,work_dir=NULL WHERE id=$1", f.session)
 	}
-	dbfx.Exec(t, "UPDATE chat_session SET creator_id=$2,session_id=NULL,work_dir=NULL WHERE id=$1", f.session, testUserID)
 	daemon := "isolated-" + f.primary.RuntimeID
 	dbfx.Exec(t, "UPDATE agent_runtime SET daemon_id=$2 WHERE id=$1", f.primary.RuntimeID, daemon)
 	h.TeamManaged, err = teammanaged.Parse(testUserID + ":" + daemon)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if shared {
+		dbfx.Exec(t, "UPDATE agent_runtime SET visibility='public' WHERE id=$1", f.primary.RuntimeID)
+		enableTemplateReview(t, f)
+		approveTemplate(t, f)
 	}
 	task := f.send(t, "read selected input", f.primary)
 	f.claim(t, task, f.primary, false, "read selected input")
