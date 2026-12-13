@@ -130,3 +130,12 @@ SELECT EXISTS (
       AND c.author_type = 'member' AND c.author_id = @user_id
       AND m.role IN ('owner', 'admin', 'member')
 );
+
+-- name: HasRoutedIssueHistory :one
+-- A native continuation can inherit a directory from an older routed turn.
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue q
+    JOIN agent a ON a.id = q.agent_id
+    WHERE q.agent_id = @agent_id AND q.issue_id = @issue_id
+      AND a.workspace_id = @workspace_id AND q.context ? 'team_fallback'
+);

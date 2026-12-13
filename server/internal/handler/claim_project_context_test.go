@@ -413,12 +413,12 @@ func TestBuildClaimedTaskResponse_SourceLoadFailure_PreservesTaskAndEmitsNoConte
 	}{
 		{
 			name:   "issue",
-			failOn: "FROM issue\nWHERE id = $1",
+			failOn: "-- name: GetIssue :one",
 			cols:   testutil.Cols{"runtime_id": runtimeID, "issue_id": issueID},
 		},
 		{
 			name:   "chat session",
-			failOn: "FROM chat_session\nWHERE id = $1",
+			failOn: "-- name: GetChatSessionForClaim :one",
 			cols:   testutil.Cols{"runtime_id": runtimeID, "issue_id": nil, "chat_session_id": chatSessionID},
 		},
 	} {

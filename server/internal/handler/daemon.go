@@ -4040,6 +4040,22 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			resp.TriggerCommentContent = "The newest triggering comment is no longer available. Address every earlier comment included below."
 		}
 
+		// A routed directory can survive a switch back to native settings
+		// through any number of same-runtime turns. Only purely native
+		// issue histories may rely on a shared cross-runtime mount.
+		reuseIssueDir := func(source pgtype.UUID, routed bool) bool {
+			if source.Valid && source == task.RuntimeID {
+				return true
+			}
+			if fallback || routed || !task.IssueID.Valid {
+				return false
+			}
+			history, err := h.Queries.HasRoutedIssueHistory(r.Context(), db.HasRoutedIssueHistoryParams{
+				AgentID: task.AgentID, IssueID: task.IssueID, WorkspaceID: agent.WorkspaceID,
+			})
+			return err == nil && !history
+		}
+
 		// Resolve the prior agent session / workdir to resume.
 		if task.RerunOfTaskID.Valid && !service.IsFreshRerun(*task) {
 			// Manual retry: resume precisely from the source task the user
@@ -4064,7 +4080,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// directory. Native tasks can reuse a directory across runtimes (a shared
 			// mount may still resolve it). Fallback paths stay runtime-local.
 			if src, err := h.Queries.GetAgentTask(r.Context(), task.RerunOfTaskID); err == nil && rerunSourceMatchesTaskScope(*task, src) {
-				if src.WorkDir.Valid && (src.RuntimeID == task.RuntimeID || (!fallback && !service.IsTeamFallbackTask(src))) {
+				if src.WorkDir.Valid && reuseIssueDir(src.RuntimeID, service.IsTeamFallbackTask(src)) {
 					resp.PriorWorkDir = src.WorkDir.String
 				}
 				sourceSessionRetired := src.SessionID.Valid &&
@@ -4122,9 +4138,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					// nothing about delivery (MUL-7344).
 					resumeAnchor = newResumedRunAnchor(prior.Status, prior.StartedAt, prior.IssueSnapshot)
 				}
-				// A configuration change can return a routed issue to the native
-				// queue. Both turns must be native to reuse a cross-runtime mount.
-				if prior.WorkDir.Valid && (prior.RuntimeID == task.RuntimeID || (!fallback && !prior.Routed)) {
+				if prior.WorkDir.Valid && reuseIssueDir(prior.RuntimeID, prior.Routed) {
 					resp.PriorWorkDir = prior.WorkDir.String
 				}
 			}

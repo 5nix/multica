@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -10,7 +11,7 @@ import (
 // Once a configuration becomes single-row again the new task has no route
 // marker. The previous task's marker still limits reuse of its local files.
 func TestTeamFallbackIssueExitNativeClaim(t *testing.T) {
-	for _, mode := range []string{"rerun", "followup", "same runtime"} {
+	for _, mode := range []string{"rerun", "followup", "same runtime", "bridge-rerun", "bridge-followup"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			f := newNativeFallback(t, true)
@@ -36,9 +37,33 @@ func TestTeamFallbackIssueExitNativeClaim(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if strings.HasPrefix(mode, "bridge-") {
+				// A native turn on the same runtime legitimately inherits the
+				// directory. It must not turn it into a portable checkout.
+				bind := func(runtime, model, thinking string) {
+					dbfx.Exec(t, "UPDATE agent SET runtime_id=$2,model=$3,thinking_level=$4 WHERE id=$1", f.agent, runtime, model, thinking)
+				}
+				bind(f.backup.RuntimeID, f.backup.Model, f.backup.ThinkingLevel)
+				middle, err := testHandler.TaskService.EnqueueTaskForIssueByActor(ctx, issue, parseUUID(testUserID))
+				if err != nil || service.IsTeamFallbackTask(middle) {
+					t.Fatal("expected native bridge", err)
+				}
+				id = middle.ID
+				got := f.deliver(t, nativeFallbackTask{issue: first.issue, id: uuidToString(id)}, f.backup, false)
+				if got.PriorWorkDir != dir || got.PriorSessionID != session {
+					t.Fatal("bridge lost local context")
+				}
+				if _, err = testHandler.TaskService.StartTask(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = testHandler.TaskService.CompleteTask(ctx, id, completeResult(t, "native turn"), session, dir, "", false, "", ""); err != nil {
+					t.Fatal(err)
+				}
+				bind(f.primary.RuntimeID, f.primary.Model, f.primary.ThinkingLevel)
+			}
 			var next nativeFallbackTask
 			next.issue = first.issue
-			if mode == "followup" {
+			if strings.HasSuffix(mode, "followup") {
 				task, err := testHandler.TaskService.EnqueueTaskForIssueByActor(ctx, issue, parseUUID(testUserID))
 				if err != nil || service.IsTeamFallbackTask(task) || task.ForceFreshSession {
 					t.Fatal("expected native follow-up", err)
@@ -51,7 +76,7 @@ func TestTeamFallbackIssueExitNativeClaim(t *testing.T) {
 				}
 				next.id = uuidToString(task.ID)
 			}
-			got := f.deliver(t, next, f.primary, mode == "followup")
+			got := f.deliver(t, next, f.primary, strings.HasSuffix(mode, "followup"))
 			if mode == "same runtime" {
 				if got.PriorWorkDir != dir || got.PriorSessionID != session {
 					t.Fatal("same-runtime continuation lost context")

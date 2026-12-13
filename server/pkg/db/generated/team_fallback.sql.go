@@ -222,6 +222,29 @@ func (q *Queries) GetTeamTaskFallback(ctx context.Context, arg GetTeamTaskFallba
 	return i, err
 }
 
+const hasRoutedIssueHistory = `-- name: HasRoutedIssueHistory :one
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue q
+    JOIN agent a ON a.id = q.agent_id
+    WHERE q.agent_id = $1 AND q.issue_id = $2
+      AND a.workspace_id = $3 AND q.context ? 'team_fallback'
+)
+`
+
+type HasRoutedIssueHistoryParams struct {
+	AgentID     pgtype.UUID `json:"agent_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// A native continuation can inherit a directory from an older routed turn.
+func (q *Queries) HasRoutedIssueHistory(ctx context.Context, arg HasRoutedIssueHistoryParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasRoutedIssueHistory, arg.AgentID, arg.IssueID, arg.WorkspaceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hasTeamFallbackCandidate = `-- name: HasTeamFallbackCandidate :one
 SELECT EXISTS (
   SELECT 1 FROM agent_task_queue q
