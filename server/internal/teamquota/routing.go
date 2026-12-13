@@ -54,6 +54,13 @@ func (r *Registry) PendingQuota(workspace, runtime pgtype.UUID, provider, model 
 }
 
 func (r *Registry) routingWindows(workspace, runtime pgtype.UUID, provider, model string, nativeJSON []byte, received, now time.Time) []Window {
+	// Native snapshots carry no generation. A conflicting registration
+	// leaves neither a trustworthy start time nor a known subscription.
+	if r != nil {
+		if ws, conflict := r.conflicts[runtime]; conflict && ws == workspace {
+			return nil
+		}
+	}
 	var samples []Sample
 	var since time.Time
 	var group string

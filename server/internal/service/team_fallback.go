@@ -188,10 +188,9 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		}
 	}
 	dirty := false
-	view, err := s.routingQuota(ctx, q, a.WorkspaceID)
-	if err != nil {
-		return pgtype.UUID{}, err
-	}
+	// Revocation must retire a pending slot even if probe storage is unavailable.
+	var view *teamquota.Registry
+	var quotaLoaded bool
 	firstAuthorized, chosen := -1, -1
 	for i := start; i < len(targets); i++ {
 		target := &targets[i]
@@ -234,6 +233,13 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		}
 		if expired {
 			continue
+		}
+		if !quotaLoaded {
+			view, err = s.routingQuota(ctx, q, a.WorkspaceID)
+			if err != nil {
+				return pgtype.UUID{}, err
+			}
+			quotaLoaded = true
 		}
 		sample, err := q.GetRuntimeRateLimit(ctx, id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -387,17 +393,19 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 		if ctx.Err() != nil {
 			return
 		}
-		view, loaded := views[p.WorkspaceID]
-		if !loaded {
-			view, err = s.routingQuota(ctx, s.Queries, p.WorkspaceID)
-			if err != nil {
-				slog.Warn("could not read team quota for refresh", "error", err)
+		if p.Permitted && !p.LoginExpired {
+			view, loaded := views[p.WorkspaceID]
+			if !loaded {
+				view, err = s.routingQuota(ctx, s.Queries, p.WorkspaceID)
+				if err != nil {
+					slog.Warn("could not read team quota for refresh", "error", err)
+					continue
+				}
+				views[p.WorkspaceID] = view
+			}
+			if !view.Exhausted(p.WorkspaceID, p.RuntimeID, p.Provider, p.Model, p.Snapshot, p.UpdatedAt.Time, time.Now()) {
 				continue
 			}
-			views[p.WorkspaceID] = view
-		}
-		if p.Permitted && !p.LoginExpired && !view.Exhausted(p.WorkspaceID, p.RuntimeID, p.Provider, p.Model, p.Snapshot, p.UpdatedAt.Time, time.Now()) {
-			continue
 		}
 		var notices inbox.Deferred
 		var changed db.AgentTaskQueue

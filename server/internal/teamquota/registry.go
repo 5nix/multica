@@ -51,6 +51,7 @@ type Registry struct {
 	hosts        map[[32]byte]bool
 	index        map[bindingKey]int
 	runtimeIndex map[pgtype.UUID]int
+	conflicts    map[pgtype.UUID]pgtype.UUID
 }
 
 var label = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,47}$`)
@@ -118,9 +119,16 @@ func (r *Registry) Authenticate(header string) ([32]byte, bool) {
 }
 
 // NewView takes ownership of a workspace snapshot. It cannot authenticate
-// collectors or accept reports.
-func NewView(bindings []Binding) *Registry {
+// collectors or accept reports. For conflicts, retain only the runtime and
+// workspace IDs so routing can distinguish them from unregistered runtimes.
+func NewView(bindings []Binding, conflicts ...Binding) *Registry {
 	r := &Registry{bindings: bindings, runtimeIndex: make(map[pgtype.UUID]int, len(bindings))}
+	if len(conflicts) != 0 {
+		r.conflicts = make(map[pgtype.UUID]pgtype.UUID, len(conflicts))
+		for _, b := range conflicts {
+			r.conflicts[b.RuntimeID] = b.WorkspaceID
+		}
+	}
 	for i, b := range bindings {
 		r.runtimeIndex[b.RuntimeID] = i
 	}

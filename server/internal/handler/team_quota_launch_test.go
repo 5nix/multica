@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -81,5 +82,22 @@ func TestTeamQuotaLaunchFence(t *testing.T) {
 				t.Fatalf("unexpected task count: %d", n)
 			}
 		})
+	}
+}
+
+// A failed observation cannot keep a withdrawn grant in the issue's queue.
+func TestTeamQuotaRefreshRevokedWithInvalidProbe(t *testing.T) {
+	f := newSharedQuota(t)
+	useSharedQuota(f.registry(t))
+	owner, _ := createEphemeralMember(t, testWorkspaceID, "runtime-owner", "member")
+	dbfx.Exec(t, "UPDATE agent_runtime SET owner_id=$2, visibility='private', shared_with=ARRAY[$3::uuid] WHERE id=$1", f.primary.RuntimeID, owner, testUserID)
+	f.put(t, 204, f.report(time.Minute, 10))
+	task := f.assign(t, f.primary)
+	dbfx.Exec(t, `UPDATE team_quota_probe SET samples='[{}]' WHERE runtime_id=$1`, f.primary.RuntimeID)
+	dbfx.Exec(t, "UPDATE agent_runtime SET shared_with='{}' WHERE id=$1", f.primary.RuntimeID)
+	testHandler.TaskService.RefreshTeamFallback(t.Context(), []pgtype.UUID{f.binding.RuntimeID})
+	row, err := testHandler.Queries.GetAgentTask(t.Context(), parseUUID(task.id))
+	if err != nil || row.Status != "failed" || row.FailureReason.String != "invalid_task_identity" {
+		t.Fatalf("withdrawn task survived refresh: %s %s %v", row.Status, row.FailureReason.String, err)
 	}
 }
