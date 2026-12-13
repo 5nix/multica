@@ -3,7 +3,9 @@ package handler
 import (
 	"context"
 	"crypto/rand"
+	"sync"
 
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/teamfiles"
 )
 
@@ -13,6 +15,10 @@ type resourceRead struct {
 	run    *PersonalRun
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	mu    sync.Mutex
+	files map[string]bool
+	repos map[repoChoice]*repoConsent
 }
 
 // Called with the run lock. Cancellation interrupts the child, but admission
@@ -64,19 +70,63 @@ func (r *PersonalRun) WithResources(parent context.Context, use func(context.Con
 	if err := use(ctx, reader); err != nil {
 		return err
 	}
+	if err := reader.recheckRepositories(); err != nil {
+		return err
+	}
 	if err := reader.CheckAccess(ctx); err != nil {
 		return err
 	}
 	return reader.complete()
 }
 
+// A tool may finish well before the controller commits the result. Repeat
+// remote authorization only for repositories the tool actually read. Do
+// not hold the run lock during remote calls: withdrawal must remain local.
+func (a *resourceRead) recheckRepositories() error {
+	r := a.run
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for key, choice := range a.repos {
+		if a.ctx.Err() != nil {
+			return teamfiles.ErrDenied
+		}
+		ctx := context.WithValue(a.ctx, repoReadKey{}, choice)
+		if r.h.TeamRepos == nil || r.h.TeamRepos.service.CheckRead(ctx, r.repoClaim(), key.repository) != nil {
+			r.mu.Lock()
+			if r.repos[key] == choice {
+				delete(r.repos, key)
+				r.grantsChanged()
+			}
+			r.mu.Unlock()
+			return teamfiles.ErrDenied
+		}
+	}
+	return nil
+}
+
 func (a *resourceRead) complete() error {
 	r := a.run
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	// Serialize completion with withdrawal, including a revoke-and-grant pair.
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for id, f := range r.files {
-		if !f.current(a.ctx, r.h.Queries) {
+	if a.ctx.Err() != nil || r.closed.Load() {
+		return teamfiles.ErrDenied
+	}
+	for key, choice := range a.repos {
+		if r.repos[key] != choice || r.h.TeamRepos == nil || !r.h.FeatureFlags.IsEnabled(a.ctx, featureflags.TeamRepos, false) ||
+			!r.h.TeamRepos.service.CurrentReadScope(choice.read, r.user, choice.scope, key.repository) {
+			return teamfiles.ErrDenied
+		}
+	}
+	for id := range a.files {
+		f, ok := r.files[id]
+		if !ok || r.h.TeamFiles == nil || !r.h.FeatureFlags.IsEnabled(a.ctx, featureflags.TeamFiles, false) {
+			return teamfiles.ErrDenied
+		}
+		revision, err := r.h.TeamFiles.Revision(r.fileContext(a.ctx), r.claim.Workspace, id)
+		if err != nil || revision != f.revision || !f.current(a.ctx, r.h.Queries) {
 			delete(r.files, id)
 			r.grantsChanged()
 			return teamfiles.ErrDenied
@@ -103,6 +153,14 @@ func (a *resourceRead) ReadFile(ctx context.Context, id string) ([]byte, error) 
 		return nil, teamfiles.ErrDenied
 	}
 	b, err := a.run.ReadFile(ctx, id)
+	if err == nil {
+		a.mu.Lock()
+		if a.files == nil {
+			a.files = make(map[string]bool)
+		}
+		a.files[id] = true
+		a.mu.Unlock()
+	}
 	if a.ctx.Err() != nil {
 		return nil, teamfiles.ErrDenied
 	}
@@ -113,7 +171,19 @@ func (a *resourceRead) ReadRepositoryFile(ctx context.Context, installation, rep
 	if a.ctx.Err() != nil {
 		return nil, teamfiles.ErrDenied
 	}
+	key := repoChoice{installation, repository}
+	a.run.mu.Lock()
+	choice := a.run.repos[key]
+	a.run.mu.Unlock()
 	b, err := a.run.ReadRepositoryFile(ctx, installation, repository, commit, path)
+	if err == nil {
+		a.mu.Lock()
+		if a.repos == nil {
+			a.repos = make(map[repoChoice]*repoConsent)
+		}
+		a.repos[key] = choice
+		a.mu.Unlock()
+	}
 	if a.ctx.Err() != nil {
 		return nil, teamfiles.ErrDenied
 	}

@@ -94,11 +94,15 @@ func TestTeamPersonalContinuityUnrelatedChanges(t *testing.T) {
 }
 
 func TestTeamPersonalContinuityProjectFile(t *testing.T) {
-	for _, visibility := range []string{"private", "workspace"} {
+	for _, visibility := range []string{"private", "workspace", "deleted"} {
 		t.Run(visibility, func(t *testing.T) {
 			x := newPersonalFixture(t)
 			ctx := context.WithValue(t.Context(), teamFileUserKey{}, testUserID)
-			project := dbfx.Project(t, "Selected input", testutil.Cols{"visibility": visibility})
+			initial := visibility
+			if initial == "deleted" {
+				initial = "workspace"
+			}
+			project := dbfx.Project(t, "Selected input", testutil.Cols{"visibility": initial})
 			if visibility == "private" {
 				addProjectMemberRow(t, project, testUserID)
 			}
@@ -132,7 +136,11 @@ func TestTeamPersonalContinuityProjectFile(t *testing.T) {
 				if data, err := resources.ReadFile(child, file.ID); err != nil || string(data) != "project input" {
 					t.Fatalf("initial project read failed: %v", err)
 				}
-				if visibility == "private" {
+				if visibility == "deleted" {
+					if err := h.TeamFiles.Delete(ctx, testWorkspaceID, file.ID); err != nil {
+						t.Fatal(err)
+					}
+				} else if visibility == "private" {
 					removeProjectMemberRow(t, project, testUserID)
 					addProjectMemberRow(t, project, testUserID)
 				} else {
@@ -145,7 +153,7 @@ func TestTeamPersonalContinuityProjectFile(t *testing.T) {
 			if !interrupted {
 				t.Fatalf("reader denied before the project access change: %v", err)
 			}
-			if _, err := h.TeamFiles.Revision(ctx, testWorkspaceID, file.ID); err != nil {
+			if _, err := h.TeamFiles.Revision(ctx, testWorkspaceID, file.ID); err != nil && visibility != "deleted" {
 				t.Fatal("project access was not restored", err)
 			}
 			if !errors.Is(err, teamfiles.ErrDenied) {

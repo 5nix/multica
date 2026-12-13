@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -137,4 +138,33 @@ func TestTeamPersonalRepository(t *testing.T) {
 	change(options(false), true).Want(503)
 	p.status = 200
 	deny()
+	for _, changeDuringRead := range []string{"none", "remote", "policy"} {
+		change(options(false), true).Want(204)
+		err := run.WithResources(ctx, func(child context.Context, reader PersonalResources) error {
+			data, err := reader.ReadRepositoryFile(child, 1, 101, personalCommit, "sample")
+			if err != nil || string(data) != "hello\n" {
+				t.Fatal("input was not delivered before change", err)
+			}
+			switch changeDuringRead {
+			case "remote":
+				p.status = 503
+			case "policy":
+				settings(3, []int{})
+				settings(4, []int{101})
+			}
+			return nil
+		})
+		p.status = 200
+		if changeDuringRead == "none" {
+			if err != nil {
+				t.Fatal("unchanged read failed", err)
+			}
+			change(options(true), false).Want(204)
+		} else {
+			if err == nil {
+				t.Error("completed after repository authorization changed", changeDuringRead)
+			}
+			deny()
+		}
+	}
 }
