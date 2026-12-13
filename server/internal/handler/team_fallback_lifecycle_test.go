@@ -93,3 +93,65 @@ func TestTeamFallbackNativeDeferredOffline(t *testing.T) {
 	dbfx.Exec(t, `UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1`, retry.id)
 	f.deliver(t, retry, f.backup, true)
 }
+
+func TestTeamFallbackConcurrentFailureReports(t *testing.T) {
+	f := newNativeFallback(t, true)
+	f.recoverPrimary(t)
+	task := f.assign(t, f.primary)
+	f.deliver(t, task, f.primary, false)
+	id := parseUUID(task.id)
+	svc := testHandler.TaskService
+	if _, err := svc.StartTask(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	report := protocol.TaskFailRequest{
+		Error: "quota exhausted", FailureReason: taskfailure.ReasonAgentProviderQuotaLimit.String(),
+		NoToolCallsStarted: true, ExecutionRelease: nativeRelease(t, task),
+	}
+	type result struct {
+		transition bool
+		err        error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	ctx := t.Context()
+	for range 2 {
+		go func() {
+			<-start
+			_, transition, err := svc.FailTaskWithTransition(ctx, id, report)
+			results <- result{transition, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || first.transition == second.transition {
+		t.Fatalf("expected one terminal transition, got %+v and %+v", first, second)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1`, id); n != 1 {
+		t.Fatalf("created %d successors", n)
+	}
+	child := nativeFallbackTask{issue: task.issue}
+	dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1`, id).Scan(&child.id)
+	f.deliver(t, child, f.backup, true)
+}
+
+func TestTeamFallbackNoSwitchOnBusyRuntime(t *testing.T) {
+	f := newNativeFallback(t, true)
+	f.recoverPrimary(t)
+	dbfx.Exec(t, `UPDATE agent SET max_concurrent_tasks=2 WHERE id=$1`, f.agent)
+	dbfx.Exec(t, `UPDATE agent_runtime SET max_concurrent_tasks=1 WHERE id=$1`, f.primary.RuntimeID)
+	first := f.assign(t, f.primary)
+	f.deliver(t, first, f.primary, false)
+	next := f.assign(t, f.primary)
+	batch := decodeBatchClaim(t, postBatchClaim(t, testWorkspaceID, []string{f.primary.RuntimeID, f.backup.RuntimeID}, 2))
+	if len(batch.Tasks) != 0 {
+		t.Fatal("a busy runtime was bypassed")
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE id=$1 AND status='queued' AND runtime_id=$2`, next.id, f.primary.RuntimeID); n != 1 {
+		t.Fatal("task lost its position on the primary")
+	}
+	if _, err := testHandler.TaskService.CancelTask(t.Context(), parseUUID(first.id)); err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(t, next, f.primary, true)
+}
