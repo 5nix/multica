@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -19,6 +20,7 @@ const (
 
 type localStore struct {
 	root *os.Root
+	dir  *os.File
 }
 
 type record struct {
@@ -31,11 +33,15 @@ type snapshotFile struct {
 	Digest  [sha256.Size]byte
 }
 
-// NewLocal owns a dedicated private directory until Close. An unclean exit
-// leaves a lock file. Remove it only after verifying the owner has stopped.
+// NewLocal owns a dedicated private directory until Close. Darwin and Linux
+// recover their own locks on restart. Only remove an unrecognized policies.lock
+// manually after verifying that every writer has stopped.
 func NewLocal(identity Identity, github GitHub, dir string) (*Service, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("missing repository policy directory")
+	}
+	if trimmed := strings.TrimRight(dir, "/"); runtime.GOOS != "windows" && trimmed != "" {
+		dir = trimmed
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -44,26 +50,32 @@ func NewLocal(identity Identity, github GitHub, dir string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+	if !info.IsDir() {
 		return nil, errors.New("repository policy directory must be private")
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	lock, err := root.OpenFile(lockName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	d, err := root.Open(".")
 	if err != nil {
-		root.Close()
-		return nil, err
+		return nil, errors.Join(err, root.Close())
+	}
+	actual, err := d.Stat()
+	if err == nil && (!os.SameFile(info, actual) || !owned(actual) || runtime.GOOS != "windows" && actual.Mode().Perm()&0077 != 0) {
+		err = errInvalidState
+	}
+	if err == nil {
+		err = acquireLock(root, d)
+	}
+	if err != nil {
+		return nil, errors.Join(err, d.Close(), root.Close())
 	}
 	s := New(identity, github)
-	s.local = &localStore{root}
-	if err := lock.Close(); err != nil {
-		return nil, errors.Join(err, s.Close())
-	}
+	s.local = &localStore{root: root, dir: d}
 	// A temporary file is never a committed snapshot.
 	if info, err := root.Lstat(tempName); err == nil {
-		if !info.Mode().IsRegular() {
+		if !privateFile(info) {
 			return nil, errors.Join(errInvalidState, s.Close())
 		}
 		if err := root.Remove(tempName); err != nil {
@@ -94,7 +106,7 @@ func (s *Service) Close() error {
 		defer s.mu.Unlock()
 		clear(s.policies)
 		clear(s.writes)
-		s.closeErr = errors.Join(s.local.root.Remove(lockName), s.local.root.Close())
+		s.closeErr = errors.Join(releaseLock(s.local.root), s.local.root.Close(), s.local.dir.Close())
 	})
 	return s.closeErr
 }
@@ -115,6 +127,10 @@ func (r record) valid() bool {
 
 var errInvalidState = errors.New("invalid repository policy storage")
 
+func privateFile(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && owned(info) && (runtime.GOOS == "windows" || info.Mode().Perm() == 0600)
+}
+
 func (l *localStore) load(policies map[Principal]Policy, writes map[effect]error) error {
 	info, err := l.root.Lstat(stateName)
 	if errors.Is(err, os.ErrNotExist) {
@@ -123,10 +139,19 @@ func (l *localStore) load(policies map[Principal]Policy, writes map[effect]error
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+	if !privateFile(info) {
 		return errInvalidState
 	}
-	raw, err := l.root.ReadFile(stateName)
+	file, err := l.root.Open(stateName)
+	if err != nil {
+		return err
+	}
+	actual, err := file.Stat()
+	if err != nil || !os.SameFile(info, actual) || !privateFile(actual) {
+		return errors.Join(errInvalidState, err, file.Close())
+	}
+	raw, err := io.ReadAll(file)
+	err = errors.Join(err, file.Close())
 	if err != nil {
 		return err
 	}
@@ -211,10 +236,7 @@ func (s *Service) save(update *record) error {
 	}
 	// A reservation must survive a crash before dispatch. Policy updates
 	// retain their original rename commit point.
-	dir, err := l.root.Open(".")
-	if err == nil {
-		err = errors.Join(dir.Sync(), dir.Close())
-	}
+	err = l.dir.Sync()
 	if update == nil {
 		return err
 	}
