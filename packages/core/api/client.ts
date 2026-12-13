@@ -346,8 +346,8 @@ import { parseTeamGitHub, parseTeamGitHubAuthorization, teamGitHubPath } from ".
 import { parseTeamInstallations, parseTeamRepositories, type TeamRepositoryChange } from "./team-repos";
 import { parseTeamFallback, parseTeamFallbackTrace, type TeamFallback } from "./team-fallback";
 import {
-  TeamFileListSchema, TeamFileSchema, TeamFileTasksSchema, teamFilesPath,
-  type TeamFile, type TeamFileScope, type TeamFileTask, type TeamFileTaskChange,
+  TeamFileListSchema, TeamFileSchema, ManagedTasksSchema, teamFilesPath,
+  type TeamFile, type TeamFileScope, type ManagedTask, type ManagedTaskChange,
 } from "./team-files";
 import { parseWithFallback } from "./schema";
 import { parseTeamQuota, parseTeamQuotaUsage } from "../runtimes/team-quota-schema";
@@ -1404,15 +1404,19 @@ export class ApiClient {
   // callers can decide how to decode the body — JSON for the typed `fetch<T>`
   // path, plain text for the attachment-preview proxy, etc.
   private async fetchRaw(
-    path: string,
+    requestPath: string,
     init?: ApiRequestInit & { extraHeaders?: Record<string, string>; retryCsrf?: boolean },
   ): Promise<Response> {
     const rid = createRequestId();
     const start = Date.now();
     const method = init?.method ?? "GET";
-    const observer = getApiRequestObserver();
-    const refusal = observer?.refuse?.({ method, path, readOnly: init?.readOnly === true });
+    const recorder = getApiRequestObserver();
+    const refusal = recorder?.refuse?.({ method, path: requestPath, readOnly: init?.readOnly === true });
     if (refusal) throw new Error(refusal);
+    const sensitive = requestPath.startsWith("/api/team/v1/repositories/") ||
+      /^\/api\/team\/v1\/files\/[^/]+\/tasks(?:\/|$)/.test(requestPath);
+    const path = sensitive ? "/api/team/v1/[private]" : requestPath;
+    const observer = sensitive ? null : recorder;
 
     // Rebuilt per attempt rather than captured once: authHeaders() reads the
     // CSRF cookie at call time, and the retry below exists precisely because
@@ -1440,7 +1444,7 @@ export class ApiClient {
     const { readOnly: _readOnly, retryCsrf = true, ...requestInit } = init ?? {};
     const send = async () => {
       try {
-        return await fetch(`${this.baseUrl}${path}`, {
+        return await fetch(`${this.baseUrl}${requestPath}`, {
           ...requestInit,
           headers: buildHeaders(),
           credentials: "include",
@@ -1486,7 +1490,7 @@ export class ApiClient {
         this.handleUnauthorized(credentialUsed, ACCESS_NOT_ALLOWED_CODE);
       }
       const logLevel = res.status === 404 ? "warn" : "error";
-      this.logger[logLevel](`← ${res.status} ${path}`, { rid, duration: `${Date.now() - start}ms`, error: message });
+      this.logger[logLevel](`← ${res.status} ${path}`, { rid, duration: `${Date.now() - start}ms`, error: sensitive ? undefined : message });
       observer?.onEnd({ requestId: rid, status: res.status, error: message });
       throw new ApiError(message, res.status, res.statusText, body, parseRetryAfter(res.headers.get("Retry-After")));
     }
@@ -4772,12 +4776,16 @@ export class ApiClient {
     }));
   }
 
-  async listTeamRepositories(workspaceId: string, installationId: number, q = "", cursor = "") {
+  async listTeamRepositories(workspaceId: string, installationId: number, q = "", cursor = "", signal?: AbortSignal) {
     const query = new URLSearchParams({ q, cursor });
-    return parseTeamRepositories(await this.fetch<unknown>(
-      `/api/team/v1/repositories/${installationId}?${query}`,
-      { headers: workspaceHeader({ workspaceId }) },
-    ));
+    const res = await this.fetchRaw(`/api/team/v1/repositories/${installationId}?${query}`, {
+      headers: workspaceHeader({ workspaceId }),
+      cache: "no-store",
+      redirect: "error",
+      retryCsrf: false,
+      signal,
+    });
+    return parseTeamRepositories(await res.json());
   }
 
   async updateTeamRepositories(workspaceId: string, installationId: number, input: TeamRepositoryChange) {
@@ -4825,31 +4833,52 @@ export class ApiClient {
     });
   }
 
-  async listTeamFileTasks(workspaceId: string, fileId: string, signal?: AbortSignal): Promise<TeamFileTask[]> {
-    const res = await this.fetchRaw(`/api/team/v1/files/${encodeURIComponent(fileId)}/tasks`, {
+  listTeamFileTasks(workspaceId: string, fileId: string, signal?: AbortSignal) {
+    return this.listManagedTasks(workspaceId, `/api/team/v1/files/${encodeURIComponent(fileId)}/tasks`, signal);
+  }
+
+  setTeamFileTask(workspaceId: string, fileId: string, taskId: string, change: ManagedTaskChange) {
+    return this.setManagedTask(workspaceId,
+      `/api/team/v1/files/${encodeURIComponent(fileId)}/tasks/${encodeURIComponent(taskId)}`, change);
+  }
+
+  listTeamRepositoryTasks(workspaceId: string, installationId: number, repositoryId: number, signal?: AbortSignal) {
+    return this.listManagedTasks(workspaceId,
+      `/api/team/v1/repositories/${installationId}/tasks?repository_id=${repositoryId}`, signal);
+  }
+
+  setTeamRepositoryTask(
+    workspaceId: string, installationId: number, repositoryId: number, taskId: string, change: ManagedTaskChange,
+  ) {
+    return this.setManagedTask(workspaceId,
+      `/api/team/v1/repositories/${installationId}/tasks/${encodeURIComponent(taskId)}?repository_id=${repositoryId}`, change);
+  }
+
+  private async listManagedTasks(workspaceId: string, path: string, signal?: AbortSignal): Promise<ManagedTask[]> {
+    const res = await this.fetchRaw(path, {
       headers: workspaceHeader({ workspaceId }),
       cache: "no-store",
       redirect: "error",
       retryCsrf: false,
       signal,
     });
-    if (res.status !== 200) throw new Error("Unexpected file task response");
-    const tasks = parseWithFallback<TeamFileTask[] | null>(await res.json(), TeamFileTasksSchema, null, {
-      endpoint: "GET /api/team/v1/files/:id/tasks",
+    if (res.status !== 200) throw new Error("Unexpected managed task response");
+    const tasks = parseWithFallback<ManagedTask[] | null>(await res.json(), ManagedTasksSchema, null, {
+      endpoint: "GET /api/team/v1/:resource/:id/tasks",
     });
-    if (!tasks) throw new Error("Invalid file task list");
+    if (!tasks) throw new Error("Invalid managed task list");
     return tasks;
   }
 
-  async setTeamFileTask(workspaceId: string, fileId: string, taskId: string, change: TeamFileTaskChange): Promise<void> {
-    const res = await this.fetchRaw(`/api/team/v1/files/${encodeURIComponent(fileId)}/tasks/${encodeURIComponent(taskId)}`, {
+  private async setManagedTask(workspaceId: string, path: string, change: ManagedTaskChange): Promise<void> {
+    const res = await this.fetchRaw(path, {
       method: "PUT",
       headers: { ...workspaceHeader({ workspaceId }), "Content-Type": "application/json" },
       body: JSON.stringify(change),
       redirect: "error",
       retryCsrf: false,
     });
-    if (res.status !== 204) throw new Error("Unconfirmed file task change");
+    if (res.status !== 204) throw new Error("Unconfirmed managed task change");
   }
 
   async uploadTeamFile(workspaceId: string, scope: TeamFileScope, file: File): Promise<TeamFile> {

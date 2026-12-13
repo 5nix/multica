@@ -1509,6 +1509,7 @@
     "bot_token_label": "Jeton du bot"
   },
   "team_repos": {
+    "task_access": "Sélectionnez vos tâches gérées en cours pour leur donner un accès en lecture seule. La révocation ne concerne que les lectures futures.",
     "personal": "Dépôts personnels",
     "organization": "Dépôts de l’organisation",
     "github": "Accès personnel à GitHub",

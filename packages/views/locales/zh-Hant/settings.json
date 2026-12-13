@@ -1498,6 +1498,7 @@
     "bot_token_label": "機器人 token"
   },
   "team_repos": {
+    "task_access": "勾選你正在執行的受管任務，授予此儲存庫的唯讀權限。取消勾選可撤銷權限，僅影響後續讀取。",
     "personal": "個人儲存庫",
     "organization": "組織儲存庫",
     "github": "個人 GitHub 儲存庫授權",

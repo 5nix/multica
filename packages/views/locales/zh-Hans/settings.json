@@ -1498,6 +1498,7 @@
     "bot_token_label": "机器人 token"
   },
   "team_repos": {
+    "task_access": "勾选你正在运行的受管任务，授予此仓库的只读权限。取消勾选可撤销权限，仅影响后续读取。",
     "personal": "个人仓库",
     "organization": "组织仓库",
     "github": "个人 GitHub 仓库授权",

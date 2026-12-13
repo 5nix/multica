@@ -36,11 +36,11 @@ const TaskSchema = z.object({
   selected: z.boolean(),
 }).strict();
 
-export type TeamFileTask = z.infer<typeof TaskSchema>;
-export type TeamFileTaskChange = Pick<TeamFileTask, "version" | "selected"> & { expected_user_id: string };
+export type ManagedTask = z.infer<typeof TaskSchema>;
+export type ManagedTaskChange = Pick<ManagedTask, "version" | "selected"> & { expected_user_id: string };
 
 // Reject the whole snapshot without logging private task data on a schema mismatch.
-export const TeamFileTasksSchema = z.object({
+export const ManagedTasksSchema = z.object({
   tasks: z.array(TaskSchema).refine((tasks) =>
     new Set(tasks.map((task) => task.id.toLowerCase())).size === tasks.length),
 }).strict().transform(({ tasks }) => tasks).nullable().catch(null);

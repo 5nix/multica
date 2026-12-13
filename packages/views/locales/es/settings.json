@@ -1509,6 +1509,7 @@
     "bot_token_label": "Bot token"
   },
   "team_repos": {
+    "task_access": "Selecciona tus tareas administradas en ejecución para darles acceso de solo lectura. Revocar el acceso solo afecta a las lecturas futuras.",
     "personal": "Repositorios personales",
     "organization": "Repositorios de la organización",
     "github": "Acceso personal a GitHub",

@@ -24,12 +24,12 @@ export type TeamRepositoryChange = {
 const installations = z.object({
   installations: z.array(installation.nullable().catch(null))
     .transform((items) => items.filter((item) => item !== null)),
-});
+}).catch({ installations: [] });
 const page = z.object({
   repositories: z.array(z.object({ id, name: z.string().min(1) }).nullable().catch(null))
     .transform((items) => items.filter((item) => item !== null)),
   next_cursor: z.string().catch(""),
-});
+}).catch({ repositories: [], next_cursor: "" });
 
 export function parseTeamInstallations(raw: unknown) {
   return parseWithFallback<z.infer<typeof installations>>(raw, installations, { installations: [] }, {

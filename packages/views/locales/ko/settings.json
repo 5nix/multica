@@ -1334,6 +1334,7 @@
     "bot_token_label": "봇 토큰"
   },
   "team_repos": {
+    "task_access": "실행 중인 내 관리형 작업을 선택하면 읽기 전용 권한을 부여합니다. 선택을 해제하면 이후의 읽기만 차단됩니다.",
     "personal": "개인 저장소",
     "organization": "조직 저장소",
     "github": "개인 GitHub 접근 권한",
