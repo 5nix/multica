@@ -38,7 +38,11 @@ type record struct {
 type broker struct {
 	root       *os.Root
 	registered map[*node]node
+	// Only the trusted controller supplies immutable, base-specific packages.
+	packages map[packageKey]string
 }
+
+type packageKey struct{ base, name string }
 
 func key(parts ...string) string {
 	data, _ := json.Marshal(parts)

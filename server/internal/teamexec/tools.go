@@ -45,6 +45,13 @@ func (a *attempt) tool(q request) (string, error) {
 		if scope == "" || !fs.ValidPath(q.Name) || q.Name == "." || strings.ContainsAny(q.Name, "/\\\x00") {
 			return denied
 		}
+		var pkg string
+		if q.Op == "install" || q.Op == "dependency" {
+			pkg = a.broker.packages[packageKey{r.Binding.Base, q.Name}]
+			if q.Data != "" || len(pkg) == 0 || len(pkg) > maxToolBytes {
+				return denied
+			}
+		}
 		root := a.broker.root
 		if err := root.Mkdir(scope, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
@@ -65,7 +72,7 @@ func (a *attempt) tool(q request) (string, error) {
 		switch q.Op {
 		case "install":
 			write = true
-			q.Data = "synthetic dependency"
+			q.Data = pkg
 		case "write":
 			write = true
 		case "cache", "history", "log":
@@ -73,8 +80,14 @@ func (a *attempt) tool(q request) (string, error) {
 		}
 		if !write {
 			buf, err := readBounded(dir, q.Name, maxToolBytes)
+			if err != nil {
+				return err
+			}
+			if q.Op == "dependency" && string(buf) != pkg {
+				return denied
+			}
 			result = string(buf)
-			return err
+			return nil
 		}
 		if info, err := dir.Lstat(q.Name); err == nil {
 			if !regular(info) || info.Size() > maxToolBytes {

@@ -21,7 +21,14 @@ func openBroker(t *testing.T, path string) *broker {
 	root, err := os.OpenRoot(path)
 	check(t, err)
 	t.Cleanup(func() { root.Close() })
-	return &broker{root, map[*node]node{first: *first, second: *second, other: *other}}
+	return &broker{
+		root:       root,
+		registered: map[*node]node{first: *first, second: *second, other: *other},
+		packages: map[packageKey]string{
+			{alice.Base, "sample"}: "synthetic dependency",
+			{"v2", "sample"}:       "second base build",
+		},
+	}
 }
 func check(t *testing.T, err error) {
 	t.Helper()
@@ -214,4 +221,32 @@ func TestFileBoundary(t *testing.T) {
 	if string(data) != "synthetic sentinel" {
 		t.Fatal("sentinel overwritten")
 	}
+}
+
+func TestDependencyInstallationRequiresTrustedPackage(t *testing.T) {
+	path := t.TempDir()
+	b := openBroker(t, path)
+	check(t, b.provision(alice))
+	a := start(t, b, alice, first, 1)
+	for _, q := range []request{{"install", "unknown", ""}, {"install", "sample", "unapproved"}, {"install", "Sample", ""}} {
+		if _, err := a.tool(q); !errors.Is(err, denied) {
+			t.Errorf("unexpected result for %q: %v", q.Name, err)
+		}
+	}
+	expect(t, a, request{"install", "sample", ""}, "")
+	file := a.issued.scope("dependency") + "/sample"
+	check(t, b.root.WriteFile(file, []byte("corrupt"), 0600))
+	if data, err := a.tool(request{"dependency", "sample", ""}); !errors.Is(err, denied) || data != "" {
+		t.Fatal("read a modified dependency")
+	}
+	expect(t, a, request{"install", "sample", ""}, "")
+	expect(t, a, request{"dependency", "sample", ""}, "synthetic dependency")
+	check(t, a.transition("ready"))
+	reopened := openBroker(t, path)
+	delete(reopened.packages, packageKey{alice.Base, "sample"})
+	next := start(t, reopened, alice, second, 2)
+	_, err := next.tool(request{"dependency", "sample", ""})
+	reject(t, err)
+	_, err = next.tool(request{"install", "sample", ""})
+	reject(t, err)
 }

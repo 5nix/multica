@@ -70,8 +70,7 @@ func TestPythonPersonalHandoff(t *testing.T) {
 	bait := filepath.Join(path, "bait")
 	check(t, os.WriteFile(bait, []byte("synthetic"), 0600))
 
-	// The normal install tool only stores a marker. Seed a real, uncompressed
-	// import archive in this private fixture without adding an execution API.
+	// The controller supplies the package. The tool can only select it by name.
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	f, err := zw.CreateHeader(&zip.FileHeader{Name: "personal_sample/__init__.py", Method: zip.Store})
@@ -80,8 +79,9 @@ func TestPythonPersonalHandoff(t *testing.T) {
 	check(t, err)
 	check(t, zw.Close())
 	deps := a.issued.scope("dependency")
-	check(t, b.root.Mkdir(deps, 0700))
-	check(t, publish(b.root, deps+"/"+name, toolStage, buf.Bytes()))
+	pkg := packageKey{alice.Base, name}
+	b.packages[pkg] = buf.String()
+	expect(t, a, request{"install", name, ""}, "")
 	private := filepath.Join(path, deps, name)
 
 	run := func(current, other *attempt, want string) {
@@ -118,7 +118,9 @@ func TestPythonPersonalHandoff(t *testing.T) {
 	check(t, a.transition("ready"))
 	_, err = a.tool(request{"dependency", name, ""})
 	reject(t, err)
-	next := start(t, openBroker(t, path), alice, second, 2)
+	reopened := openBroker(t, path)
+	reopened.packages[pkg] = buf.String()
+	next := start(t, reopened, alice, second, 2)
 	run(next, peer, "initial edited edited")
 	expect(t, next, request{"read", draft, ""}, "initial edited edited")
 	run(peer, next, "isolated")
