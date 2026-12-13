@@ -28,6 +28,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"data_encryption_key":                workspaceDeleteKeep, // Global data keys, not workspace-owned.
 	"agent_skill":                        workspaceDelete,
 	"team_agent_fallback":                workspaceDelete,
+	"team_personal_watch":                workspaceDelete,
 	"team_template_review":               workspaceDelete,
 	"team_runtime_login":                 workspaceDelete,
 	"team_task_fallback":                 workspaceDelete,
