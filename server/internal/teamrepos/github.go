@@ -184,7 +184,10 @@ type githubInstallation struct {
 	Account     githubAccount
 	Selection   string          `json:"repository_selection"`
 	Suspended   json.RawMessage `json:"suspended_at"`
-	Permissions struct{ Contents string }
+	Permissions struct {
+		Contents     string
+		PullRequests string `json:"pull_requests"`
+	}
 }
 
 func tokenError(err error) error {
@@ -255,6 +258,10 @@ func (c *GitHubCatalog) personalInstallation(ctx context.Context, r GitHubRegist
 // verify returns the same user token that was checked, or no user token for
 // organization requests. App JWTs are only used to read installation metadata.
 func (c *GitHubCatalog) verify(ctx context.Context, p Principal) (Installation, string, error) {
+	return c.verifyOperation(ctx, p, Read)
+}
+
+func (c *GitHubCatalog) verifyOperation(ctx context.Context, p Principal, op Operation) (Installation, string, error) {
 	r, ok := c.entries[p.InstallationID]
 	if !ok || p != r.Principal {
 		return Installation{}, "", ErrDenied
@@ -286,6 +293,9 @@ func (c *GitHubCatalog) verify(ctx context.Context, p Principal) (Installation, 
 	if i.ID != p.InstallationID || i.AppID != r.AppID || i.Account.ID != p.AccountID || i.Account.Type != kind || string(i.Suspended) != "null" || (i.Permissions.Contents != "read" && i.Permissions.Contents != "write") {
 		return Installation{}, "", ErrDenied
 	}
+	if op == Push && i.Permissions.Contents != "write" || op == CreatePR && i.Permissions.PullRequests != "write" {
+		return Installation{}, "", ErrDenied
+	}
 	return Installation{Scope: p.Scope, Active: true, All: i.Selection == "all"}, userToken, nil
 }
 
@@ -315,7 +325,8 @@ type githubRepository struct {
 	Name        string
 	FullName    string `json:"full_name"`
 	Owner       githubAccount
-	Permissions *struct{ Pull bool }
+	NodeID      string `json:"node_id"`
+	Permissions *struct{ Pull, Push bool }
 }
 
 func (r githubRepository) path() string { return "/repos/" + r.FullName }
@@ -415,15 +426,15 @@ func (c *GitHubCatalog) Repository(ctx context.Context, p Principal, id int64, o
 	return Repository{Scope: p.Scope, ID: r.ID, Name: r.Name}, nil
 }
 
-func (c *GitHubCatalog) checkRepository(ctx context.Context, token string, listed githubRepository) error {
+func (c *GitHubCatalog) checkRepository(ctx context.Context, token string, listed githubRepository) (githubRepository, error) {
 	var repo githubRepository
 	if err := c.get(ctx, listed.path(), token, &repo); err != nil {
-		return err
+		return githubRepository{}, err
 	}
-	if repo.ID != listed.ID || repo.Owner != listed.Owner || repo.Name != listed.Name || repo.FullName != listed.FullName || repo.Permissions == nil || !repo.Permissions.Pull {
-		return ErrDenied
+	if listed.NodeID != "" && repo.NodeID != listed.NodeID || repo.ID != listed.ID || repo.Owner != listed.Owner || repo.Name != listed.Name || repo.FullName != listed.FullName || repo.Permissions == nil || !repo.Permissions.Pull {
+		return githubRepository{}, ErrDenied
 	}
-	return nil
+	return repo, nil
 }
 
 func (c *GitHubCatalog) repositoryWithToken(ctx context.Context, p Principal, id int64, token string) (githubRepository, error) {
@@ -439,10 +450,7 @@ func (c *GitHubCatalog) repositoryWithToken(ctx context.Context, p Principal, id
 	if match.ID == 0 {
 		return githubRepository{}, ErrDenied
 	}
-	if err = c.checkRepository(ctx, token, match); err != nil {
-		return githubRepository{}, err
-	}
-	return match, nil
+	return c.checkRepository(ctx, token, match)
 }
 
 func (c *GitHubCatalog) readableBatch(ctx context.Context, p Principal, ids []int64, skipDenied bool) ([]int64, error) {
@@ -470,7 +478,7 @@ func (c *GitHubCatalog) readableBatch(ctx context.Context, p Principal, ids []in
 		r := found[id]
 		err = ErrDenied
 		if r.ID != 0 {
-			err = c.checkRepository(ctx, token, r)
+			_, err = c.checkRepository(ctx, token, r)
 		}
 		if skipDenied && err == ErrDenied {
 			continue

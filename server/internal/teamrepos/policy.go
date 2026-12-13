@@ -98,11 +98,11 @@ type Service struct {
 	policies  map[Principal]Policy
 	changes   map[Principal]*pending
 	grants    map[Principal]grantGeneration
-	writes    map[effect]error
+	writes    map[effect]effectState
 }
 
 func New(identity Identity, github GitHub) *Service {
-	return &Service{identity: identity, github: github, policies: make(map[Principal]Policy), changes: make(map[Principal]*pending), grants: make(map[Principal]grantGeneration), writes: make(map[effect]error)}
+	return &Service{identity: identity, github: github, policies: make(map[Principal]Policy), changes: make(map[Principal]*pending), grants: make(map[Principal]grantGeneration), writes: make(map[effect]effectState)}
 }
 
 func (s *Service) principal(ctx context.Context, scope Scope, manage bool) (Principal, Actor, error) {

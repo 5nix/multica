@@ -30,6 +30,9 @@ type Binding struct {
 	Operation                             Operation
 	PersonalConsent, OrganizationApproved bool
 	RootTaskID, EffectID                  string
+	// ApprovedWrite is the exact publication digest from trusted approval
+	// storage. Never derive it from an incoming worker request.
+	ApprovedWrite string
 }
 
 type authorization struct {
@@ -123,7 +126,7 @@ func (s *Service) Write(ctx context.Context, claim Claim, id int64, op Operation
 	if err != nil {
 		return err
 	}
-	if b.RootTaskID == "" || b.EffectID == "" {
+	if b.RootTaskID == "" || b.EffectID == "" || b.ApprovedWrite != "" {
 		return ErrDenied
 	}
 	key := effectKey(claim.Workspace, b.RootTaskID, b.EffectID)

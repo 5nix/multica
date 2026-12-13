@@ -131,7 +131,7 @@ func privateFile(info os.FileInfo) bool {
 	return info.Mode().IsRegular() && owned(info) && (runtime.GOOS == "windows" || info.Mode().Perm() == 0600)
 }
 
-func (l *localStore) load(policies map[Principal]Policy, writes map[effect]error) error {
+func (l *localStore) load(policies map[Principal]Policy, writes map[effect]effectState) error {
 	info, err := l.root.Lstat(stateName)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -209,10 +209,13 @@ func (s *Service) save(update *record) error {
 		}
 	}
 	for key, result := range s.writes {
-		if result == ErrDuplicate {
+		if result.status == ErrDuplicate {
 			state.Effects[key] = "completed"
 		} else {
 			state.Effects[key] = "reserved"
+		}
+		if result.digest != "" {
+			state.Effects[key] += ":" + result.digest
 		}
 	}
 	data, err := json.Marshal(state)

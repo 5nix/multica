@@ -4,9 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"strings"
 )
 
 type effect string
+
+type effectState struct {
+	status error
+	digest string
+}
 
 type localData struct {
 	Policies []record
@@ -23,17 +29,24 @@ func effectKey(workspace, task, id string) effect {
 	return effect(hex.EncodeToString(h.Sum(nil)))
 }
 
-func (data localData) restore(writes map[effect]error) error {
+func (data localData) restore(writes map[effect]effectState) error {
 	for key, status := range data.Effects {
 		raw, err := hex.DecodeString(string(key))
 		if err != nil || len(raw) != sha256.Size || hex.EncodeToString(raw) != string(key) {
 			return errInvalidState
 		}
+		status, digest, bound := strings.Cut(status, ":")
+		if bound {
+			raw, err := hex.DecodeString(digest)
+			if err != nil || len(raw) != sha256.Size || hex.EncodeToString(raw) != digest {
+				return errInvalidState
+			}
+		}
 		switch status {
 		case "reserved":
-			writes[key] = ErrUncertain
+			writes[key] = effectState{ErrUncertain, digest}
 		case "completed":
-			writes[key] = ErrDuplicate
+			writes[key] = effectState{ErrDuplicate, digest}
 		default:
 			return errInvalidState
 		}
@@ -47,10 +60,13 @@ func (s *Service) reserve(key effect, a authorization) error {
 	if s.closed || s.grants[a.principal] != (grantGeneration{version: a.grant}) || s.policies[a.principal].Version != a.version {
 		return ErrDenied
 	}
-	if previous := s.writes[key]; previous != nil {
-		return previous
+	if previous, exists := s.writes[key]; exists {
+		if previous.digest != a.ApprovedWrite {
+			return ErrDenied
+		}
+		return previous.status
 	}
-	s.writes[key] = ErrUncertain
+	s.writes[key] = effectState{ErrUncertain, a.ApprovedWrite}
 	if s.local != nil {
 		if err := s.save(nil); err != nil {
 			// The rename may already have succeeded. Keep the reservation.
@@ -66,10 +82,11 @@ func (s *Service) reserve(key effect, a authorization) error {
 func (s *Service) abortUndispatched(key effect, cause error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.writes[key]
 	delete(s.writes, key)
 	if s.local != nil {
 		if err := s.save(nil); err != nil {
-			s.writes[key] = ErrUncertain
+			s.writes[key] = previous
 			return ErrUncertain
 		}
 	}
@@ -79,10 +96,11 @@ func (s *Service) abortUndispatched(key effect, cause error) error {
 func (s *Service) complete(key effect) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.writes[key] = ErrDuplicate
+	previous := s.writes[key]
+	s.writes[key] = effectState{ErrDuplicate, previous.digest}
 	if s.local != nil {
 		if err := s.save(nil); err != nil {
-			s.writes[key] = ErrUncertain
+			s.writes[key] = previous
 			return ErrUncertain
 		}
 	}

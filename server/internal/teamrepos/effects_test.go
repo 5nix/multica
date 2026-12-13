@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -197,4 +198,24 @@ func TestLocalLegacyEffectUpgrade(t *testing.T) {
 	write(bytes.Replace(state.Records, []byte("completed"), []byte("unexpected"), 1))
 	_, err = NewLocal(f, f, dir)
 	want(t, err, errInvalidState)
+}
+
+func TestReservedPublicationBindsApprovedContent(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	f := openWriter(t, dir)
+	f.change(t, 0, Select, 2)
+	f.binding.ApprovedWrite = strings.Repeat("1", 64)
+	a, err := f.authorize(t.Context(), f.binding.Claim, 2, Push)
+	want(t, err, nil)
+	key := effectKey("w", "task", f.binding.EffectID)
+	want(t, f.reserve(key, a), nil)
+	f.inFlight.Done()
+	want(t, f.Close(), nil)
+	f = openWriter(t, dir)
+	defer f.Close()
+	a.Generation++
+	a.Runtime = "successor"
+	want(t, f.reserve(key, a), ErrUncertain)
+	a.ApprovedWrite = strings.Repeat("2", 64)
+	want(t, f.reserve(key, a), ErrDenied)
 }

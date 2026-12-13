@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -124,6 +125,36 @@ func (s *Service) revoke(ctx context.Context, access string) error {
 }
 
 func (s *Service) InstallationToken(ctx context.Context, r teamrepos.GitHubRegistration) (string, error) {
+	return s.mintInstallationToken(ctx, r, installationGrant{Permissions: map[string]string{"contents": "read"}})
+}
+
+// WriteInstallationToken is only for trusted executors after task and repository
+// authorization. Keep it out of the settings catalog and HTTP handlers.
+func (s *Service) WriteInstallationToken(ctx context.Context, r teamrepos.GitHubRegistration, repositoryID int64, op teamrepos.Operation) (string, error) {
+	if !r.OrganizationApproved || repositoryID <= 0 || repositoryID >= 1<<53 {
+		return "", teamrepos.ErrDenied
+	}
+	grant := installationGrant{RepositoryIDs: []int64{repositoryID}}
+	switch op {
+	case teamrepos.Push:
+		grant.Permissions = map[string]string{"contents": "write"}
+	case teamrepos.CreatePR:
+		grant.Permissions = map[string]string{"contents": "read", "pull_requests": "write"}
+	default:
+		return "", teamrepos.ErrDenied
+	}
+	return s.mintInstallationToken(ctx, r, grant)
+}
+
+type installationGrant struct {
+	RepositoryIDs []int64           `json:"repository_ids,omitempty"`
+	Permissions   map[string]string `json:"permissions"`
+}
+
+func (s *Service) mintInstallationToken(ctx context.Context, r teamrepos.GitHubRegistration, grant installationGrant) (string, error) {
+	if ctx.Err() != nil {
+		return "", teamrepos.ErrUnavailable
+	}
 	e := s.authorized(r)
 	if e == nil {
 		return "", teamrepos.ErrDenied
@@ -133,30 +164,58 @@ func (s *Service) InstallationToken(ctx context.Context, r teamrepos.GitHubRegis
 		return "", err
 	}
 	endpoint := "https://api.github.com/app/installations/" + strconv.FormatInt(r.InstallationID, 10) + "/access_tokens"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(`{"permissions":{"contents":"read"}}`))
+	body, _ := json.Marshal(grant)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", teamrepos.ErrUnavailable
 	}
 	req.Header.Set("Authorization", "Bearer "+signed)
 	var out struct {
-		Token       string
-		Expires     time.Time `json:"expires_at"`
-		Permissions map[string]string
+		Token        string
+		Expires      time.Time `json:"expires_at"`
+		Permissions  map[string]string
+		Selection    string `json:"repository_selection"`
+		Repositories []struct {
+			ID    int64
+			Owner struct {
+				ID   int64
+				Type string
+			}
+		}
 	}
 	if err = s.send(req, 201, &out); err != nil {
 		return "", err
 	}
-	now := s.now()
-	if !validToken(out.Token) || !out.Expires.After(now) || out.Expires.After(now.Add(61*time.Minute)) || out.Permissions["contents"] != "read" {
-		return "", teamrepos.ErrUnavailable
-	}
-	for k, v := range out.Permissions {
-		if (k != "contents" && k != "metadata") || v != "read" {
-			return "", teamrepos.ErrUnavailable
-		}
-	}
 	if s.authorized(r) != e {
 		return "", teamrepos.ErrDenied
 	}
+	now := s.now()
+	if ctx.Err() != nil || !validToken(out.Token) || !out.Expires.After(now) || out.Expires.After(now.Add(61*time.Minute)) {
+		return "", teamrepos.ErrUnavailable
+	}
+	if out.Permissions["metadata"] == "read" {
+		delete(out.Permissions, "metadata")
+	}
+	if !maps.Equal(out.Permissions, grant.Permissions) {
+		return "", teamrepos.ErrUnavailable
+	}
+	if len(grant.RepositoryIDs) != 0 {
+		if out.Selection != "selected" || len(out.Repositories) != 1 {
+			return "", teamrepos.ErrUnavailable
+		}
+		repo := out.Repositories[0]
+		if repo.ID != grant.RepositoryIDs[0] || repo.Owner.ID != r.AccountID || repo.Owner.Type != "Organization" {
+			return "", teamrepos.ErrUnavailable
+		}
+	}
 	return out.Token, nil
+}
+
+// PullRequestReadToken permits inspection of a lost draft response without
+// issuing a token capable of creating another pull request.
+func (s *Service) PullRequestReadToken(ctx context.Context, r teamrepos.GitHubRegistration, repositoryID int64) (string, error) {
+	if !r.OrganizationApproved || repositoryID <= 0 || repositoryID >= 1<<53 {
+		return "", teamrepos.ErrDenied
+	}
+	return s.mintInstallationToken(ctx, r, installationGrant{RepositoryIDs: []int64{repositoryID}, Permissions: map[string]string{"contents": "read", "pull_requests": "read"}})
 }
