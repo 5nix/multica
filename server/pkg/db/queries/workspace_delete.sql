@@ -815,7 +815,9 @@ deleted_packages AS (
 DELETE FROM plugin_installation WHERE id IN (SELECT id FROM installations);
 
 -- name: DeleteWorkspaceAgents :exec
-WITH reviews AS (
+WITH watches AS (
+    DELETE FROM team_personal_watch WHERE team_personal_watch.workspace_id = $1
+), reviews AS (
     DELETE FROM team_template_review WHERE team_template_review.workspace_id = $1
 ), routes AS (
     DELETE FROM team_task_fallback WHERE team_task_fallback.workspace_id = $1

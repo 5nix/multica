@@ -75,6 +75,13 @@ func (a *resourceRead) complete() error {
 	// Serialize completion with withdrawal, including a revoke-and-grant pair.
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for id, f := range r.files {
+		if !f.current(a.ctx, r.h.Queries) {
+			delete(r.files, id)
+			r.grantsChanged()
+			return teamfiles.ErrDenied
+		}
+	}
 	runs := r.h.personalRuns
 	runs.mu.Lock()
 	defer runs.mu.Unlock()

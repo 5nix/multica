@@ -169,6 +169,16 @@ func TestTeamPersonalGuestRepoWithdrawal(t *testing.T) {
 	}
 	role(f.chat.member.Role)
 	deny()
+	if run.CheckAccess(t.Context()) == nil {
+		t.Fatal("restoring membership revived the previous run")
+	}
+	// A fresh controller admission and explicit consent are both required.
+	run, err = h.OpenPersonalRun(t.Context(), f.claim, f.permit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	deny()
 	change(version(), true).Want(204)
 	role("guest")
 	deny()

@@ -37,6 +37,7 @@ func (h *Handler) ConfigurePersonalRuns(identity *teammanaged.Identity) error {
 }
 
 type runFile struct {
+	project  personalAuthority
 	revision string
 	ref      teamfiles.Selection
 }
@@ -44,6 +45,7 @@ type runFile struct {
 // PersonalRun stays in the trusted process. Never serialize it or return it
 // to the machine which signed the challenge.
 type PersonalRun struct {
+	authority            personalAuthority
 	h                    *Handler
 	claim                teammanaged.Claim
 	user, agent, session string
@@ -76,6 +78,9 @@ func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *t
 	}
 	run := &PersonalRun{h: h, reviewVersion: reviewVersion, claim: c, user: uuidToString(t.InitiatorUserID), agent: uuidToString(t.AgentID), session: uuidToString(t.ChatSessionID), version: rand.Text(), files: make(map[string]runFile)}
 	run.permit.Store(p)
+	if err := run.watchAuthority(ctx, t); err != nil {
+		return nil, err
+	}
 	if _, err := run.validate(ctx); err != nil {
 		return nil, err
 	}
@@ -222,7 +227,7 @@ func (r *PersonalRun) validate(ctx context.Context) (db.Agent, error) {
 			return deny()
 		}
 	}
-	if ok, err := h.TaskService.MemberMayInvokeAgent(ctx, a.ID, t.InitiatorUserID); err != nil || !ok || !r.authorized() {
+	if ok, err := h.TaskService.MemberMayInvokeAgent(ctx, a.ID, t.InitiatorUserID); err != nil || !ok || !r.authority.current(ctx, h.Queries) || !r.authorized() {
 		return deny()
 	}
 	return selected, nil
@@ -266,8 +271,12 @@ func (r *PersonalRun) ReadFile(ctx context.Context, id string) ([]byte, error) {
 	if !ok {
 		return nil, teamfiles.ErrDenied
 	}
-	data, err := r.h.TeamFiles.ReadTask(r.fileContext(ctx), f.ref)
-	if err != nil || !r.authorized() {
+	var data []byte
+	err := teamfiles.ErrDenied
+	if f.current(ctx, r.h.Queries) {
+		data, err = r.h.TeamFiles.ReadTask(r.fileContext(ctx), f.ref)
+	}
+	if err != nil || !f.current(ctx, r.h.Queries) || !r.authorized() {
 		delete(r.files, id)
 		r.grantsChanged()
 		if err != nil {

@@ -84,16 +84,23 @@ func (s *Service) resolve(ctx context.Context, ws, task string, r record, read b
 // Revision binds a user's choice to the exact file and its current scope.
 // It stays inside the service boundary and is never a read capability.
 func (s *Service) Revision(ctx context.Context, ws, id string) (string, error) {
+	revision, _, err := s.RevisionScope(ctx, ws, id)
+	return revision, err
+}
+
+// RevisionScope captures the authorized scope and revision atomically.
+// SelectRevision must still check that the file has not moved.
+func (s *Service) RevisionScope(ctx context.Context, ws, id string) (string, Scope, error) {
 	o, err := s.lock(ws, id)
 	if err != nil {
-		return "", err
+		return "", Scope{}, err
 	}
 	defer o.mu.Unlock()
 	m, err := s.current(ctx, ws)
 	if err != nil || !s.accessible(ctx, m, o.record, false) {
-		return "", ErrDenied
+		return "", Scope{}, ErrDenied
 	}
-	return o.Revision, nil
+	return o.Revision, o.Scope, nil
 }
 
 func (s *Service) Select(ctx context.Context, ws, task, id string) (Selection, error) {

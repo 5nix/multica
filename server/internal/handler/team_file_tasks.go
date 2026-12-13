@@ -66,20 +66,24 @@ func (h *Handler) TeamFileTasks(w http.ResponseWriter, req *http.Request) {
 	}
 	ws, user := actor.Workspace, actor.User
 	ctx = context.WithValue(ctx, teamFileUserKey{}, user)
-	revision, err := h.TeamFiles.Revision(ctx, ws, id)
+	revision, scope, err := h.TeamFiles.RevisionScope(ctx, ws, id)
 	if err != nil {
 		teamFileError(w, err)
 		return
 	}
 	h.resourceTasks(w, req.WithContext(ctx), change, ws, user, "file/"+id, revision, nil, func(r *PersonalRun) bool {
 		choice, ok := r.files[id]
-		return ok && choice.revision == revision
+		return ok && choice.revision == revision && choice.current(ctx, h.Queries)
 	}, func(r *PersonalRun) error {
+		project, err := r.watchProject(ctx, scope)
+		if err != nil {
+			return err
+		}
 		ref, err := h.TeamFiles.SelectRevision(r.fileContext(ctx), ws, r.claim.Task, id, revision)
 		if err != nil {
 			return err
 		}
-		r.files[id] = runFile{revision: revision, ref: ref}
+		r.files[id] = runFile{revision: revision, ref: ref, project: project}
 		return nil
 	})
 }

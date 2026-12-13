@@ -2294,6 +2294,14 @@ type TeamAgentFallback struct {
 	Rows        []byte      `json:"rows"`
 }
 
+type TeamPersonalWatch struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	ResourceID  pgtype.UUID `json:"resource_id"`
+	Kind        string      `json:"kind"`
+	SubjectID   pgtype.UUID `json:"subject_id"`
+	Stamp       pgtype.UUID `json:"stamp"`
+}
+
 type TeamRuntimeLogin struct {
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`
 	RuntimeID   pgtype.UUID        `json:"runtime_id"`
