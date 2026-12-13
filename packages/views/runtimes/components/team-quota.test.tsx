@@ -139,12 +139,13 @@ describe("team quota on the runtimes page", () => {
     requests.summary.mockResolvedValue(summary(true));
     const row = { agent_id: "a", agent_name: "Writer", input_tokens: 18, output_tokens: 7 };
     requests.usage.mockResolvedValue({
-      usage: [{ ...row, user_id: "u", user_name: "Lee" }, { ...row, input_tokens: 3 }],
+      usage: [{ ...row, user_id: "u", user_name: "Lee" }, { ...row, input_tokens: 3 }, { ...row, attribution: "unattributed" }],
     });
     const client = renderPage({ showTeamQuota: true });
-    const table = await screen.findByRole("table", { name: "Token usage" });
+    const table = await screen.findByRole("table", { name: "Token usage · Last 30 days" });
     expect(within(table).getByRole("row", { name: "Lee Writer 18 7" })).toBeInTheDocument();
     expect(within(table).getByRole("row", { name: "No initiator Writer 3 7" })).toBeInTheDocument();
+    expect(within(table).getByRole("row", { name: "Unattributed Writer 18 7" })).toBeInTheDocument();
     expect(requests.summary).toHaveBeenCalledWith("ws");
     expect(requests.usage).toHaveBeenCalledWith("ws");
     act(() => {

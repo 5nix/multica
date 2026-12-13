@@ -6,11 +6,12 @@
       "remaining": "残り {{pct}}%",
       "unknown": "不明",
       "not_started": "未開始",
-      "usage": "トークン使用量",
+      "usage": "過去30日間のトークン使用量",
       "initiator": "実行者",
       "agent": "エージェント",
       "input": "入力",
       "output": "出力",
+      "unattributed": "特定不可",
       "unattended": "実行者なし"
     }
   },

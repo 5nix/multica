@@ -135,6 +135,20 @@ func TestTeamQuotaSummary(t *testing.T) {
 	runtimeSharingPatch(t, id, testUserID, map[string]any{"visibility": "private"}).Want(200)
 	check(member, 77, false)
 	wantHiddenNativeQuota(t, nativeQuotaRead(t, testWorkspaceID, member, id))
+	// Native snapshots can report overage. It must not uncover a stale
+	// healthy probe sample or expose the report to a former reader.
+	for i, window := range []map[string]any{
+		{"kind": "session", "used_percent": 105},
+		{"kind": "session", "used_percent": 120, "status": "rejected"},
+	} {
+		reportRateLimits(t, task, map[string]any{
+			"observed_at": now.Add(time.Duration(i-30) * time.Second), "windows": []any{window},
+		}).Want(204)
+		if w := read(testUserID).Subscriptions[0].Windows[0]; w.State != "exhausted" {
+			t.Fatalf("native overage masked by probe: %+v", w)
+		}
+		check(member, 77, false)
+	}
 	other := dbfx.Workspace(t, "Elsewhere", "other-"+uuid.NewString()[:8])
 	get(member, other).Want(404)
 	dbfx.Member(t, other, member, "member")
@@ -153,5 +167,22 @@ func TestTeamQuotaSummary(t *testing.T) {
 	put(token, reports).Want(400)
 	if len(read(member).Subscriptions) != 5 || len(read(testUserID).Subscriptions[0].Windows) != 0 {
 		t.Fatal("previous account or revoked summary remained visible")
+	}
+}
+
+func TestTeamQuotaNativeClockAndRejection(t *testing.T) {
+	received := time.Now().UTC().Truncate(time.Second)
+	snap := runtimeRateLimitSnapshot{ObservedAt: received.Add(2 * time.Minute), Status: "rejected", Windows: []runtimeRateLimitWindow{{Kind: "weekly"}}}
+	for _, now := range []time.Time{received.Add(time.Second), received.Add(5 * time.Minute)} {
+		windows := teamquota.Aggregate(appendNativeWindows(nil, snap, received, now), now)
+		if len(windows) != 1 || windows[0].State != "exhausted" || !windows[0].ObservedAt.Equal(received) {
+			t.Fatal(windows)
+		}
+	}
+	snap.Windows = append(snap.Windows, runtimeRateLimitWindow{Kind: "session"})
+	for _, w := range teamquota.Aggregate(appendNativeWindows(nil, snap, received, received), received) {
+		if w.State != "unknown" {
+			t.Fatal("ambiguous rejection spread across windows", w)
+		}
 	}
 }

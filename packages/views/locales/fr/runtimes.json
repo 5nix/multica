@@ -6,11 +6,12 @@
       "remaining": "Restant {{pct}}%",
       "unknown": "Inconnu",
       "not_started": "Non démarré",
-      "usage": "Utilisation des jetons",
+      "usage": "Utilisation des jetons sur 30 jours",
       "initiator": "Lancé par",
       "agent": "Agent",
       "input": "Entrée",
       "output": "Sortie",
+      "unattributed": "Non attribué",
       "unattended": "Sans initiateur"
     }
   },

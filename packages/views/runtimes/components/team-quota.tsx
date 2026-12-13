@@ -42,6 +42,7 @@ function QuotaSummary({ wsId }: { wsId: string }) {
 
   if (!data || isError || (!data.subscriptions.length && !data.can_view_usage)) return null;
 
+  const percent = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 });
   const resetFormat = new Intl.DateTimeFormat(i18n.language, {
     timeZone,
     month: "short",
@@ -83,7 +84,7 @@ function QuotaSummary({ wsId }: { wsId: string }) {
                   } else if (fresh && state === "exhausted") {
                     value = t(($) => $.rate_limits.limited);
                   } else if (fresh && state === "available" && remaining != null) {
-                    value = t(($) => $.web.team_quota.remaining, { pct: remaining });
+                    value = t(($) => $.web.team_quota.remaining, { pct: percent.format(remaining) });
                   }
                   return (
                     <div
@@ -136,11 +137,13 @@ function TeamUsage({ wsId }: { wsId: string }) {
         </thead>
         <tbody className="divide-y tabular-nums">
           {data.usage.map((row) => (
-            <tr key={JSON.stringify([row.user_id, row.agent_id])}>
+            <tr key={JSON.stringify([row.user_id, row.agent_id, row.attribution])}>
               <td className="py-2 pe-3">
                 {row.user_id
                   ? row.user_name || row.user_id
-                  : t(($) => $.web.team_quota.unattended)}
+                  : row.attribution
+                    ? t(($) => $.web.team_quota.unattributed)
+                    : t(($) => $.web.team_quota.unattended)}
               </td>
               <td className="pe-3">{row.agent_name || row.agent_id}</td>
               <td className="text-end">{format.format(row.input_tokens)}</td>

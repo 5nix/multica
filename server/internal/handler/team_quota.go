@@ -70,10 +70,8 @@ func (h *Handler) GetTeamQuota(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var snap runtimeRateLimitSnapshot
-			if err == nil && row.WorkspaceID == member.WorkspaceID && json.Unmarshal(row.Snapshot, &snap) == nil && !snap.ObservedAt.Before(binding.Since) {
-				for _, window := range snap.Windows {
-					samples = append(samples, teamquota.Sample{Source: "native", Kind: window.Kind, UsedPercent: window.UsedPercent, ObservedAt: snap.ObservedAt, ResetsAt: window.ResetsAt, Status: window.Status})
-				}
+			if err == nil && row.WorkspaceID == member.WorkspaceID && json.Unmarshal(row.Snapshot, &snap) == nil && !snap.ObservedAt.Before(binding.Since) && !row.UpdatedAt.Time.Before(binding.Since) {
+				samples = appendNativeWindows(samples, snap, row.UpdatedAt.Time, now)
 			}
 		} else if !binding.ShareSummary {
 			continue
@@ -103,4 +101,30 @@ func (h *Handler) ReportTeamQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// The native protocol accepts overage up to 1000 percent and a small clock
+// skew. Cap those at the read boundary without modifying the stored snapshot.
+func appendNativeWindows(samples []teamquota.Sample, snap runtimeRateLimitSnapshot, received, now time.Time) []teamquota.Sample {
+	if received.After(now) {
+		received = now
+	}
+	if snap.ObservedAt.After(received) {
+		snap.ObservedAt = received
+	}
+	for _, window := range snap.Windows {
+		if window.UsedPercent != nil && *window.UsedPercent > 100 {
+			limit := 100.0
+			window.UsedPercent = &limit
+		}
+		// A rejection without a window name cannot be assigned to every group.
+		if len(snap.Windows) == 1 && snap.Status == "rejected" && window.Status == "" {
+			window.Status = "rejected"
+		}
+		samples = append(samples, teamquota.Sample{
+			Source: "native", Kind: window.Kind, UsedPercent: window.UsedPercent,
+			ObservedAt: snap.ObservedAt, ResetsAt: window.ResetsAt, Status: window.Status,
+		})
+	}
+	return samples
 }

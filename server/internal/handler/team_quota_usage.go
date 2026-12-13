@@ -2,8 +2,10 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type teamQuotaUsageRow struct {
@@ -13,48 +15,75 @@ type teamQuotaUsageRow struct {
 	AgentName    string `json:"agent_name"`
 	InputTokens  int64  `json:"input_tokens"`
 	OutputTokens int64  `json:"output_tokens"`
+	Attribution  string `json:"attribution,omitempty"`
 }
 
 // GetTeamQuotaUsage aggregates recorded attempts without exposing task details.
-// An autonomous trigger can have an authorizing principal or an accountable
-// owner. Follow delegation only from a recorded human request in this workspace.
-// UNION keeps each task unique even if a delegation link is malformed.
+// Trace only counted attempts back to a human request. UNION visits each
+// (attempt, ancestor) once even if malformed links form a cycle.
 func (h *Handler) GetTeamQuotaUsage(w http.ResponseWriter, r *http.Request) {
 	member, ok := h.teamQuotaMember(w, r, true)
 	if !ok {
 		return
 	}
+	var runtimes []pgtype.UUID
+	var providers []string
+	var starts []time.Time
+	for _, b := range h.TeamQuota.Snapshot(member.WorkspaceID) {
+		if b.ShareSummary {
+			runtimes = append(runtimes, b.RuntimeID)
+			providers = append(providers, b.Provider)
+			starts = append(starts, b.Since)
+		}
+	}
+	if len(runtimes) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"usage": []teamQuotaUsageRow{}})
+		return
+	}
+
 	rows, err := h.DB.Query(r.Context(), `
-		WITH RECURSIVE tasks AS (
-		    SELECT t.id, t.agent_id, t.initiator_user_id, t.originator_user_id,
-		           t.originator_source, t.delegated_from_task_id
-		    FROM agent_task_queue t
-		    JOIN agent a ON a.id = t.agent_id
-		    WHERE a.workspace_id = $1
-		), requests(task_id, user_id) AS (
-		    SELECT t.id, CASE WHEN t.originator_source IS NULL THEN t.initiator_user_id
-		                      ELSE COALESCE(t.originator_user_id, t.initiator_user_id) END
-		    FROM tasks t
+		WITH RECURSIVE attempts AS (
+		    SELECT t.id, t.agent_id, SUM(tu.input_tokens) AS inputs, SUM(tu.output_tokens) AS outputs
+		    FROM unnest($2::uuid[], $3::text[], $4::timestamptz[]) b(runtime_id, provider, since)
+		    JOIN agent_runtime rt ON rt.id = b.runtime_id AND rt.provider = b.provider
+		        AND rt.workspace_id = $1 AND rt.owner_id IS NOT NULL
+		    JOIN agent_task_queue t ON t.runtime_id = rt.id
+		    JOIN agent a ON a.id = t.agent_id AND a.workspace_id = $1
+		    JOIN task_usage tu ON tu.task_id = t.id
+		    WHERE COALESCE(t.started_at, t.dispatched_at, t.created_at)
+		        BETWEEN GREATEST(b.since, now() - interval '720 hours') AND now()
+		    GROUP BY t.id, t.agent_id
+		), lineage(attempt_id, task_id) AS (
+		    SELECT id, id FROM attempts
+		    UNION
+		    SELECT l.attempt_id, p.id
+		    FROM lineage l
+		    JOIN agent_task_queue c ON c.id = l.task_id
+		    JOIN agent_task_queue p ON p.id = c.delegated_from_task_id
+		    JOIN agent a ON a.id = p.agent_id AND a.workspace_id = $1
+		    WHERE c.originator_source IN ('delegation', 'comment_source')
+		      AND c.originator_user_id = CASE
+		          WHEN p.originator_source IS NULL THEN p.initiator_user_id
+		          WHEN p.originator_source = 'direct_human' THEN COALESCE(p.originator_user_id, p.initiator_user_id)
+		          ELSE p.originator_user_id END
+		), requests AS (
+		    SELECT l.attempt_id, CASE WHEN t.originator_source IS NULL THEN t.initiator_user_id
+		        ELSE COALESCE(t.originator_user_id, t.initiator_user_id) END AS user_id
+		    FROM lineage l
+		    JOIN agent_task_queue t ON t.id = l.task_id
 		    WHERE t.originator_source = 'direct_human'
 		       OR (t.originator_source IS NULL AND t.initiator_user_id IS NOT NULL)
-		    UNION
-		    SELECT t.id, parent.user_id
-		    FROM requests parent
-		    JOIN tasks t ON t.delegated_from_task_id = parent.task_id
-		       AND t.originator_user_id = parent.user_id
-		    WHERE t.originator_source IN ('delegation', 'comment_source')
 		)
 		SELECT COALESCE(m.user_id::text, ''), COALESCE(u.name, ''),
-		       a.id::text, a.name, SUM(tu.input_tokens)::bigint, SUM(tu.output_tokens)::bigint
-		FROM agent a
-		JOIN tasks t ON t.agent_id = a.id
-		JOIN task_usage tu ON tu.task_id = t.id
-		LEFT JOIN requests req ON req.task_id = t.id
-		LEFT JOIN member m ON m.workspace_id = a.workspace_id AND m.user_id = req.user_id
+		       a.id::text, a.name, SUM(t.inputs)::bigint, SUM(t.outputs)::bigint,
+		       CASE WHEN m.user_id IS NULL AND req.user_id IS NOT NULL THEN 'unattributed' ELSE '' END AS attribution
+		FROM attempts t
+		JOIN agent a ON a.id = t.agent_id AND a.workspace_id = $1
+		LEFT JOIN requests req ON req.attempt_id = t.id
+		LEFT JOIN member m ON m.workspace_id = $1 AND m.user_id = req.user_id
 		LEFT JOIN "user" u ON u.id = m.user_id
-		WHERE a.workspace_id = $1
-		GROUP BY m.user_id, u.name, a.id, a.name
-		ORDER BY m.user_id NULLS LAST, a.id`, member.WorkspaceID)
+		GROUP BY m.user_id, u.name, a.id, a.name, attribution
+		ORDER BY m.user_id NULLS LAST, a.id, attribution`, member.WorkspaceID, runtimes, providers, starts)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load team usage")
 		return

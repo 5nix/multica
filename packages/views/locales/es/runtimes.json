@@ -6,11 +6,12 @@
       "remaining": "Restante {{pct}}%",
       "unknown": "Desconocido",
       "not_started": "Sin iniciar",
-      "usage": "Uso de tokens",
+      "usage": "Uso de tokens · Últimos 30 días",
       "initiator": "Iniciado por",
       "agent": "Agente",
       "input": "Entrada",
       "output": "Salida",
+      "unattributed": "Sin atribución",
       "unattended": "Sin iniciador"
     }
   },

@@ -30,6 +30,7 @@ const summary = z.object({
 });
 
 const usageRow = z.object({
+  attribution: z.string().optional().catch(undefined),
   user_id: z.string().optional(),
   user_name: z.string().optional(),
   agent_id: z.string().min(1),
