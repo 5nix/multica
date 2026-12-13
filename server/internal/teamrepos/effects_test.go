@@ -58,6 +58,7 @@ func TestLocalEffectReplay(t *testing.T) {
 		t.Fatal("replayed effect")
 	}
 	f.binding.Task = "new"
+	f.binding.RootTaskID = f.binding.Task
 	want(t, dispatch(t, f), nil)
 	f.actor.Workspace, f.install.Workspace = "other", "other"
 	f.binding.Workspace, f.binding.Scope, f.binding.Initiator = "other", f.install.Scope, f.actor

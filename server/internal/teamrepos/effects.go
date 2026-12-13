@@ -61,6 +61,21 @@ func (s *Service) reserve(key effect, a authorization) error {
 	return nil
 }
 
+// Only the holder of a fresh reservation may release it, and only before
+// entering the adapter. Once dispatched an error is always indeterminate.
+func (s *Service) abortUndispatched(key effect, cause error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.writes, key)
+	if s.local != nil {
+		if err := s.save(nil); err != nil {
+			s.writes[key] = ErrUncertain
+			return ErrUncertain
+		}
+	}
+	return cause
+}
+
 func (s *Service) complete(key effect) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

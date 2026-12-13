@@ -19,7 +19,9 @@ type Claim struct {
 }
 
 // Binding is supplied only by Identity. Initiator is the current membership of
-// the original requester. EffectID identifies one logical write across retries.
+// the original requester. RootTaskID is the original request verified from
+// the retry chain, never an ID supplied by a worker. EffectID identifies one
+// write within that request. Independent manual runs have their own root.
 type Binding struct {
 	Claim
 	Scope                                 Scope
@@ -27,7 +29,7 @@ type Binding struct {
 	RepositoryID                          int64
 	Operation                             Operation
 	PersonalConsent, OrganizationApproved bool
-	EffectID                              string
+	RootTaskID, EffectID                  string
 }
 
 type authorization struct {
@@ -117,14 +119,19 @@ func (s *Service) Write(ctx context.Context, claim Claim, id int64, op Operation
 	if err != nil {
 		return err
 	}
-	if b.EffectID == "" {
+	if b.RootTaskID == "" || b.EffectID == "" {
 		return ErrDenied
 	}
-	key := effectKey(claim.Workspace, claim.Task, b.EffectID)
+	key := effectKey(claim.Workspace, b.RootTaskID, b.EffectID)
 	if err := s.reserve(key, b); err != nil {
 		return err
 	}
 	defer s.inFlight.Done()
+	// A durable reservation can block on storage. Recheck the exact attempt,
+	// membership and policy after it completes, before dispatching anything.
+	if err = s.confirm(ctx, b); err != nil {
+		return s.abortUndispatched(key, err)
+	}
 	if err = s.github.Write(ctx, b.Binding, op); err != nil {
 		return ErrUncertain
 	}

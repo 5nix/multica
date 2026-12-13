@@ -48,7 +48,7 @@ func (w *workflow) Resolve(_ context.Context, c teamrepos.Claim, op teamrepos.Op
 		return teamrepos.Binding{}, teamrepos.ErrDenied
 	}
 	return teamrepos.Binding{Claim: current, Scope: w.scope, Initiator: w.owner, RepositoryID: 7,
-		Operation: op, PersonalConsent: w.owner.User == alice.User, EffectID: "publish"}, nil
+		Operation: op, PersonalConsent: w.owner.User == alice.User, RootTaskID: alice.Task, EffectID: "publish"}, nil
 }
 
 func (w *workflow) Installation(_ context.Context, p teamrepos.Principal) (teamrepos.Installation, error) {

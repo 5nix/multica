@@ -26,6 +26,7 @@ func setup() *fixture {
 	scope := Scope{"w", Personal, 1, 10}
 	f := &fixture{actor: a, install: Installation{scope, true, false}, repos: map[int64]Repository{},
 		binding: Binding{Claim: Claim{Workspace: "w", Task: "task", Project: "project", Agent: "agent", Runtime: "runtime", Generation: 1}, Scope: scope, Initiator: a, RepositoryID: 2, Operation: Read, PersonalConsent: true}}
+	f.binding.RootTaskID = f.binding.Task
 	f.Service = New(f, f)
 	f.add(2)
 	f.add(3)
