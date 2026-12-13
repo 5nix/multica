@@ -1688,6 +1688,16 @@ WHERE id = (
               )
             )
       )
+      -- A later turn may target a different runtime. Apply the same FIFO
+      -- order across runtimes, leaving deferred retries to normal promotion.
+      AND (atq.chat_session_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM agent_task_queue prior
+          WHERE prior.chat_session_id = atq.chat_session_id
+            AND prior.agent_id = atq.agent_id AND prior.status = 'queued'
+            AND (prior.context ? 'team_fallback' OR atq.context ? 'team_fallback')
+            AND (prior.priority > atq.priority OR
+                 (prior.priority = atq.priority AND (prior.created_at, prior.id) < (atq.created_at, atq.id)))
+      ))
     ORDER BY atq.priority DESC, atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -3095,7 +3105,7 @@ INSERT INTO agent_task_queue (
     squad_id, usage_squad_id, originator_user_id, accountable_user_id, runtime_mcp_overlay, runtime_connected_apps,
     originator_source, delegated_from_task_id, rule_version_id,
     trigger_evidence_kind, trigger_evidence_ref_id, retry_of_task_id,
-    chat_input_task_id, fire_at,
+    chat_input_task_id, fire_at, initiator_user_id,
     channel_context_revision, handoff_note, workflow_step, id
 )
 SELECT
@@ -3120,6 +3130,7 @@ SELECT
     p.originator_source, p.delegated_from_task_id, p.rule_version_id,
     p.trigger_evidence_kind, p.trigger_evidence_ref_id, p.id,
     p.chat_input_task_id, $2,
+    CASE WHEN p.chat_session_id IS NOT NULL AND p.context ? 'team_fallback' THEN p.initiator_user_id END,
     p.channel_context_revision,
     -- Carried for a wakeup's prompt and a workflow handoff's brief (MUL-7420);
     -- rows from before workflow_step existed may hold a retired assignment note.

@@ -238,6 +238,43 @@ func (q *Queries) InsertTeamTaskFallback(ctx context.Context, arg InsertTeamTask
 	return err
 }
 
+const latestTeamFallbackChatTurn = `-- name: LatestTeamFallbackChatTurn :one
+SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing
+FROM agent_task_queue t
+JOIN chat_session c ON c.id = t.chat_session_id AND c.agent_id = t.agent_id
+WHERE c.id = $1 AND c.workspace_id = $2 AND c.agent_id = $3
+  AND t.status IN ('completed', 'failed', 'cancelled')
+  AND t.regenerate_quick_actions_for IS NULL
+ORDER BY COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) DESC, t.id DESC
+LIMIT 1
+`
+
+type LatestTeamFallbackChatTurnParams struct {
+	ChatSessionID pgtype.UUID `json:"chat_session_id"`
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	AgentID       pgtype.UUID `json:"agent_id"`
+}
+
+type LatestTeamFallbackChatTurnRow struct {
+	RuntimeID             pgtype.UUID `json:"runtime_id"`
+	SessionID             pgtype.Text `json:"session_id"`
+	WorkDir               pgtype.Text `json:"work_dir"`
+	SessionRolloutMissing bool        `json:"session_rollout_missing"`
+}
+
+// A sessionless terminal turn must also displace the older resume pointer.
+func (q *Queries) LatestTeamFallbackChatTurn(ctx context.Context, arg LatestTeamFallbackChatTurnParams) (LatestTeamFallbackChatTurnRow, error) {
+	row := q.db.QueryRow(ctx, latestTeamFallbackChatTurn, arg.ChatSessionID, arg.WorkspaceID, arg.AgentID)
+	var i LatestTeamFallbackChatTurnRow
+	err := row.Scan(
+		&i.RuntimeID,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.SessionRolloutMissing,
+	)
+	return i, err
+}
+
 const listTeamFallbackPending = `-- name: ListTeamFallbackPending :many
 SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
        COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,

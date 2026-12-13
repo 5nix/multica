@@ -84,3 +84,14 @@ UPDATE team_task_fallback
 SET release_runtime_id = sqlc.narg(release_runtime_id),
     release_dispatched_at = sqlc.narg(release_dispatched_at)
 WHERE task_id = @task_id AND workspace_id = @workspace_id AND agent_id = @agent_id;
+
+-- name: LatestTeamFallbackChatTurn :one
+-- A sessionless terminal turn must also displace the older resume pointer.
+SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing
+FROM agent_task_queue t
+JOIN chat_session c ON c.id = t.chat_session_id AND c.agent_id = t.agent_id
+WHERE c.id = @chat_session_id AND c.workspace_id = @workspace_id AND c.agent_id = @agent_id
+  AND t.status IN ('completed', 'failed', 'cancelled')
+  AND t.regenerate_quick_actions_for IS NULL
+ORDER BY COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) DESC, t.id DESC
+LIMIT 1;

@@ -2695,6 +2695,12 @@ func (s *TaskService) sendDirectChatMessage(
 			if err != nil {
 				return fmt.Errorf("stamp direct chat input owner: %w", err)
 			}
+			if uploaderType == "member" {
+				task, err = s.routeDirectChat(ctx, qtx, task, carrier, currentSession)
+				if err != nil {
+					return fmt.Errorf("route direct chat task: %w", err)
+				}
+			}
 		}
 		out.Task = task
 

@@ -53,6 +53,17 @@ func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t d
 	if !ok {
 		return errFallbackDenied
 	}
+	if t.ChatSessionID.Valid {
+		// A user can attach a project after sending the message. Repeat the
+		// check at assembly, token issuance and start without reversing locks.
+		session, err := q.GetChatSession(ctx, t.ChatSessionID)
+		if err != nil {
+			return err
+		}
+		if !eligibleFallbackChat(t, session) {
+			return errFallbackDenied
+		}
+	}
 	return nil
 }
 
@@ -209,7 +220,10 @@ func saveFallbackSelection(ctx context.Context, q *db.Queries, t db.AgentTaskQue
 			return t, err
 		}
 	}
-	return q.SetTeamTaskFallback(ctx, db.SetTeamTaskFallbackParams{TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, RuntimeID: id, RowIndex: f.RowIndex, Waiting: f.Waiting, Retries: f.Retries, Reason: f.Reason, Fresh: t.RuntimeID != id || t.RetryOfTaskID.Valid || f.RowIndex > 0})
+	// A new chat row starts on the agent default, which need not be the
+	// runtime that completed the previous turn. Check that history at claim.
+	fresh := t.RetryOfTaskID.Valid || (!t.ChatSessionID.Valid && (t.RuntimeID != id || f.RowIndex > 0))
+	return q.SetTeamTaskFallback(ctx, db.SetTeamTaskFallbackParams{TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, RuntimeID: id, RowIndex: f.RowIndex, Waiting: f.Waiting, Retries: f.Retries, Reason: f.Reason, Fresh: fresh})
 }
 
 func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) (db.AgentTaskQueue, error) {
@@ -220,6 +234,26 @@ func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.Age
 	if err != nil {
 		return t, err
 	}
+	return s.routeNewFallback(ctx, q, t, a)
+}
+
+// A direct turn has its own input batch. Do not move project resources or
+// per-run connections to another runtime without a separate execution grant.
+func eligibleFallbackChat(t db.AgentTaskQueue, session db.ChatSession) bool {
+	return t.InitiatorUserID.Valid && t.InitiatorUserID == session.CreatorID && session.AgentID == t.AgentID &&
+		session.Status == "active" && !session.ProjectID.Valid && !session.IsAgentIntro &&
+		t.ChatSessionID == session.ID && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid &&
+		len(t.RuntimeMcpOverlay) == 0 && len(t.RuntimeConnectedApps) == 0
+}
+
+func (s *TaskService) routeDirectChat(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, a db.Agent, session db.ChatSession) (db.AgentTaskQueue, error) {
+	if !s.fallbackEnabled(ctx) || session.WorkspaceID != a.WorkspaceID || !eligibleFallbackChat(t, session) || t.ChatInputTaskID != t.ID {
+		return t, nil
+	}
+	return s.routeNewFallback(ctx, q, t, a)
+}
+
+func (s *TaskService) routeNewFallback(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, a db.Agent) (db.AgentTaskQueue, error) {
 	cfg, rows, err := fallbackConfig(ctx, q, a)
 	if err == pgx.ErrNoRows {
 		return t, nil
@@ -337,7 +371,8 @@ type fallbackRetry struct {
 }
 
 func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, prelaunch bool) (*fallbackRetry, error) {
-	if !s.fallbackEnabled(ctx) || !t.IssueID.Valid || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
+	direct := prelaunch && !t.IssueID.Valid && t.ChatSessionID.Valid && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid
+	if !s.fallbackEnabled(ctx) || (!t.IssueID.Valid && !direct) || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
 		return nil, nil
 	}
 	if !prelaunch && (!t.StartedAt.Valid || !releasedForClaim(t, report.ExecutionRelease) || !report.NoToolCallsStarted || report.FailureReason == "" || report.FailureReason != t.FailureReason.String) {
