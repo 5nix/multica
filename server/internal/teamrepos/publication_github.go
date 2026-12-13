@@ -104,16 +104,21 @@ func (c *GitHubCatalog) publicationTarget(ctx context.Context, a authorization, 
 	if r.NodeID == "" || r.Permissions == nil || a.Scope.Source == Personal && !r.Permissions.Push {
 		return empty, ErrDenied
 	}
+	return c.resolveRefs(ctx, token, r.NodeID, r.FullName, p)
+}
+
+func (c *GitHubCatalog) resolveRefs(ctx context.Context, token, id, fullName string, p Publication) (publicationTarget, error) {
+	var empty publicationTarget
 	base := p.Base
 	if base == "" {
 		base = p.Branch
 	}
 	var response struct{ Node publicationTarget }
-	if err = c.graph(ctx, token, targetQuery, map[string]any{"id": r.NodeID, "head": "refs/heads/" + p.Branch, "base": "refs/heads/" + base}, &response); err != nil {
+	if err := c.graph(ctx, token, targetQuery, map[string]any{"id": id, "head": "refs/heads/" + p.Branch, "base": "refs/heads/" + base}, &response); err != nil {
 		return empty, err
 	}
 	repo := response.Node
-	if repo.ID != r.NodeID || repo.NameWithOwner != r.FullName || repo.Head.ID == "" || repo.Head.Name != p.Branch || !validObjectID(repo.Head.Target.OID) ||
+	if repo.ID != id || repo.NameWithOwner != fullName || repo.Head.ID == "" || repo.Head.Name != p.Branch || !validObjectID(repo.Head.Target.OID) ||
 		repo.Base.ID == "" || repo.Base.Name != base || !validObjectID(repo.Base.Target.OID) || (repo.Head.ID == repo.Base.ID) != (p.Operation == Push) {
 		return empty, ErrDenied
 	}
@@ -196,22 +201,22 @@ type pullRequestReader interface {
 	PullRequestReadToken(context.Context, GitHubRegistration, int64) (string, error)
 }
 
-func (c *GitHubCatalog) matchingDraft(ctx context.Context, a authorization, p Publication, repo publicationTarget) (int64, error) {
+func (c *GitHubCatalog) findDraft(ctx context.Context, a authorization, p Publication, repo publicationTarget) (draftPR, error) {
 	install, token, err := c.verify(ctx, a.principal)
 	if err != nil {
-		return 0, err
+		return draftPR{}, err
 	}
 	if a.all && !install.All {
-		return 0, ErrDenied
+		return draftPR{}, ErrDenied
 	}
 	if a.Scope.Source == Organization {
 		issuer, ok := c.tokens.(pullRequestReader)
 		if !ok {
-			return 0, ErrDenied
+			return draftPR{}, ErrDenied
 		}
 		token, err = issuer.PullRequestReadToken(ctx, c.entries[a.Scope.InstallationID], a.RepositoryID)
 		if err != nil {
-			return 0, tokenError(err)
+			return draftPR{}, tokenError(err)
 		}
 	}
 	var data struct {
@@ -221,14 +226,17 @@ func (c *GitHubCatalog) matchingDraft(ctx context.Context, a authorization, p Pu
 		}
 	}
 	if err = c.graph(ctx, token, draftsQuery, map[string]any{"id": repo.ID, "head": p.Branch, "base": p.Base}, &data); err != nil {
-		return 0, err
+		return draftPR{}, err
 	}
 	if data.Node.ID != repo.ID || data.Node.PullRequests == nil || data.Node.PullRequests.Nodes == nil {
-		return 0, ErrUnavailable
+		return draftPR{}, ErrUnavailable
 	}
 	prs := data.Node.PullRequests.Nodes
-	if len(prs) == 1 && prs[0].matches(repo, p) {
-		return prs[0].Number, nil
+	if len(prs) == 1 {
+		pr := prs[0]
+		if validID(pr.Number) && pr.IsDraft && pr.Repository.ID == repo.ID && pr.HeadRepository.ID == repo.ID && pr.HeadRefName == p.Branch && pr.BaseRefName == p.Base && validObjectID(pr.HeadRefOID) && validObjectID(pr.BaseRefOID) {
+			return pr, nil
+		}
 	}
-	return 0, nil
+	return draftPR{}, nil
 }

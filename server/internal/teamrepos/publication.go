@@ -19,6 +19,9 @@ type Publication struct {
 	Base, ExpectedBase   string
 	Title, Body          string
 	Files                []FileChange
+	// A draft follows mutable refs. Creation cannot atomically compare their
+	// tips, so approval must explicitly allow this behavior.
+	TrackBranchUpdates bool `json:",omitempty"`
 }
 
 type FileChange struct {
@@ -45,9 +48,9 @@ func (p Publication) valid() bool {
 		return false
 	}
 	if p.Operation == CreatePR {
-		return validBranch(p.Base) && p.Branch != p.Base && validObjectID(p.ExpectedBase) && p.ExpectedHead != p.ExpectedBase && len(p.Files) == 0
+		return p.TrackBranchUpdates && validBranch(p.Base) && p.Branch != p.Base && validObjectID(p.ExpectedBase) && p.ExpectedHead != p.ExpectedBase && len(p.Files) == 0
 	}
-	if p.Operation != Push || p.Base != "" || p.ExpectedBase != "" || len(p.Files) == 0 || len(p.Files) > 100 {
+	if p.TrackBranchUpdates || p.Operation != Push || p.Base != "" || p.ExpectedBase != "" || len(p.Files) == 0 || len(p.Files) > 100 {
 		return false
 	}
 	seen := map[string]bool{}
@@ -159,6 +162,17 @@ func (s *Service) Publish(ctx context.Context, claim Claim, id int64, plan Publi
 	if err = c.checkTarget(ctx, a, token, repo); err != nil {
 		return abort(err)
 	}
+	if p.Operation == CreatePR {
+		// Narrow the window after token issuance. A change during the mutation
+		// itself is detectable only in the receipt and must not trigger replay.
+		latest, err := c.resolveRefs(ctx, token, repo.ID, repo.NameWithOwner, p)
+		if err != nil {
+			return abort(err)
+		}
+		if latest != repo {
+			return abort(ErrStale)
+		}
+	}
 	if err = s.confirm(ctx, a); err != nil {
 		return abort(err)
 	}
@@ -170,7 +184,9 @@ func (s *Service) Publish(ctx context.Context, claim Claim, id int64, plan Publi
 		return empty, err
 	}
 	if err = s.confirm(ctx, a); err != nil {
-		return empty, err
+		// Never disclose the receipt after withdrawal. The operation did
+		// complete, so a caller must not interpret this as a preflight denial.
+		return empty, ErrDuplicate
 	}
 	return result, nil
 }
@@ -182,6 +198,7 @@ type PublicationObservation struct {
 	Confirmed     bool
 	ObservedHead  string
 	MatchingDraft int64
+	DivergedDraft int64
 }
 
 func (s *Service) InspectPublication(ctx context.Context, claim Claim, id int64, plan Publication) (PublicationObservation, error) {
@@ -203,9 +220,14 @@ func (s *Service) InspectPublication(ctx context.Context, claim Claim, id int64,
 	}
 	observed := PublicationObservation{Confirmed: state.status == ErrDuplicate, ObservedHead: repo.Head.Target.OID}
 	if p.Operation == CreatePR {
-		observed.MatchingDraft, err = c.matchingDraft(ctx, a, p, repo)
+		draft, err := c.findDraft(ctx, a, p, repo)
 		if err != nil {
 			return empty, err
+		}
+		if draft.matches(repo, p) {
+			observed.MatchingDraft = draft.Number
+		} else {
+			observed.DivergedDraft = draft.Number
 		}
 	}
 	install, token, err := c.access(ctx, a.principal)

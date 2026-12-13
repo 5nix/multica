@@ -74,10 +74,14 @@ func (s *publicationStub) RoundTrip(r *http.Request) (*http.Response, error) {
 			token = "fixture-inspect"
 		}
 	}
+	if s.orgSource && q.Query == targetQuery && auth == "Bearer fixture-scoped" {
+		token = "fixture-scoped"
+	}
 	if auth != "Bearer "+token {
 		s.t.Fatal("wrong graph token")
 	}
 	draft := `{"number":3,"isDraft":true,"headRefName":"feature","baseRefName":"main","headRefOid":"` + commitID + `","baseRefOid":"` + rootID + `","headRepository":{"id":"repo"},"repository":{"id":"repo"}}`
+	draft = strings.Replace(draft, commitID, s.head, 1)
 	var data string
 	v := q.Variables
 	switch q.Query {
@@ -130,6 +134,9 @@ func (s *publicationStub) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, io.ErrUnexpectedEOF
 		case "wrong parent":
 			data = strings.Replace(data, commitID, rootID, 1)
+		case "moving head":
+			s.head = dirID
+			data = strings.Replace(data, commitID, dirID, 1)
 		case "changed base":
 			data = strings.Replace(data, rootID, dirID, 1)
 		case "duplicate":
@@ -166,7 +173,7 @@ func publicationFixture(t *testing.T, org bool, op Operation) (*fixture, *public
 	if op == Push {
 		p.Files = []FileChange{{Path: "a.bin", Content: []byte{0, 255}}, {Path: "old", Delete: true}}
 	} else {
-		p.Base, p.ExpectedBase = "main", rootID
+		p.Base, p.ExpectedBase, p.TrackBranchUpdates = "main", rootID, true
 	}
 	var err error
 	b.ApprovedWrite, err = p.Digest(*b)
@@ -278,7 +285,7 @@ func TestPublicationPreflightAndRevocation(t *testing.T) {
 	}
 	s.onTarget = func() { p.Files[0].Content[0] = 1 }
 	s.onDispatch = func() { b.PersonalConsent = false }
-	send(ErrDenied)
+	send(ErrDuplicate)
 	if s.mutations != 1 {
 		t.Fatal("missing mutation")
 	}
@@ -314,5 +321,77 @@ func TestPublicationLimits(t *testing.T) {
 	p.Files = append(p.Files, FileChange{Path: "extra", Content: []byte{1}})
 	if p.valid() {
 		t.Fatal("aggregate size")
+	}
+}
+
+func TestPublicationDraftMove(t *testing.T) {
+	f, s, p, _ := publicationFixture(t, true, CreatePR)
+	b := &f.binding
+	s.onTarget = func() { s.head = dirID }
+	_, err := f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, ErrStale)
+	if s.mutations != 0 {
+		t.Fatal("branch change detected too late")
+	}
+}
+
+func TestPublicationPostDispatchWithdrawal(t *testing.T) {
+	f, s, p, restart := publicationFixture(t, true, Push)
+	b := &f.binding
+	s.onDispatch = func() { b.OrganizationApproved = false }
+	result, err := f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, ErrDuplicate)
+	if result != (PublicationResult{}) {
+		t.Fatal("returned outcome after withdrawal")
+	}
+	restart()
+	b.OrganizationApproved = true
+	_, err = f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, ErrDuplicate)
+	if s.mutations != 1 {
+		t.Fatal("duplicate mutation")
+	}
+}
+
+func TestPublicationCompletionStorageFailure(t *testing.T) {
+	f, s, p, restart := publicationFixture(t, true, Push)
+	b := &f.binding
+	s.onDispatch = func() { want(t, f.local.root.Mkdir(tempName, 0700), nil) }
+	_, err := f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, ErrUncertain)
+	want(t, f.local.root.Remove(tempName), nil)
+	restart()
+	obs, err := f.InspectPublication(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, nil)
+	if obs.Confirmed || obs.ObservedHead != dirID {
+		t.Fatal(obs)
+	}
+	_, err = f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, ErrUncertain)
+	if s.mutations != 1 {
+		t.Fatal("duplicate mutation")
+	}
+}
+
+func TestPublicationDraftTracksRefsOnlyWithConsent(t *testing.T) {
+	f, s, p, restart := publicationFixture(t, true, CreatePR)
+	b := &f.binding
+	p.TrackBranchUpdates = false
+	_, err := p.Digest(*b)
+	want(t, err, ErrDenied)
+	p.TrackBranchUpdates = true
+	s.fault = "moving head"
+	_, err = f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, ErrUncertain)
+	restart()
+	obs, err := f.InspectPublication(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, nil)
+	if obs.DivergedDraft != 3 || obs.MatchingDraft != 0 || obs.Confirmed || obs.ObservedHead != dirID {
+		t.Fatal(obs)
+	}
+	_, err = f.Publish(t.Context(), b.Claim, b.RepositoryID, p)
+	want(t, err, ErrUncertain)
+	if s.mutations != 1 {
+		t.Fatal("repeated draft")
 	}
 }
