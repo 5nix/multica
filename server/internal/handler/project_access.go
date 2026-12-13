@@ -297,6 +297,10 @@ func (h *Handler) attachmentInHiddenProject(ctx context.Context, hidden projecta
 // requireAttachmentVisible 404s an attachment on an issue (or a comment on an
 // issue) in a project the caller cannot see.
 func (h *Handler) requireAttachmentVisible(w http.ResponseWriter, r *http.Request, workspaceID string, att db.Attachment) bool {
+	if isChatAttachment(att) && !h.canAccessChatAttachment(r, att) {
+		writeError(w, http.StatusNotFound, "attachment not found")
+		return false
+	}
 	if !att.IssueID.Valid && !att.CommentID.Valid {
 		// Outside any issue (docs, chat): a guest (MUL-9420) sees nothing
 		// outside its projects, except what it uploaded itself, such as an
@@ -337,9 +341,6 @@ func (h *Handler) visibleAttachmentIDs(w http.ResponseWriter, r *http.Request, w
 	if !ok {
 		return nil, false
 	}
-	if hidden.Empty() {
-		return ids, true
-	}
 	atts, err := h.Queries.ListAttachmentsByIDs(r.Context(), db.ListAttachmentsByIDsParams{AttachmentIds: ids, WorkspaceID: workspaceID})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to resolve project access")
@@ -347,6 +348,11 @@ func (h *Handler) visibleAttachmentIDs(w http.ResponseWriter, r *http.Request, w
 	}
 	drop := map[pgtype.UUID]bool{}
 	for _, att := range atts {
+		// An issue must never adopt a private chat file, even for its creator.
+		if isChatAttachment(att) {
+			drop[att.ID] = true
+			continue
+		}
 		inHidden, err := h.attachmentInHiddenProject(r.Context(), hidden, att)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to resolve project access")

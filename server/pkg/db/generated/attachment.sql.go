@@ -608,11 +608,9 @@ UPDATE attachment
 SET comment_id = $1,
     issue_id = $2
 WHERE workspace_id = $3
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND (issue_id = $2 OR (
     issue_id IS NULL
-    AND chat_session_id IS NULL
-    AND chat_message_id IS NULL
-    AND task_id IS NULL
     AND uploader_type = $4
     AND uploader_id = $5
   ))
@@ -651,6 +649,9 @@ WITH linked AS (
   SET issue_id = $1
   WHERE attachment.workspace_id = $2
     AND attachment.issue_id IS NULL
+    AND attachment.chat_session_id IS NULL
+    AND attachment.chat_message_id IS NULL
+    AND attachment.task_id IS NULL
     AND attachment.source_context_id IS NULL
     AND attachment.id = ANY($3::uuid[])
   RETURNING attachment.issue_id
@@ -819,6 +820,7 @@ func (q *Queries) ListAttachmentsByChatMessageIDs(ctx context.Context, arg ListA
 const listAttachmentsByComment = `-- name: ListAttachmentsByComment :many
 SELECT id, workspace_id, issue_id, comment_id, uploader_type, uploader_id, filename, url, content_type, size_bytes, created_at, chat_session_id, chat_message_id, task_id, source_context_id, width, height FROM attachment
 WHERE comment_id = $1 AND workspace_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC
 `
 
@@ -868,6 +870,7 @@ func (q *Queries) ListAttachmentsByComment(ctx context.Context, arg ListAttachme
 const listAttachmentsByCommentIDs = `-- name: ListAttachmentsByCommentIDs :many
 SELECT id, workspace_id, issue_id, comment_id, uploader_type, uploader_id, filename, url, content_type, size_bytes, created_at, chat_session_id, chat_message_id, task_id, source_context_id, width, height FROM attachment
 WHERE comment_id = ANY($1::uuid[]) AND workspace_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC
 `
 
@@ -966,6 +969,7 @@ func (q *Queries) ListAttachmentsByIDs(ctx context.Context, arg ListAttachmentsB
 const listAttachmentsByIssue = `-- name: ListAttachmentsByIssue :many
 SELECT id, workspace_id, issue_id, comment_id, uploader_type, uploader_id, filename, url, content_type, size_bytes, created_at, chat_session_id, chat_message_id, task_id, source_context_id, width, height FROM attachment
 WHERE issue_id = $1 AND workspace_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC
 `
 
@@ -1016,6 +1020,7 @@ const listAttachmentsBySourceContext = `-- name: ListAttachmentsBySourceContext 
 SELECT id, workspace_id, issue_id, comment_id, uploader_type, uploader_id, filename, url, content_type, size_bytes, created_at, chat_session_id, chat_message_id, task_id, source_context_id, width, height FROM attachment
 WHERE workspace_id = $1
   AND source_context_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC, id ASC
 `
 
@@ -1065,6 +1070,7 @@ func (q *Queries) ListAttachmentsBySourceContext(ctx context.Context, arg ListAt
 const listCommentAttachmentIDsAmong = `-- name: ListCommentAttachmentIDsAmong :many
 SELECT id FROM attachment
 WHERE comment_id = $1
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND workspace_id = $2
   AND id = ANY($3::uuid[])
 `
@@ -1130,6 +1136,7 @@ WHERE workspace_id = $1
   AND issue_id = $2
   AND comment_id = ANY($3::uuid[])
   AND source_context_id IS NULL
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC, id ASC
 `
 
@@ -1185,6 +1192,7 @@ WHERE workspace_id = $1
   AND issue_id = $2
   AND comment_id IS NULL
   AND source_context_id IS NULL
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC, id ASC
 `
 
@@ -1279,6 +1287,7 @@ SELECT id FROM attachment
 WHERE workspace_id = $1
   AND issue_id = $2
   AND comment_id IS NULL
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND source_context_id IS NULL
   AND id = ANY($3::uuid[])
 ORDER BY id
@@ -1322,6 +1331,7 @@ const lockAttachmentsForIssueLink = `-- name: LockAttachmentsForIssueLink :many
 SELECT id FROM attachment
 WHERE workspace_id = $1
   AND issue_id IS NULL
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND source_context_id IS NULL
   AND id = ANY($2::uuid[])
 ORDER BY id
@@ -1428,6 +1438,7 @@ issue_id = CASE
   ELSE issue_id
 END
 WHERE issue_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND source_context_id IS NULL
   AND (
     (comment_id = $1 AND NOT id = ANY($3::uuid[]))

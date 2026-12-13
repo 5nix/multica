@@ -494,6 +494,11 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			SizeBytes:    int64(len(data)),
 		}
 
+		if (r.FormValue("chat_session_id") != "" || r.FormValue("task_id") != "") &&
+			(r.FormValue("issue_id") != "" || r.FormValue("comment_id") != "") {
+			writeError(w, http.StatusBadRequest, "chat attachments cannot also belong to issues or comments")
+			return
+		}
 		if issueID := r.FormValue("issue_id"); issueID != "" {
 			issueUUID, ok := parseUUIDOrBadRequest(w, issueID, "issue_id")
 			if !ok {

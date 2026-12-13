@@ -30,6 +30,7 @@ FROM inserted;
 -- name: ListAttachmentsByIssue :many
 SELECT * FROM attachment
 WHERE issue_id = $1 AND workspace_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC;
 
 -- name: GetAttachment :one
@@ -49,6 +50,7 @@ WHERE id = $1;
 -- name: ListAttachmentsByCommentIDs :many
 SELECT * FROM attachment
 WHERE comment_id = ANY($1::uuid[]) AND workspace_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC;
 
 -- name: ListSourceContextIssueAttachments :many
@@ -60,6 +62,7 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND issue_id = sqlc.arg(issue_id)
   AND comment_id IS NULL
   AND source_context_id IS NULL
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC, id ASC;
 
 -- name: ListSourceContextCommentAttachments :many
@@ -70,6 +73,7 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND issue_id = sqlc.arg(issue_id)
   AND comment_id = ANY(sqlc.arg(comment_ids)::uuid[])
   AND source_context_id IS NULL
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC, id ASC;
 
 -- name: ListAttachmentURLsByIssueOrComments :many
@@ -92,11 +96,9 @@ UPDATE attachment
 SET comment_id = sqlc.arg(comment_id),
     issue_id = sqlc.arg(issue_id)
 WHERE workspace_id = sqlc.arg(workspace_id)
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND (issue_id = sqlc.arg(issue_id) OR (
     issue_id IS NULL
-    AND chat_session_id IS NULL
-    AND chat_message_id IS NULL
-    AND task_id IS NULL
     AND uploader_type = sqlc.arg(uploader_type)
     AND uploader_id = sqlc.arg(uploader_id)
   ))
@@ -124,6 +126,7 @@ issue_id = CASE
   ELSE issue_id
 END
 WHERE issue_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND source_context_id IS NULL
   AND (
     (comment_id = $1 AND NOT id = ANY(sqlc.arg(attachment_ids)::uuid[]))
@@ -226,6 +229,7 @@ ORDER BY created_at ASC;
 SELECT id FROM attachment
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND issue_id IS NULL
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND source_context_id IS NULL
   AND id = ANY(sqlc.arg(attachment_ids)::uuid[])
 ORDER BY id
@@ -255,6 +259,7 @@ FOR UPDATE;
 -- it got every file it asked for before committing.
 SELECT id FROM attachment
 WHERE comment_id = sqlc.arg(comment_id)
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND workspace_id = sqlc.arg(workspace_id)
   AND id = ANY(sqlc.arg(attachment_ids)::uuid[]);
 
@@ -270,6 +275,7 @@ SELECT id FROM attachment
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND issue_id = sqlc.arg(issue_id)
   AND comment_id IS NULL
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
   AND source_context_id IS NULL
   AND id = ANY(sqlc.arg(attachment_ids)::uuid[])
 ORDER BY id
@@ -290,6 +296,9 @@ WITH linked AS (
   SET issue_id = sqlc.arg(issue_id)
   WHERE attachment.workspace_id = sqlc.arg(workspace_id)
     AND attachment.issue_id IS NULL
+    AND attachment.chat_session_id IS NULL
+    AND attachment.chat_message_id IS NULL
+    AND attachment.task_id IS NULL
     AND attachment.source_context_id IS NULL
     AND attachment.id = ANY(sqlc.arg(attachment_ids)::uuid[])
   RETURNING attachment.issue_id
@@ -347,6 +356,7 @@ RETURNING *;
 SELECT * FROM attachment
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND source_context_id = sqlc.arg(source_context_id)
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC, id ASC;
 
 -- name: DeleteAttachmentsBySourceContext :many
@@ -377,4 +387,5 @@ WHERE workspace_id = sqlc.arg(workspace_id);
 -- name: ListAttachmentsByComment :many
 SELECT * FROM attachment
 WHERE comment_id = $1 AND workspace_id = $2
+  AND chat_session_id IS NULL AND chat_message_id IS NULL AND task_id IS NULL
 ORDER BY created_at ASC;
