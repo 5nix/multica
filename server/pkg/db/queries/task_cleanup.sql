@@ -91,3 +91,12 @@ SELECT EXISTS (
       AND stopping.status = 'cancelled' AND stopping.result->>'process_cleanup_pending' = 'true'
       AND stopping.completed_at > now() - interval '30 seconds'
 );
+
+-- name: LockFailureDispatch :one
+-- Fence a terminal callback before it can overwrite a pinned directory.
+-- A cancellation may still need a cleanup_unconfirmed acknowledgement.
+SELECT status, dispatched_at, work_dir
+FROM agent_task_queue
+WHERE id = @id AND runtime_id = @runtime_id AND dispatched_at = @dispatched_at
+  AND status IN ('dispatched', 'waiting_local_directory', 'running', 'cancelled')
+FOR UPDATE;

@@ -32,7 +32,7 @@ func (d *Daemon) releaseScratchExecution(task Task, result TaskResult, claim *ex
 		!emptyReleaseConfig(task.Agent.McpConfig) || !emptyReleaseConfig(task.Agent.RuntimeConfig) ||
 		result.Status != "blocked" || !result.NoToolCallsStarted || result.RetiredSessionID != "" || result.SessionRolloutMissing ||
 		result.BranchName != "" || result.DurableWorkDir != "" || result.FailureReason != taskfailure.ReasonAgentProviderNetwork.String() ||
-		!taskfailure.IsTraePromptStreamDisconnect(result.Comment) {
+		!taskfailure.IsSingleTraePromptDisconnect(result.Comment) {
 		return nil
 	}
 	if _, err := time.Parse(time.RFC3339Nano, task.DispatchedAt); err != nil {

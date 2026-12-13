@@ -20,10 +20,16 @@ func TestTeamFallbackClient(t *testing.T) {
 		change func(*terminalTaskReport)
 	}{
 		{"verified", nil},
+		{"different claim", func(r *terminalTaskReport) {
+			r.runtimeID = "other"
+			r.dispatchedAt = "2026-01-02T03:04:06Z"
+		}},
+		{"without release", func(r *terminalTaskReport) { r.executionRelease = nil }},
+		{"release only", func(r *terminalTaskReport) { r.runtimeID, r.dispatchedAt = "", "" }},
 		{"scratch", func(r *terminalTaskReport) { r.workDir = "work"; r.executionRelease.ScratchTaskID = r.taskID }},
 		{"other scratch", func(r *terminalTaskReport) { r.workDir = "work"; r.executionRelease.ScratchTaskID = "other" }},
 		{"missing scratch", func(r *terminalTaskReport) { r.executionRelease.ScratchTaskID = r.taskID }},
-		{"legacy", func(r *terminalTaskReport) { r.executionRelease = nil }},
+		{"legacy", func(r *terminalTaskReport) { r.executionRelease = nil; r.runtimeID, r.dispatchedAt = "", "" }},
 		{"complete", func(r *terminalTaskReport) { r.kind = terminalTaskReportComplete }},
 		{"unknown tools", func(r *terminalTaskReport) { r.noToolCallsStarted = false }},
 		{"running", func(r *terminalTaskReport) { r.executionRelease.ProcessStopped = false }},
@@ -37,6 +43,7 @@ func TestTeamFallbackClient(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := terminalTaskReport{
+				runtimeID: "runtime", dispatchedAt: "2026-01-02T03:04:05.123456+08:00",
 				kind: terminalTaskReportFail, taskID: "task", errorMessage: "failed", noToolCallsStarted: true,
 				executionRelease: &protocol.TaskExecutionRelease{
 					RuntimeID: "runtime", DispatchedAt: "2026-01-02T03:04:05.123456+08:00",
@@ -70,7 +77,8 @@ func TestTeamFallbackClient(t *testing.T) {
 				t.Fatal(err)
 			}
 			direct := <-bodies
-			if tc.change == nil || tc.name == "scratch" {
+			assertFailureClaim(t, direct, Task{StartClaimSupported: report.kind == terminalTaskReportFail && report.runtimeID != "", RuntimeID: report.runtimeID, DispatchedAt: report.dispatchedAt})
+			if tc.change == nil || tc.name == "scratch" || tc.name == "release only" || tc.name == "different claim" {
 				want := map[string]any{"runtime_id": "runtime", "dispatched_at": "2026-01-02T03:04:05.123456+08:00", "process_stopped": true, "writer_released": true}
 				if tc.name == "scratch" {
 					want["scratch_task_id"] = report.taskID
@@ -98,6 +106,11 @@ func TestTeamFallbackClient(t *testing.T) {
 				t.Fatalf("duplicate enqueue: %v", err)
 			}
 			if tc.change == nil {
+				different := report
+				different.dispatchedAt = "2026-01-02T03:04:06Z"
+				if err := store.enqueue(different); err == nil {
+					t.Fatal("accepted conflicting dispatch")
+				}
 				changed := *report.executionRelease
 				changed.RuntimeID = "other"
 				conflict := report
@@ -117,5 +130,49 @@ func TestTeamFallbackClient(t *testing.T) {
 				t.Fatalf("replay = %v, direct = %v", replay, direct)
 			}
 		})
+	}
+}
+
+func assertFailureClaim(t *testing.T, body map[string]any, task Task) {
+	t.Helper()
+	runtime, hasRuntime := body["runtime_id"]
+	dispatch, hasDispatch := body["dispatched_at"]
+	if !task.StartClaimSupported {
+		if hasRuntime || hasDispatch {
+			t.Fatalf("unexpected claim in %v", body)
+		}
+	} else if runtime != task.RuntimeID || dispatch != task.DispatchedAt {
+		t.Fatalf("wrong claim in %v", body)
+	}
+}
+
+func TestTeamFallbackUntrackedFailureReplay(t *testing.T) {
+	task := Task{ID: "task", StartClaimSupported: true, RuntimeID: "runtime", DispatchedAt: "2026-01-02T03:04:05.123456+08:00"}
+	bodies := make(chan map[string]any, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/api/daemon/tasks/task/fail" {
+			t.Errorf("unexpected %s %s", req.Method, req.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		bodies <- body
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	cfg := Config{WorkspacesRoot: t.TempDir(), ServerBaseURL: srv.URL}
+	d := &Daemon{client: NewClient(srv.URL), logger: slog.Default(), terminalReports: newTerminalReportStore(cfg)}
+	d.handleTask(t.Context(), task, nil)
+	d.terminalReports = newTerminalReportStore(cfg)
+	if pending, delivered := d.replayPendingTerminalReports(t.Context()); pending != 0 || delivered != 1 || len(bodies) != 2 {
+		t.Fatalf("pending=%d delivered=%d requests=%d", pending, delivered, len(bodies))
+	}
+	direct, replay := <-bodies, <-bodies
+	assertFailureClaim(t, direct, task)
+	if _, ok := direct["execution_release"]; ok || !reflect.DeepEqual(replay, direct) {
+		t.Fatalf("direct=%v replay=%v", direct, replay)
 	}
 }

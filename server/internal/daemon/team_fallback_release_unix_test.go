@@ -101,13 +101,14 @@ done
 			if result.Status != "blocked" || !strings.Contains(result.Comment, "stream disconnected before completion") || !result.NoToolCallsStarted {
 				t.Fatalf("expected a tool-free stream disconnect, got %+v", result)
 			}
-			d.reportTaskResult(t.Context(), task.ID, result, logger)
+			d.reportTaskResult(t.Context(), task, result, logger)
 			var body map[string]any
 			select {
 			case body = <-failures:
 			default:
 				t.Fatal("missing failure report")
 			}
+			assertFailureClaim(t, body, task)
 			if result.WorkDir == "" || body["work_dir"] != result.WorkDir || body["no_tool_calls_started"] != true {
 				t.Fatalf("work dir = %q, failure report = %v", result.WorkDir, body)
 			}

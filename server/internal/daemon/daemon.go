@@ -280,6 +280,8 @@ const (
 type terminalTaskReport struct {
 	kind           terminalTaskReportKind
 	taskID         string
+	runtimeID      string
+	dispatchedAt   string
 	output         string
 	branchName     string
 	errorMessage   string
@@ -6401,9 +6403,8 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	if !tracked {
 		d.logger.Warn("claimed task targets a runtime this daemon no longer hosts; failing it back for retry",
 			"task", task.ID, "runtime_id", task.RuntimeID)
-		if err := d.reportTerminalTask(ctx, terminalTaskReport{
+		if err := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  "runtime went offline before the run started",
 			failureReason: taskfailure.ReasonRuntimeOffline.String(),
 		}); err != nil {
@@ -6592,9 +6593,8 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// classifier so the failure_reason column reflects the actual
 		// shape of the failure (provider 5xx, network, process crash,
 		// …) rather than the coarse legacy "agent_error" bucket.
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:             terminalTaskReportFail,
-			taskID:           task.ID,
 			errorMessage:     err.Error(),
 			branchName:       result.BranchName,
 			workDir:          result.WorkDir,
@@ -6648,7 +6648,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		terminalSummaryPhase = "cancelled"
 	}
 
-	d.reportTaskResult(ctx, task.ID, result, taskLog)
+	d.reportTaskResult(ctx, task, result, taskLog)
 
 	// Write GC metadata after the task finishes so the periodic GC loop
 	// can look up the parent record (issue / chat session / autopilot run /
@@ -6850,9 +6850,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 	assignment, err := localDirectoryAssignmentForTask(task, d.cfg.DaemonID)
 	if err != nil {
 		taskLog.Error("local_directory: resolve resource failed", "error", err)
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  err.Error(),
 			failureReason: "local_directory_error",
 		}); failErr != nil {
@@ -6869,9 +6868,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 	// complaint first would send them looking in the wrong place.
 	if err := assignment.ValidateExecutionMode(); err != nil {
 		taskLog.Error("local_directory: unsupported execution mode", "error", err)
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  err.Error(),
 			failureReason: "local_directory_error",
 		}); failErr != nil {
@@ -6885,9 +6883,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 		if errors.Is(err, errLocalDirectoryMissing) {
 			failureReason = taskfailure.ReasonLocalDirectoryMissing.String()
 		}
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  err.Error(),
 			failureReason: failureReason,
 		}); failErr != nil {
@@ -7060,9 +7057,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 				errorMessage = "daemon shut down while task was waiting for its local directory lock"
 			}
 		}
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  errorMessage,
 			failureReason: failureReason,
 		}); failErr != nil {
@@ -7093,13 +7089,12 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 // the agent may have built a real session before getting stuck, and we want
 // the next chat turn to resume there rather than start over and "forget"
 // the conversation.
-func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result TaskResult, taskLog *slog.Logger) {
+func (d *Daemon) reportTaskResult(ctx context.Context, task Task, result TaskResult, taskLog *slog.Logger) {
 	switch result.Status {
 	case "completed":
 		taskLog.Info("task completed", "status", result.Status)
-		err := d.reportTerminalTask(ctx, terminalTaskReport{
+		err := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:                  terminalTaskReportComplete,
-			taskID:                taskID,
 			output:                result.Comment,
 			branchName:            result.BranchName,
 			sessionID:             result.SessionID,
@@ -7136,9 +7131,8 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			}
 		}
 		taskLog.Info("task did not complete, reporting failure", "status", result.Status, "failure_reason", failureReason)
-		if err := d.reportTerminalTask(ctx, terminalTaskReport{
+		if err := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:           terminalTaskReportFail,
-			taskID:         taskID,
 			errorMessage:   result.Comment,
 			sessionID:      result.SessionID,
 			workDir:        result.WorkDir,
@@ -7157,6 +7151,19 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			taskLog.Error("report failed task failed", "error", err)
 		}
 	}
+}
+
+// Keep the original claim even for completions in case quarantine later
+// requires a compensating failure. The completion request itself is unchanged.
+func (d *Daemon) reportClaimedTask(ctx context.Context, task Task, report terminalTaskReport) error {
+	report.taskID = task.ID
+	if task.StartClaimSupported && strings.TrimSpace(task.RuntimeID) != "" {
+		if _, err := time.Parse(time.RFC3339Nano, task.DispatchedAt); err == nil {
+			report.runtimeID = task.RuntimeID
+			report.dispatchedAt = task.DispatchedAt
+		}
+	}
+	return d.reportTerminalTask(ctx, report)
 }
 
 // reportTerminalTask is the only path that sends complete/fail callbacks. It

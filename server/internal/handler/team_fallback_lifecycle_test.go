@@ -5,7 +5,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
-	"github.com/multica-ai/multica/server/pkg/protocol"
+
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
@@ -71,18 +71,12 @@ func TestTeamFallbackNativeDisabledSweep(t *testing.T) {
 
 func TestTeamFallbackNativeDeferredOffline(t *testing.T) {
 	f := newNativeFallback(t, true)
+	f.useTrae(t, &f.primary)
 	f.recoverPrimary(t)
 	task := f.assign(t, f.primary)
-	f.deliver(t, task, f.primary, false)
-	svc := testHandler.TaskService
-	id := parseUUID(task.id)
-	if _, err := svc.StartTask(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := svc.FailTaskWithTransition(t.Context(), id, protocol.TaskFailRequest{
-		Error: "connection reset", FailureReason: taskfailure.ReasonAgentProviderNetwork.String(),
-		NoToolCallsStarted: true, ExecutionRelease: nativeRelease(t, task),
-	}); err != nil {
+	claim := f.deliver(t, task, f.primary, false)
+	report := startScratchDisconnect(t, claim, testUserID)
+	if _, _, err := testHandler.TaskService.FailTaskWithTransition(t.Context(), parseUUID(task.id), report); err != nil {
 		t.Fatal(err)
 	}
 	retry := nativeFallbackTask{issue: task.issue}
@@ -96,18 +90,14 @@ func TestTeamFallbackNativeDeferredOffline(t *testing.T) {
 
 func TestTeamFallbackConcurrentFailureReports(t *testing.T) {
 	f := newNativeFallback(t, true)
+	f.useTrae(t, &f.primary)
 	f.recoverPrimary(t)
 	task := f.assign(t, f.primary)
-	f.deliver(t, task, f.primary, false)
+	claim := f.deliver(t, task, f.primary, false)
+	report := startScratchDisconnect(t, claim, testUserID)
 	id := parseUUID(task.id)
 	svc := testHandler.TaskService
-	if _, err := svc.StartTask(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
-	report := protocol.TaskFailRequest{
-		Error: "quota exhausted", FailureReason: taskfailure.ReasonAgentProviderQuotaLimit.String(),
-		NoToolCallsStarted: true, ExecutionRelease: nativeRelease(t, task),
-	}
+	dbfx.Exec(t, `UPDATE team_task_fallback SET retries=2 WHERE task_id=$1`, id)
 	type result struct {
 		transition bool
 		err        error

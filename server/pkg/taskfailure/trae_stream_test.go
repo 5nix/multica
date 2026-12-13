@@ -17,6 +17,10 @@ func TestTraePromptStreamDisconnect(t *testing.T) {
 		return prefix + `{"message":"` + emptyStream + `","trae_error_info":"other","trae_stream_errors":[` + strings.Join(attempts, ",") + `]})`
 	}
 	confirmed := prompt(cut, cutAfterOK)
+	if !IsSingleTraePromptDisconnect(prompt(cut)) || IsSingleTraePromptDisconnect(confirmed) ||
+		IsSingleTraePromptDisconnect(prompt(forbidden)) || IsSingleTraePromptDisconnect(prompt()) {
+		t.Fatal("only one verified interrupted response may authorize a scratch retry")
+	}
 	for _, tc := range []struct {
 		name string
 		raw  string

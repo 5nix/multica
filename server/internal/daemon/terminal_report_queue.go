@@ -42,7 +42,7 @@ const (
 // ACL boundary, so protection comes from the current user's profile/workspace
 // ACL; the queue never carries an auth token on either platform.
 //
-// Version stays at 1 because the rejection fields are additive and older
+// Version stays at 1 because the new fields are additive and older
 // daemons ignore unknown JSON fields. A future incompatible version is left
 // untouched and reported on every replay pass; downgrading must never delete a
 // payload merely because the older binary cannot decode it.
@@ -51,6 +51,8 @@ type persistedTerminalTaskReport struct {
 	CreatedAt             time.Time `json:"created_at"`
 	Kind                  string    `json:"kind"`
 	TaskID                string    `json:"task_id"`
+	RuntimeID             string    `json:"runtime_id,omitempty"`
+	DispatchedAt          string    `json:"dispatched_at,omitempty"`
 	Output                string    `json:"output,omitempty"`
 	BranchName            string    `json:"branch_name,omitempty"`
 	ErrorMessage          string    `json:"error,omitempty"`
@@ -145,6 +147,8 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 		CreatedAt:             createdAt.UTC(),
 		Kind:                  kind,
 		TaskID:                report.taskID,
+		RuntimeID:             report.runtimeID,
+		DispatchedAt:          report.dispatchedAt,
 		Output:                report.output,
 		BranchName:            report.branchName,
 		ErrorMessage:          report.errorMessage,
@@ -178,6 +182,8 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 	return terminalTaskReport{
 		kind:                  kind,
 		taskID:                record.TaskID,
+		runtimeID:             record.RuntimeID,
+		dispatchedAt:          record.DispatchedAt,
 		output:                record.Output,
 		branchName:            record.BranchName,
 		errorMessage:          record.ErrorMessage,
@@ -701,6 +707,8 @@ func (d *Daemon) handleTerminalReportDeliveryError(ctx context.Context, item pen
 		fallback := terminalTaskReport{
 			kind:                  terminalTaskReportFail,
 			taskID:                item.report.taskID,
+			runtimeID:             item.report.runtimeID,
+			dispatchedAt:          item.report.dispatchedAt,
 			errorMessage:          fmt.Sprintf("successful terminal result was rejected by the server with HTTP %d; the original completion is preserved in the daemon failed terminal-report queue", status),
 			branchName:            item.report.branchName,
 			sessionID:             item.report.sessionID,

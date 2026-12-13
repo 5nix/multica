@@ -151,7 +151,7 @@ func (q *Queries) GetTeamFallbackConfig(ctx context.Context, arg GetTeamFallback
 }
 
 const getTeamTaskFallback = `-- name: GetTeamTaskFallback :one
-SELECT task_id, workspace_id, agent_id, owner_id, root_task_id, version, candidates, row_index, retries, waiting, reason FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2
+SELECT task_id, workspace_id, agent_id, owner_id, root_task_id, version, candidates, row_index, retries, waiting, reason, release_runtime_id, release_dispatched_at FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2
 `
 
 type GetTeamTaskFallbackParams struct {
@@ -174,6 +174,8 @@ func (q *Queries) GetTeamTaskFallback(ctx context.Context, arg GetTeamTaskFallba
 		&i.Retries,
 		&i.Waiting,
 		&i.Reason,
+		&i.ReleaseRuntimeID,
+		&i.ReleaseDispatchedAt,
 	)
 	return i, err
 }
@@ -388,6 +390,36 @@ func (q *Queries) LockTeamFallbackPending(ctx context.Context, arg LockTeamFallb
 		&i.FirstDispatchedAt,
 	)
 	return i, err
+}
+
+const setTeamFallbackReleaseGrant = `-- name: SetTeamFallbackReleaseGrant :execrows
+UPDATE team_task_fallback
+SET release_runtime_id = $1,
+    release_dispatched_at = $2
+WHERE task_id = $3 AND workspace_id = $4 AND agent_id = $5
+`
+
+type SetTeamFallbackReleaseGrantParams struct {
+	ReleaseRuntimeID    pgtype.UUID        `json:"release_runtime_id"`
+	ReleaseDispatchedAt pgtype.Timestamptz `json:"release_dispatched_at"`
+	TaskID              pgtype.UUID        `json:"task_id"`
+	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
+	AgentID             pgtype.UUID        `json:"agent_id"`
+}
+
+// Written within the same transaction as token issuance and the dispatch fence.
+func (q *Queries) SetTeamFallbackReleaseGrant(ctx context.Context, arg SetTeamFallbackReleaseGrantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTeamFallbackReleaseGrant,
+		arg.ReleaseRuntimeID,
+		arg.ReleaseDispatchedAt,
+		arg.TaskID,
+		arg.WorkspaceID,
+		arg.AgentID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setTeamTaskFallback = `-- name: SetTeamTaskFallback :one

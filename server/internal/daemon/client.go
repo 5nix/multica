@@ -865,6 +865,8 @@ func (report terminalTaskReport) verifiedExecutionRelease() *protocol.TaskExecut
 
 func (c *Client) failTaskWithRetrySchedule(ctx context.Context, report terminalTaskReport, schedule []time.Duration) error {
 	body := protocol.TaskFailRequest{
+		RuntimeID:             report.runtimeID,
+		DispatchedAt:          report.dispatchedAt,
 		Error:                 report.errorMessage,
 		SessionID:             report.sessionID,
 		WorkDir:               report.workDir,

@@ -2295,17 +2295,19 @@ type TeamAgentFallback struct {
 }
 
 type TeamTaskFallback struct {
-	TaskID      pgtype.UUID `json:"task_id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	AgentID     pgtype.UUID `json:"agent_id"`
-	OwnerID     pgtype.UUID `json:"owner_id"`
-	RootTaskID  pgtype.UUID `json:"root_task_id"`
-	Version     int64       `json:"version"`
-	Candidates  []byte      `json:"candidates"`
-	RowIndex    int32       `json:"row_index"`
-	Retries     int32       `json:"retries"`
-	Waiting     bool        `json:"waiting"`
-	Reason      string      `json:"reason"`
+	TaskID              pgtype.UUID        `json:"task_id"`
+	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
+	AgentID             pgtype.UUID        `json:"agent_id"`
+	OwnerID             pgtype.UUID        `json:"owner_id"`
+	RootTaskID          pgtype.UUID        `json:"root_task_id"`
+	Version             int64              `json:"version"`
+	Candidates          []byte             `json:"candidates"`
+	RowIndex            int32              `json:"row_index"`
+	Retries             int32              `json:"retries"`
+	Waiting             bool               `json:"waiting"`
+	Reason              string             `json:"reason"`
+	ReleaseRuntimeID    pgtype.UUID        `json:"release_runtime_id"`
+	ReleaseDispatchedAt pgtype.Timestamptz `json:"release_dispatched_at"`
 }
 
 type ThemeStoreDownload struct {

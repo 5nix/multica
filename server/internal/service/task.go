@@ -5707,10 +5707,8 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		if err := lockClaimGeneration(ctx, qtx, taskID, fence); err != nil {
 			return err
 		}
-		if report.ExecutionRelease != nil {
-			if err := lockExecutionRelease(ctx, qtx, taskID, report.ExecutionRelease); err != nil {
-				return err
-			}
+		if err := lockFailureReport(ctx, qtx, taskID, &report); err != nil {
+			return err
 		}
 		t, err := qtx.FailAgentTask(ctx, db.FailAgentTaskParams{
 			ID:             taskID,
@@ -5966,7 +5964,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		return nil
 	}); err != nil {
 		if existing, lookupErr := s.Queries.GetAgentTask(ctx, taskID); lookupErr == nil {
-			if report.ExecutionRelease != nil && errors.Is(err, ErrClaimGenerationSuperseded) {
+			if fence == nil && errors.Is(err, ErrClaimGenerationSuperseded) {
 				// A delayed outbox replay must not close the current dispatch.
 				return &existing, false, nil
 			}

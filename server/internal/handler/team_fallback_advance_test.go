@@ -8,7 +8,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/teamfallback"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
-	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 func TestTeamFallbackAdvance(t *testing.T) {
@@ -25,6 +24,9 @@ func TestTeamFallbackAdvance(t *testing.T) {
 		} {
 			t.Run(phase+"/"+tc.name, func(t *testing.T) {
 				f := newNativeFallback(t, true)
+				if phase == "after start" {
+					f.useTrae(t, &f.primary)
+				}
 				f.recoverPrimary(t)
 				last := teamfallback.Row{
 					RuntimeID: dbfx.Runtime(t, "Third", testutil.Cols{"provider": "codex"}),
@@ -61,12 +63,11 @@ func TestTeamFallbackAdvance(t *testing.T) {
 				}
 				id := parseUUID(task.id)
 				svc := testHandler.TaskService
+				var report protocol.TaskFailRequest
 				if phase == "after start" {
-					if _, err := svc.StartTask(t.Context(), id); err != nil {
-						t.Fatal(err)
-					}
+					report = startScratchDisconnect(t, *resp.Task, primaryOwner)
+					dbfx.Exec(t, `UPDATE team_task_fallback SET retries=2 WHERE task_id=$1`, id)
 				}
-				release := nativeRelease(t, task)
 				switch {
 				case tc.revokePrimary:
 					revoke(f.primary)
@@ -82,7 +83,16 @@ func TestTeamFallbackAdvance(t *testing.T) {
 					dbfx.Exec(t, `UPDATE agent_runtime SET status='offline', last_seen_at=now()-interval '1 hour' WHERE id=$1`, last.RuntimeID)
 				}
 
-				reportAdvanceQuota(t, task, primaryOwner, phase, release)
+				if phase == "before start" {
+					reportAdvanceQuota(t, task, primaryOwner, nativeRelease(t, task))
+				} else {
+					for i := range 2 {
+						_, changed, err := svc.FailTaskWithTransition(t.Context(), id, report)
+						if err != nil || changed != (i == 0) {
+							t.Fatalf("report %d transition=%v err=%v", i, changed, err)
+						}
+					}
+				}
 
 				if tc.revokePrimary || tc.revokeLast {
 					if n := taskCountFor(t, task.issue, f.agent); n != 1 {
@@ -113,32 +123,19 @@ func TestTeamFallbackAdvance(t *testing.T) {
 	}
 }
 
-func reportAdvanceQuota(t *testing.T, task nativeFallbackTask, primaryOwner, phase string, release *protocol.TaskExecutionRelease) {
+func reportAdvanceQuota(t *testing.T, task nativeFallbackTask, primaryOwner string, release *protocol.TaskExecutionRelease) {
 	t.Helper()
-	if phase == "before start" {
-		observed := time.Now().UTC()
-		snapshot := map[string]any{
-			"source": "native", "observed_at": observed,
-			"windows": []map[string]any{{"kind": "weekly", "status": "rejected"}},
-		}
-		dbfx.Exec(t, `INSERT INTO runtime_rate_limit(runtime_id,workspace_id,snapshot,observed_at) VALUES($1,$2,$3,$4)`, release.RuntimeID, testWorkspaceID, snapshot, observed)
-		dbfx.Cleanup(t, `DELETE FROM runtime_rate_limit WHERE runtime_id=$1 AND workspace_id=$2`, release.RuntimeID, testWorkspaceID)
-		for range 2 {
-			start := newRequestAs(primaryOwner, http.MethodPost, "/api/daemon/tasks/"+task.id+"/start", map[string]string{
-				"runtime_id": release.RuntimeID, "dispatched_at": release.DispatchedAt,
-			})
-			testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", task.id)).Want(http.StatusConflict)
-		}
-	} else {
-		report := protocol.TaskFailRequest{
-			Error: "quota exhausted", FailureReason: taskfailure.ReasonAgentProviderQuotaLimit.String(),
-			NoToolCallsStarted: true, ExecutionRelease: release,
-		}
-		for i := range 2 {
-			_, changed, err := testHandler.TaskService.FailTaskWithTransition(t.Context(), parseUUID(task.id), report)
-			if err != nil || changed != (i == 0) {
-				t.Fatalf("report %d transition=%v err=%v", i, changed, err)
-			}
-		}
+	observed := time.Now().UTC()
+	snapshot := map[string]any{
+		"source": "native", "observed_at": observed,
+		"windows": []map[string]any{{"kind": "weekly", "status": "rejected"}},
+	}
+	dbfx.Exec(t, `INSERT INTO runtime_rate_limit(runtime_id,workspace_id,snapshot,observed_at) VALUES($1,$2,$3,$4)`, release.RuntimeID, testWorkspaceID, snapshot, observed)
+	dbfx.Cleanup(t, `DELETE FROM runtime_rate_limit WHERE runtime_id=$1 AND workspace_id=$2`, release.RuntimeID, testWorkspaceID)
+	for range 2 {
+		start := newRequestAs(primaryOwner, http.MethodPost, "/api/daemon/tasks/"+task.id+"/start", map[string]string{
+			"runtime_id": release.RuntimeID, "dispatched_at": release.DispatchedAt,
+		})
+		testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", task.id)).Want(http.StatusConflict)
 	}
 }

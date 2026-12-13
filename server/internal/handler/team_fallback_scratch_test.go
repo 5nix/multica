@@ -1,10 +1,10 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/teamfallback"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
@@ -21,66 +21,54 @@ func claimScratchIssue(t *testing.T, f nativeFallbackFixture, task nativeFallbac
 		t.Fatalf("expected only task %s pending on %s", task.id, runtimeID)
 	}
 
-	var claim AgentTaskResponse
-	if batch {
-		w := postBatchClaim(t, testWorkspaceID, []string{runtimeID}, 1)
-		var resp struct {
-			Tasks []AgentTaskResponse `json:"tasks"`
-		}
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.Tasks) != 1 {
-			t.Fatalf("batch claim HTTP %d, got %d tasks", w.Code, len(resp.Tasks))
-		}
-		claim = resp.Tasks[0]
-	} else {
-		req := newOwnerDaemonRequest(http.MethodPost, base+"claim", nil)
-		resp := struct {
-			Task *AgentTaskResponse `json:"task"`
-		}{}
-		testutil.Call(t, testHandler.ClaimTaskByRuntime, withURLParam(req, "runtimeId", runtimeID)).Want(http.StatusOK).JSON(&resp)
-		if resp.Task == nil {
-			t.Fatal("missing single claim")
-		}
-		claim = *resp.Task
-	}
-	if claim.ID != task.id || claim.AgentID != f.agent || claim.IssueID != task.issue || claim.ProjectID != "" || claim.RuntimeID != runtimeID || claim.AuthToken == "" {
-		t.Fatalf("expected authorized projectless issue claim for %+v on %s", task, runtimeID)
-	}
-	if !claim.ExecutionReleaseSupported || claim.DispatchedAt == nil || *claim.DispatchedAt == "" {
-		t.Fatalf("claim %s missing execution release capability or dispatch generation", task.id)
-	}
-	return claim
+	return f.deliver(t, task, f.primary, batch)
 }
 
-func TestTeamFallbackScratchTraeDisconnect(t *testing.T) {
+func (f *nativeFallbackFixture) useTrae(t *testing.T, row *teamfallback.Row) {
+	t.Helper()
+	dbfx.Exec(t, `UPDATE agent_runtime SET provider='traecli' WHERE id=$1`, row.RuntimeID)
+	row.Model, row.ThinkingLevel = "", ""
+	if row == &f.primary {
+		dbfx.Exec(t, `UPDATE agent SET model=NULL,thinking_level=NULL WHERE id=$1`, f.agent)
+	}
+	dbfx.Exec(t, `UPDATE team_agent_fallback SET rows=$2 WHERE agent_id=$1`, f.agent, []teamfallback.Row{f.primary, f.backup})
+}
+
+func startScratchDisconnect(t *testing.T, claim AgentTaskResponse, owner string) protocol.TaskFailRequest {
+	t.Helper()
+	if !claim.ExecutionReleaseSupported || claim.DispatchedAt == nil || *claim.DispatchedAt == "" || claim.AuthToken == "" || claim.ProjectID != "" || claim.Agent == nil || claim.Agent.Model != "" || claim.Agent.ThinkingLevel != "" {
+		t.Fatalf("expected an authorized projectless Trae claim with default settings and release support for %s", claim.ID)
+	}
+	start := newRequestAs(owner, http.MethodPost, "/api/daemon/tasks/"+claim.ID+"/start", map[string]string{
+		"runtime_id": claim.RuntimeID, "dispatched_at": *claim.DispatchedAt,
+	})
+	testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", claim.ID)).Want(http.StatusOK)
 	const disconnect = `traecli session/prompt failed: session/prompt: Internal error (code=-32603, data={"message":"stream disconnected before completion: llm response empty stream","trae_error_info":"other","trae_stream_errors":[{"trae_error_info":{"response_stream_disconnected":{"http_status_code":200}}}]})`
 	reason := taskfailure.Classify(disconnect)
 	if !taskfailure.IsTraePromptStreamDisconnect(disconnect) || reason != taskfailure.ReasonAgentProviderNetwork {
 		t.Fatalf("invalid Trae disconnect fixture, classified as %s", reason)
 	}
+	return protocol.TaskFailRequest{
+		RuntimeID: claim.RuntimeID, DispatchedAt: *claim.DispatchedAt,
+		Error: disconnect, FailureReason: reason.String(), NoToolCallsStarted: true,
+		WorkDir: "/tmp/multica/tasks/" + claim.ID, SessionID: "trae-" + claim.ID,
+		ExecutionRelease: &protocol.TaskExecutionRelease{
+			RuntimeID: claim.RuntimeID, DispatchedAt: *claim.DispatchedAt,
+			ProcessStopped: true, WriterReleased: true, ScratchTaskID: claim.ID,
+		},
+	}
+}
+
+func TestTeamFallbackScratchTraeDisconnect(t *testing.T) {
 	for _, tc := range []string{"single", "batch", "missing scratch id", "wrong scratch id", "branch", "durable path", "unknown tool activity", "project added", "missing directory", "unrelated failure"} {
 		t.Run(tc, func(t *testing.T) {
 			f := newNativeFallback(t, true)
-			dbfx.Exec(t, `UPDATE agent_runtime SET provider='traecli' WHERE id=$1`, f.primary.RuntimeID)
-			f.primary.Model, f.primary.ThinkingLevel = "", ""
-			dbfx.Exec(t, `UPDATE agent SET model=NULL,thinking_level=NULL WHERE id=$1`, f.agent)
-			dbfx.Exec(t, `UPDATE team_agent_fallback SET rows=$2 WHERE agent_id=$1`, f.agent, []any{f.primary, f.backup})
+			f.useTrae(t, &f.primary)
 			f.recoverPrimary(t)
 			task := f.assign(t, f.primary)
 			claim := claimScratchIssue(t, f, task, tc == "batch")
 			base := "/api/daemon/tasks/" + task.id + "/"
-			start := newOwnerDaemonRequest(http.MethodPost, base+"start", map[string]string{
-				"runtime_id": claim.RuntimeID, "dispatched_at": *claim.DispatchedAt,
-			})
-			testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", task.id)).Want(http.StatusOK)
-
-			report := protocol.TaskFailRequest{
-				Error: disconnect, FailureReason: reason.String(), NoToolCallsStarted: true,
-				WorkDir: "/tmp/multica/tasks/" + task.id, SessionID: "trae-" + task.id,
-				ExecutionRelease: &protocol.TaskExecutionRelease{
-					RuntimeID: claim.RuntimeID, DispatchedAt: *claim.DispatchedAt,
-					ProcessStopped: true, WriterReleased: true, ScratchTaskID: task.id,
-				},
-			}
+			report := startScratchDisconnect(t, claim, testUserID)
 			switch tc {
 			case "missing scratch id":
 				report.ExecutionRelease.ScratchTaskID = ""
@@ -125,6 +113,7 @@ func TestTeamFallbackScratchTraeDisconnect(t *testing.T) {
 				WHERE q.retry_of_task_id=$1 AND f.root_task_id=$1 AND f.row_index=0
 				AND q.issue_id=$2 AND q.agent_id=$3 AND q.runtime_id=$4
 				AND q.status='deferred' AND q.fire_at IS NOT NULL AND q.force_fresh_session
+				AND f.release_runtime_id IS NULL AND f.release_dispatched_at IS NULL
 				AND q.work_dir IS NULL AND q.session_id IS NULL`, task.id, task.issue, f.agent, f.primary.RuntimeID) != 1 {
 				t.Fatal("expected a deferred retry on the primary with a fresh session and no inherited work directory or session ID")
 			}
@@ -133,14 +122,8 @@ func TestTeamFallbackScratchTraeDisconnect(t *testing.T) {
 			for retry := 1; retry <= 2; retry++ {
 				dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1 AND status='deferred'`, task.id).Scan(&task.id)
 				dbfx.Exec(t, `UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1`, task.id)
-				f.deliver(t, task, f.primary, true)
-				if _, err := testHandler.TaskService.StartTask(t.Context(), parseUUID(task.id)); err != nil {
-					t.Fatal(err)
-				}
-				report.WorkDir = "/tmp/multica/tasks/" + task.id
-				report.SessionID = "trae-" + task.id
-				report.ExecutionRelease = nativeRelease(t, task)
-				report.ExecutionRelease.ScratchTaskID = task.id
+				claim := f.deliver(t, task, f.primary, true)
+				report := startScratchDisconnect(t, claim, testUserID)
 				fail := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+task.id+"/fail", report)
 				testutil.Call(t, testHandler.FailTask, withURLParam(fail, "taskId", task.id)).Want(http.StatusOK)
 			}

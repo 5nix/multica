@@ -2728,6 +2728,38 @@ func claimRuntimeConfig(a db.Agent) json.RawMessage {
 	return nil
 }
 
+// Persist the exact dispatch that received permission in the token transaction.
+// Re-delivery without permission clears any previous grant for this task.
+func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.AgentTaskQueue, agent db.Agent, rt db.AgentRuntime, resp *AgentTaskResponse) error {
+	params := db.SetTeamFallbackReleaseGrantParams{TaskID: task.ID, WorkspaceID: agent.WorkspaceID, AgentID: task.AgentID}
+	resp.ExecutionReleaseSupported = resp.StartClaimSupported && task.DispatchedAt.Valid &&
+		rt.Provider == "traecli" && !rt.ProfileID.Valid && !fallbackHasOverrides(agent) &&
+		task.IssueID.Valid && !task.RerunOfTaskID.Valid && !task.ChatSessionID.Valid && !task.AutopilotRunID.Valid &&
+		!task.DocID.Valid && !task.SquadID.Valid && !task.RuleVersionID.Valid && !task.ChannelContextRevision.Valid &&
+		resp.ProjectID == "" && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
+		len(resp.Repos)+len(resp.ProjectResources)+len(resp.ConnectedApps)+len(resp.RemoteMCPConnections)+len(resp.PluginHookTools) == 0 &&
+		len(resp.Agent.CustomArgs)+len(resp.Agent.CustomEnv) == 0 && claimHasNoMCP(resp.Agent.McpConfig)
+	if resp.ExecutionReleaseSupported {
+		params.ReleaseRuntimeID, params.ReleaseDispatchedAt = rt.ID, task.DispatchedAt
+	}
+	n, err := q.SetTeamFallbackReleaseGrant(ctx, params)
+	if err != nil {
+		return fmt.Errorf("record fallback release grant: %w", err)
+	}
+	if n != 1 {
+		return service.ErrClaimGenerationSuperseded
+	}
+	return nil
+}
+
+func claimHasNoMCP(raw json.RawMessage) bool {
+	switch string(bytes.TrimSpace(raw)) {
+	case "", "null", "{}":
+		return true
+	}
+	return false
+}
+
 // finalizeClaimDelivery is the shared final delivery gate for the singular and
 // batch claim paths. It re-verifies the current agent/runtime authorization
 // INSIDE the FinalizeTaskClaim transaction, under a FOR NO KEY UPDATE row lock
@@ -2823,6 +2855,11 @@ func (h *Handler) finalizeClaimDelivery(
 		} else if response != nil {
 			response.RequestingUserName = owner.Name
 			response.RequestingUserProfileDescription = owner.ProfileDescription
+		}
+		if service.IsTeamFallbackTask(*task) {
+			if err := recordFallbackReleaseGrant(ctx, qtx, *task, agent, locked, response); err != nil {
+				return err
+			}
 		}
 		// The runtime row is locked for the duration of FinalizeTaskClaim. Use
 		// its current owner as the task-token identity rather than the stale
@@ -4791,9 +4828,6 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		resp.InitiatorGitEmail = originator.GitEmail
 	}
 
-	resp.ExecutionReleaseSupported = fallback && resp.StartClaimSupported && runtime.Provider == "traecli" &&
-		task.IssueID.Valid && !task.RerunOfTaskID.Valid && resp.ProjectID == "" && len(resp.Repos) == 0 &&
-		resp.PriorWorkDir == "" && resp.PriorSessionID == ""
 	return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, nil
 }
 

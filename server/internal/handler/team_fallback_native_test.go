@@ -64,7 +64,7 @@ func (f nativeFallbackFixture) assign(t *testing.T, want teamfallback.Row) nativ
 	return task
 }
 
-func (f nativeFallbackFixture) deliver(t *testing.T, task nativeFallbackTask, want teamfallback.Row, batch bool) {
+func (f nativeFallbackFixture) deliver(t *testing.T, task nativeFallbackTask, want teamfallback.Row, batch bool) AgentTaskResponse {
 	t.Helper()
 	var got *AgentTaskResponse
 	if batch {
@@ -87,9 +87,10 @@ func (f nativeFallbackFixture) deliver(t *testing.T, task nativeFallbackTask, wa
 	if got == nil || got.Agent == nil || got.AuthToken == "" {
 		t.Fatal("missing task, agent or delivery token")
 	}
-	if got.ID != task.id || got.IssueID != task.issue || got.Agent.ID != f.agent || got.RuntimeID != want.RuntimeID || got.Agent.Model != want.Model || got.Agent.ThinkingLevel != want.ThinkingLevel {
+	if got.ID != task.id || got.AgentID != f.agent || got.IssueID != task.issue || got.Agent.ID != f.agent || got.RuntimeID != want.RuntimeID || got.Agent.Model != want.Model || got.Agent.ThinkingLevel != want.ThinkingLevel {
 		t.Fatalf("delivered task=%s issue=%s agent=%s runtime=%s model=%s thinking=%s, want %+v agent=%s row=%+v", got.ID, got.IssueID, got.Agent.ID, got.RuntimeID, got.Agent.Model, got.Agent.ThinkingLevel, task, f.agent, want)
 	}
+	return *got
 }
 
 func TestTeamFallbackNativeRecovery(t *testing.T) {
@@ -167,14 +168,11 @@ func TestTeamFallbackNativeCancel(t *testing.T) {
 
 func TestTeamFallbackNativeNetworkRetry(t *testing.T) {
 	f := newNativeFallback(t, true)
+	f.useTrae(t, &f.backup)
 	task := f.assign(t, f.backup)
-	f.deliver(t, task, f.backup, false)
-	svc := testHandler.TaskService
-	id := parseUUID(task.id)
-	if _, err := svc.StartTask(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := svc.FailTaskWithTransition(t.Context(), id, protocol.TaskFailRequest{Error: "connection reset", FailureReason: string(taskfailure.ReasonAgentProviderNetwork), NoToolCallsStarted: true, ExecutionRelease: nativeRelease(t, task)}); err != nil {
+	claim := f.deliver(t, task, f.backup, false)
+	report := startScratchDisconnect(t, claim, testUserID)
+	if _, _, err := testHandler.TaskService.FailTaskWithTransition(t.Context(), parseUUID(task.id), report); err != nil {
 		t.Fatal(err)
 	}
 	retry := nativeFallbackTask{issue: task.issue}
@@ -192,27 +190,65 @@ func nativeRelease(t *testing.T, task nativeFallbackTask) *protocol.TaskExecutio
 	return &protocol.TaskExecutionRelease{RuntimeID: uuidToString(claim.RuntimeID), DispatchedAt: claim.DispatchedAt.Time.Format(time.RFC3339Nano), ProcessStopped: true, WriterReleased: true}
 }
 
-func TestTeamFallbackNativeTerminalEvidence(t *testing.T) {
-	for _, tc := range []string{"released", "legacy", "writer held", "wrong generation", "wrong runtime", "prior tools", "cancel", "disabled", "no retry", "denied"} {
-		t.Run(tc, func(t *testing.T) {
+func TestTeamFallbackCodexSyntheticRelease(t *testing.T) {
+	for _, reason := range []taskfailure.Reason{taskfailure.ReasonAgentProviderQuotaLimit, taskfailure.ReasonAgentProviderNetwork} {
+		t.Run(reason.String(), func(t *testing.T) {
 			f := newNativeFallback(t, true)
 			f.recoverPrimary(t)
 			task := f.assign(t, f.primary)
-			f.deliver(t, task, f.primary, false)
+			claim := f.deliver(t, task, f.primary, false)
+			if claim.ExecutionReleaseSupported || claim.DispatchedAt == nil {
+				t.Fatal("expected a Codex claim without release support")
+			}
 			id := parseUUID(task.id)
 			svc := testHandler.TaskService
 			if _, err := svc.StartTask(t.Context(), id); err != nil {
 				t.Fatal(err)
 			}
-			req := protocol.TaskFailRequest{Error: "quota exhausted", FailureReason: taskfailure.ReasonAgentProviderQuotaLimit.String(), NoToolCallsStarted: true, ExecutionRelease: nativeRelease(t, task)}
+			message := "quota exhausted"
+			if reason == taskfailure.ReasonAgentProviderNetwork {
+				message = "connection reset"
+			}
+			report := protocol.TaskFailRequest{
+				RuntimeID: claim.RuntimeID, DispatchedAt: *claim.DispatchedAt,
+				Error: message, FailureReason: reason.String(), NoToolCallsStarted: true, ExecutionRelease: nativeRelease(t, task),
+			}
+			for i := range 2 {
+				current, changed, err := svc.FailTaskWithTransition(t.Context(), id, report)
+				if err != nil || changed != (i == 0) || current == nil || current.Status != "failed" || current.FailureReason.String != reason.String() {
+					t.Fatalf("Codex report %d transition=%v err=%v, expected terminal failure", i, changed, err)
+				}
+			}
+			if n := taskCountFor(t, task.issue, f.agent); n != 1 {
+				t.Fatalf("synthetic Codex release created a successor, got %d tasks", n)
+			}
+		})
+	}
+}
+
+func TestTeamFallbackNativeTerminalEvidence(t *testing.T) {
+	for _, tc := range []string{"released", "legacy", "writer held", "wrong generation", "wrong runtime", "prior tools", "cancel", "disabled", "no retry", "denied"} {
+		t.Run(tc, func(t *testing.T) {
+			f := newNativeFallback(t, true)
+			f.useTrae(t, &f.primary)
+			f.recoverPrimary(t)
+			task := f.assign(t, f.primary)
+			claim := f.deliver(t, task, f.primary, false)
+			id := parseUUID(task.id)
+			svc := testHandler.TaskService
+			req := startScratchDisconnect(t, claim, testUserID)
+			dbfx.Exec(t, `UPDATE team_task_fallback SET retries=2 WHERE task_id=$1`, id)
 			switch tc {
 			case "legacy":
+				req.RuntimeID, req.DispatchedAt = "", ""
 				req.ExecutionRelease = nil
 			case "writer held":
 				req.ExecutionRelease.WriterReleased = false
 			case "wrong runtime":
+				req.RuntimeID, req.DispatchedAt = "", ""
 				req.ExecutionRelease.RuntimeID = f.backup.RuntimeID
 			case "wrong generation":
+				req.RuntimeID, req.DispatchedAt = "", ""
 				req.ExecutionRelease.DispatchedAt = time.Unix(1, 0).Format(time.RFC3339Nano)
 			case "prior tools":
 				req.NoToolCallsStarted = false

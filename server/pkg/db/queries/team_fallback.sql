@@ -77,3 +77,10 @@ UPDATE agent_task_queue t SET status='failed',completed_at=now(),prepare_lease_e
     failure_reason='invalid_task_identity',error='The selected execution settings are no longer available.'
 FROM victims v WHERE t.id=v.id AND t.status IN ('queued','deferred')
 RETURNING t.*;
+
+-- name: SetTeamFallbackReleaseGrant :execrows
+-- Written within the same transaction as token issuance and the dispatch fence.
+UPDATE team_task_fallback
+SET release_runtime_id = sqlc.narg(release_runtime_id),
+    release_dispatched_at = sqlc.narg(release_dispatched_at)
+WHERE task_id = @task_id AND workspace_id = @workspace_id AND agent_id = @agent_id;

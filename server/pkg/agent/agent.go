@@ -336,7 +336,8 @@ type Result struct {
 	// turn history was observed without a tool call. Missing evidence is false.
 	NoToolCallsStarted bool
 	// ProcessTreeStopped requires both a reaped leader and a confirmed empty
-	// owned process group. It does not attest to tool history or workspace use.
+	// owned process group. On Unix it cannot cover descendants that leave
+	// that group, and is never proof of isolation or exclusive workspace use.
 	ProcessTreeStopped bool
 	// ResumeRejected is positive evidence that this run's requested resume
 	// was permanently refused — the transcript is gone, the session belongs to

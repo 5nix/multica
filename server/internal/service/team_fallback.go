@@ -200,8 +200,12 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 
 func saveFallbackSelection(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, f db.TeamTaskFallback, id pgtype.UUID, insert bool) (db.AgentTaskQueue, error) {
 	if insert {
-		f.TaskID = t.ID
-		if err := q.InsertTeamTaskFallback(ctx, db.InsertTeamTaskFallbackParams(f)); err != nil {
+		// A successor inherits the route but never its parent's delivery grant.
+		if err := q.InsertTeamTaskFallback(ctx, db.InsertTeamTaskFallbackParams{
+			TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: f.AgentID, OwnerID: f.OwnerID,
+			RootTaskID: f.RootTaskID, Version: f.Version, Candidates: f.Candidates,
+			RowIndex: f.RowIndex, Retries: f.Retries, Waiting: f.Waiting, Reason: f.Reason,
+		}); err != nil {
 			return t, err
 		}
 	}
@@ -372,11 +376,15 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	}
 	// A scratch directory belongs to this attempt only. Preserve the actual
 	// path on the failed row. SetTeamTaskFallback forces a fresh successor.
-	if (!prelaunch && rt.Provider == "traecli") || t.WorkDir.String != "" || (report.ExecutionRelease != nil && report.ExecutionRelease.ScratchTaskID != "") {
-		if prelaunch || report.WorkDir == "" || report.WorkDir != t.WorkDir.String ||
+	if prelaunch && t.WorkDir.String != "" {
+		return nil, nil
+	}
+	if !prelaunch {
+		if f.ReleaseRuntimeID != t.RuntimeID || !f.ReleaseDispatchedAt.Valid ||
+			!f.ReleaseDispatchedAt.Time.Equal(t.DispatchedAt.Time) || report.WorkDir == "" ||
 			report.ExecutionRelease.ScratchTaskID != util.UUIDToString(t.ID) ||
-			rt.Provider != "traecli" || code != taskfailure.ReasonAgentProviderNetwork.String() ||
-			!taskfailure.IsTraePromptStreamDisconnect(report.Error) || t.RerunOfTaskID.Valid ||
+			rt.Provider != "traecli" || rt.ProfileID.Valid || code != taskfailure.ReasonAgentProviderNetwork.String() ||
+			!taskfailure.IsSingleTraePromptDisconnect(report.Error) || t.RerunOfTaskID.Valid ||
 			t.ChatSessionID.Valid || t.DocID.Valid || t.SquadID.Valid || t.RuleVersionID.Valid ||
 			t.ChannelContextRevision.Valid || report.RetiredSessionID != "" || report.SessionRolloutMissing {
 			return nil, nil
@@ -433,18 +441,32 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	return plan, nil
 }
 
-// Serialize a release-bearing terminal report with start and redelivery.
-// Checking only when planning the successor would still fail a newer attempt.
-func lockExecutionRelease(ctx context.Context, q *db.Queries, id pgtype.UUID, release *protocol.TaskExecutionRelease) error {
-	runtimeID, err := util.ParseUUID(release.RuntimeID)
+// A failure identifies its dispatch independently of whether it can be retried.
+// Older outbox records may carry a generation only inside the release.
+func lockFailureReport(ctx context.Context, q *db.Queries, id pgtype.UUID, report *protocol.TaskFailRequest) error {
+	runtime, stamp := report.RuntimeID, report.DispatchedAt
+	release := report.ExecutionRelease
+	if runtime == "" && stamp == "" {
+		if release == nil {
+			return nil
+		}
+		runtime, stamp = release.RuntimeID, release.DispatchedAt
+	}
+	runtimeID, err := util.ParseUUID(runtime)
 	if err != nil {
 		return ErrClaimGenerationSuperseded
 	}
-	at, err := time.Parse(time.RFC3339Nano, release.DispatchedAt)
+	at, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {
 		return ErrClaimGenerationSuperseded
 	}
-	current, err := q.LockAgentTaskStartClaim(ctx, db.LockAgentTaskStartClaimParams{
+	if release != nil {
+		releasedAt, err := time.Parse(time.RFC3339Nano, release.DispatchedAt)
+		if err != nil || !releasedAt.Equal(at) || release.RuntimeID != runtime {
+			return ErrClaimGenerationSuperseded
+		}
+	}
+	current, err := q.LockFailureDispatch(ctx, db.LockFailureDispatchParams{
 		ID: id, RuntimeID: runtimeID, DispatchedAt: pgtype.Timestamptz{Time: at, Valid: true},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -453,8 +475,14 @@ func lockExecutionRelease(ctx context.Context, q *db.Queries, id pgtype.UUID, re
 	if err != nil {
 		return err
 	}
-	if current.Status != "running" || !current.DispatchedAt.Time.Equal(at) {
+	if !current.DispatchedAt.Time.Equal(at) || (release != nil && current.Status != "running") {
 		return ErrClaimGenerationSuperseded
+	}
+	// Preserve the path already pinned by the execution. A contradictory
+	// terminal path can record failure but cannot authorize another attempt.
+	if release != nil && current.WorkDir.String != "" && current.WorkDir.String != report.WorkDir {
+		report.WorkDir = current.WorkDir.String
+		report.ExecutionRelease = nil
 	}
 	return nil
 }

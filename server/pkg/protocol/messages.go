@@ -261,6 +261,9 @@ type TaskExecutionRelease struct {
 
 // TaskFailRequest reports the terminal failure of a daemon task.
 type TaskFailRequest struct {
+	// The claim generation fences a failure even when replay is unsafe.
+	RuntimeID      string `json:"runtime_id,omitempty"`
+	DispatchedAt   string `json:"dispatched_at,omitempty"`
 	Error          string `json:"error"`
 	SessionID      string `json:"session_id,omitempty"`
 	WorkDir        string `json:"work_dir,omitempty"`

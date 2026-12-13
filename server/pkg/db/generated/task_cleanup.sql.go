@@ -117,6 +117,35 @@ func (q *Queries) FailCancelledTaskProcessCleanup(ctx context.Context, arg FailC
 	return i, err
 }
 
+const lockFailureDispatch = `-- name: LockFailureDispatch :one
+SELECT status, dispatched_at, work_dir
+FROM agent_task_queue
+WHERE id = $1 AND runtime_id = $2 AND dispatched_at = $3
+  AND status IN ('dispatched', 'waiting_local_directory', 'running', 'cancelled')
+FOR UPDATE
+`
+
+type LockFailureDispatchParams struct {
+	ID           pgtype.UUID        `json:"id"`
+	RuntimeID    pgtype.UUID        `json:"runtime_id"`
+	DispatchedAt pgtype.Timestamptz `json:"dispatched_at"`
+}
+
+type LockFailureDispatchRow struct {
+	Status       string             `json:"status"`
+	DispatchedAt pgtype.Timestamptz `json:"dispatched_at"`
+	WorkDir      pgtype.Text        `json:"work_dir"`
+}
+
+// Fence a terminal callback before it can overwrite a pinned directory.
+// A cancellation may still need a cleanup_unconfirmed acknowledgement.
+func (q *Queries) LockFailureDispatch(ctx context.Context, arg LockFailureDispatchParams) (LockFailureDispatchRow, error) {
+	row := q.db.QueryRow(ctx, lockFailureDispatch, arg.ID, arg.RuntimeID, arg.DispatchedAt)
+	var i LockFailureDispatchRow
+	err := row.Scan(&i.Status, &i.DispatchedAt, &i.WorkDir)
+	return i, err
+}
+
 const markMuseAppRecoveryCleanupUnconfirmed = `-- name: MarkMuseAppRecoveryCleanupUnconfirmed :many
 UPDATE agent_task_queue task
 SET failure_reason = 'cleanup_unconfirmed',
