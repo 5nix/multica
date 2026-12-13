@@ -14,6 +14,8 @@ type Chain struct {
 	Attempts        []Attempt
 	RetryAt         time.Time
 	SawUnavailable  bool
+	// A missing sample cannot clear confirmed exhaustion across model rows.
+	ExhaustedRuntimes map[string]bool `json:",omitempty"`
 }
 
 type Attempt struct {
@@ -76,6 +78,17 @@ func (c *Chain) ApplyObserved(e Event, live []Candidate, obs Observation) error 
 			return ErrRejected
 		}
 	}
+	if len(c.Attempts) > 0 && !live[c.Cursor].Authorized {
+		switch c.State {
+		case "waiting", "ready", "queued", "claimed", "running":
+			c.State = "denied"
+			a := &c.Attempts[len(c.Attempts)-1]
+			if a.Reason == "" {
+				a.Reason = "revoked"
+			}
+			return nil
+		}
+	}
 	if e.Kind == "select" {
 		switch c.State {
 		case "", "waiting", "queued", "ready":
@@ -90,16 +103,23 @@ func (c *Chain) ApplyObserved(e Event, live []Candidate, obs Observation) error 
 	a := &c.Attempts[len(c.Attempts)-1]
 	node := live[c.Cursor]
 	switch e.Kind {
-	case "claim", "reclaim", "start":
-		if !node.Authorized || !node.Online || node.Exhausted || node.LoginExpired || node.Busy {
+	case "reclaim":
+		if c.State != "claimed" || !obs.Expired || !obs.Undelivered {
+			return ErrRejected
+		}
+		a.Reason = "undelivered"
+		c.State = "waiting"
+		c.selectRow(live, obs)
+		if c.State == "ready" && c.Cursor == a.RowIndex {
+			c.State = "claimed"
+		}
+	case "claim", "start":
+		if !node.Online || exhaustedRuntimes(live)[node.Row.RuntimeID] || c.ExhaustedRuntimes[node.Row.RuntimeID] || node.LoginExpired || node.Busy {
 			return ErrRejected
 		}
 		switch {
 		case e.Kind == "claim" && c.State == "ready":
 			c.State = "claimed"
-		case e.Kind == "reclaim" && c.State == "claimed" && obs.Expired && obs.Undelivered:
-			a.Reason = "undelivered"
-			c.appendAttempt()
 		case e.Kind == "start" && c.State == "claimed" && !obs.Expired:
 			c.State = "running"
 		default:
@@ -108,11 +128,6 @@ func (c *Chain) ApplyObserved(e Event, live []Candidate, obs Observation) error 
 	case "success", "failure":
 		if c.State != "running" {
 			return ErrRejected
-		}
-		if !node.Authorized {
-			c.State = "denied"
-			a.Reason = "revoked"
-			return nil
 		}
 		if e.Kind == "success" {
 			c.State = "completed"
@@ -129,6 +144,11 @@ func (c *Chain) ApplyObserved(e Event, live []Candidate, obs Observation) error 
 			c.State = "waiting"
 			c.selectRow(live, obs)
 		case "retry":
+			if len(c.Attempts) == maxAttempts {
+				c.State = "paused"
+				return nil
+			}
+			c.observeQuota(live, "")
 			c.Retries++
 			c.RetryAt = obs.Now.Add(retryDelay(c.Retries))
 			c.State = "waiting"
@@ -139,38 +159,67 @@ func (c *Chain) ApplyObserved(e Event, live []Candidate, obs Observation) error 
 	return nil
 }
 
-func (c *Chain) appendAttempt() {
-	c.Attempts = append(c.Attempts, Attempt{Generation: len(c.Attempts) + 1, RowIndex: c.Cursor, Row: c.Rows[c.Cursor]})
+// A live exhaustion report takes precedence over a recovery observation.
+func (c *Chain) observeQuota(live []Candidate, recovered string) {
+	blocked := exhaustedRuntimes(live)
+	for id, exhausted := range c.ExhaustedRuntimes {
+		if exhausted && id != recovered {
+			blocked[id] = true
+		}
+	}
+	c.ExhaustedRuntimes = blocked
 }
 
 func (c *Chain) selectRow(live []Candidate, obs Observation) {
 	previous := c.State
-	if (previous == "queued" || previous == "ready") && !live[c.Cursor].Authorized {
-		c.State = "denied"
-		return
-	}
 	start := c.Cursor
+	recovered := ""
+	if obs.RecoveredGeneration != 0 {
+		last := c.Attempts[len(c.Attempts)-1]
+		if quotaFailure(last.Reason) {
+			recovered = last.Row.RuntimeID
+		}
+	}
+	c.observeQuota(live, recovered)
 	if previous == "waiting" && len(c.Attempts) > 0 {
-		reason := c.Attempts[len(c.Attempts)-1].Reason
-		if !c.RetryAt.IsZero() {
+		last := c.Attempts[len(c.Attempts)-1]
+		reason := last.Reason
+		if quotaFailure(reason) && recovered == "" {
+			c.ExhaustedRuntimes[last.Row.RuntimeID] = true
+		}
+		switch {
+		case !c.RetryAt.IsZero():
 			if obs.Now.Before(c.RetryAt) {
-				if _, decision := Select(live, start); decision == "deny" {
-					c.State = "denied"
-				}
 				return
 			}
-		} else if reason != "unavailable" {
-			// A healthy poll can predate the failure. Require an observed
-			// outage followed by recovery, or move to a later row.
+		case reason == "undelivered":
+			count := 0
+			for _, a := range c.Attempts {
+				if a.RowIndex == start && a.Reason == "undelivered" {
+					count++
+				}
+			}
+			if count > maxReclaims {
+				start++
+			}
+		case transientFailure(reason):
+			// Neither an outage nor recovery grants a new retry budget.
+			start++
+		case reason != "unavailable":
 			c.SawUnavailable = c.SawUnavailable || unavailableFor(reason, live[start])
 			if !c.SawUnavailable && obs.RecoveredGeneration == 0 {
 				start++
 			}
 		}
 	}
-	i, decision := Select(live, start)
+	i, decision := selectAvailable(live, start, c.ExhaustedRuntimes)
 	if (previous == "ready" || previous == "queued") && i != c.Cursor {
 		c.Attempts[len(c.Attempts)-1].Reason = "unavailable"
+	}
+	if len(c.Attempts) == maxAttempts && (previous == "waiting" || i != c.Cursor) {
+		c.State = "paused"
+		c.SawUnavailable = false
+		return
 	}
 	switch decision {
 	case "deny":
@@ -178,12 +227,12 @@ func (c *Chain) selectRow(live []Candidate, obs Observation) {
 	case "wait":
 		c.State = "waiting"
 	case "queue", "dispatch":
-		if i != c.Cursor || c.SawUnavailable || obs.RecoveredGeneration != 0 {
+		if i != c.Cursor {
 			c.Retries = 0
 		}
 		if i != c.Cursor || (previous != "ready" && previous != "queued") {
 			c.Cursor = i
-			c.appendAttempt()
+			c.Attempts = append(c.Attempts, Attempt{Generation: len(c.Attempts) + 1, RowIndex: i, Row: c.Rows[i]})
 		}
 		c.RetryAt = time.Time{}
 		c.SawUnavailable = false
@@ -198,11 +247,22 @@ func (c *Chain) validHistory() bool {
 	if c.Cursor < 0 || c.Cursor >= len(c.Rows) || c.Retries < 0 || c.Retries > maxRetries {
 		return false
 	}
+	if len(c.Attempts) > maxAttempts {
+		return false
+	}
+	seen := make(map[[2]string]bool)
+	for _, row := range c.Rows {
+		key := [2]string{row.RuntimeID, row.Model}
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+	}
 	if len(c.Attempts) == 0 {
 		return c.Cursor == 0 && c.Retries == 0 && (c.State == "" || c.State == "waiting") && c.RetryAt.IsZero() && !c.SawUnavailable
 	}
 	// Reconstruct the retry budget so a stale counter cannot grant extra attempts.
-	retries := 0
+	retries, reclaims := 0, 0
 	for i, a := range c.Attempts {
 		if a.RowIndex < 0 || a.RowIndex > c.Cursor || c.Rows[a.RowIndex] != a.Row || a.Generation != i+1 || a.Row.RuntimeID == "" {
 			return false
@@ -217,8 +277,11 @@ func (c *Chain) validHistory() bool {
 		sameRow := a.RowIndex == next
 		switch a.Reason {
 		case "undelivered":
-			if !sameRow {
-				return false
+			if sameRow {
+				reclaims++
+				if reclaims > maxReclaims {
+					return false
+				}
 			}
 		case "unavailable":
 			// A queue recheck does not spend a retry.
@@ -227,13 +290,15 @@ func (c *Chain) validHistory() bool {
 			case "stop":
 				return false
 			case "advance":
-				retries = 0
+				if sameRow && transientFailure(a.Reason) {
+					return false
+				}
 			case "retry":
 				retries++
 			}
 		}
 		if !sameRow {
-			retries = 0
+			retries, reclaims = 0, 0
 		}
 	}
 	last := c.Attempts[len(c.Attempts)-1]
@@ -244,7 +309,7 @@ func (c *Chain) validHistory() bool {
 		if !c.RetryAt.IsZero() {
 			return c.Retries == retries+1 && !c.SawUnavailable && failureAction(last.Reason, retries) == "retry"
 		}
-		if last.Reason == "unavailable" {
+		if last.Reason == "unavailable" || last.Reason == "undelivered" {
 			return c.Retries == retries && !c.SawUnavailable
 		}
 		return c.Retries == retries && failureAction(last.Reason, retries) == "advance"

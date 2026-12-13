@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ func newFallbackSimulation(t *testing.T) (fallbackSimulation, []teamfallback.Can
 	dbfx.Exec(t, `CREATE TABLE `+s.schema+`.nodes (
 		workspace uuid, agent uuid, runtime uuid, authorized boolean NOT NULL,
 		online boolean NOT NULL, busy boolean NOT NULL, exhausted boolean NOT NULL,
-		PRIMARY KEY (workspace, agent, runtime))`)
+		holder uuid, generation integer, PRIMARY KEY (workspace, agent, runtime))`)
 	first := dbfx.Runtime(t, "Simulated primary")
 	second := dbfx.Runtime(t, "Simulated alternate")
 	s.agent = dbfx.Agent(t, "Simulated routing", first, testutil.Cols{"model": "one", "thinking_level": "low", "max_concurrent_tasks": 2})
@@ -50,7 +51,7 @@ func newFallbackSimulation(t *testing.T) (fallbackSimulation, []teamfallback.Can
 
 func (s fallbackSimulation) setNode(t *testing.T, n teamfallback.Candidate) {
 	t.Helper()
-	dbfx.Exec(t, `INSERT INTO `+s.schema+`.nodes VALUES ($1,$2,$3,$4,$5,$6,$7)
+	dbfx.Exec(t, `INSERT INTO `+s.schema+`.nodes (workspace,agent,runtime,authorized,online,busy,exhausted) VALUES ($1,$2,$3,$4,$5,$6,$7)
 		ON CONFLICT (workspace,agent,runtime) DO UPDATE SET authorized=excluded.authorized,
 		online=excluded.online,busy=excluded.busy,exhausted=excluded.exhausted`,
 		s.workspace, s.agent, n.Row.RuntimeID, n.Authorized, n.Online, n.Busy, n.Exhausted)
@@ -101,22 +102,67 @@ func (s fallbackSimulation) apply(ctx context.Context, e teamfallback.Event, row
 		if inserted {
 			e.Kind = "select"
 		}
-		// Cancellation must still work after a node has been removed.
-		var live []teamfallback.Candidate
-		if e.Kind != "cancel" {
-			live = make([]teamfallback.Candidate, len(c.Rows))
-			for i, row := range c.Rows {
-				n := &live[i]
-				n.Row = row
-				if err := tx.QueryRow(ctx, `SELECT authorized,online,busy,exhausted FROM `+s.schema+`.nodes
-				WHERE workspace=$1 AND agent=$2 AND runtime=$3 FOR SHARE`,
-					s.workspace, s.agent, row.RuntimeID).Scan(&n.Authorized, &n.Online, &n.Busy, &n.Exhausted); err != nil {
-					return err
-				}
+		// Lock the request first, then each distinct runtime in stable order,
+		// independent of the candidate order in the request snapshot.
+		ids := make([]string, len(c.Rows))
+		for i, row := range c.Rows {
+			ids[i] = row.RuntimeID
+		}
+		slices.Sort(ids)
+		nodes := make(map[string]teamfallback.Candidate)
+		for _, id := range slices.Compact(ids) {
+			var n teamfallback.Candidate
+			err := tx.QueryRow(ctx, `SELECT authorized,online,
+				busy OR (holder IS NOT NULL AND holder <> $4),exhausted FROM `+s.schema+`.nodes
+				WHERE workspace=$1 AND agent=$2 AND runtime=$3 FOR UPDATE`,
+				s.workspace, s.agent, id, s.task).Scan(&n.Authorized, &n.Online, &n.Busy, &n.Exhausted)
+			if e.Kind == "cancel" && errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			nodes[id] = n
+		}
+		live := make([]teamfallback.Candidate, len(c.Rows))
+		for i, row := range c.Rows {
+			live[i] = nodes[row.RuntimeID]
+			live[i].Row = row
+		}
+		oldState, generation := c.State, len(c.Attempts)
+		runtime := c.Rows[c.Cursor].RuntimeID
+		// Recheck the same attempt if another request won the last slot.
+		if e.Kind == "claim" && oldState == "ready" && e.Generation == generation && e.RuntimeID == runtime {
+			if i, decision := teamfallback.Select(live, c.Cursor); i == c.Cursor && decision == "queue" {
+				e.Kind = "select"
 			}
 		}
 		if err := c.ApplyObserved(e, live, teamfallback.Observation{Now: s.now, Expired: expired, Undelivered: !delivered}); err != nil {
 			return err
+		}
+		// An undelivered claim can be fenced immediately. Cancellation alone
+		// cannot prove that a delivered writer has stopped.
+		undelivered := oldState == "claimed" && !delivered && c.State != "claimed" && c.State != "running"
+		finished := oldState == "running" && e.Generation == generation && e.RuntimeID == runtime &&
+			(e.Kind == "success" || e.Kind == "failure" && e.Failure.Stopped && e.Failure.WriterReleased && !e.Failure.OutcomeUncertain)
+		if undelivered || finished {
+			if _, err := tx.Exec(ctx, `UPDATE `+s.schema+`.nodes SET holder=NULL,generation=NULL
+				WHERE workspace=$1 AND agent=$2 AND runtime=$3 AND holder=$4 AND generation=$5`,
+				s.workspace, s.agent, runtime, s.task, generation); err != nil {
+				return err
+			}
+		}
+		if c.State == "claimed" || c.State == "running" {
+			tag, err := tx.Exec(ctx, `UPDATE `+s.schema+`.nodes SET holder=$4,generation=$5
+				WHERE workspace=$1 AND agent=$2 AND runtime=$3 AND
+				(($6 AND holder IS NULL) OR (holder=$4 AND generation=$7))`,
+				s.workspace, s.agent, c.Rows[c.Cursor].RuntimeID, s.task, len(c.Attempts), e.Kind == "claim", generation)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return teamfallback.ErrRejected
+			}
 		}
 		_, err := tx.Exec(ctx, `UPDATE `+s.schema+`.requests SET snapshot=$2,expired=false,delivered=$5 WHERE task=$1 AND workspace=$3 AND agent=$4`, s.task, c, s.workspace, s.agent, c.State == "running")
 		return err
@@ -241,11 +287,6 @@ func TestTeamFallbackIssue(t *testing.T) {
 	dbfx.Exec(t, "UPDATE "+s.schema+".requests SET delivered=true WHERE task=$1", a.task)
 	a.reject(t, reclaim)
 	dbfx.Exec(t, "UPDATE "+s.schema+".requests SET delivered=false WHERE task=$1", a.task)
-	nodes[1].Authorized = false
-	s.setNode(t, nodes[1])
-	a.reject(t, reclaim)
-	nodes[1].Authorized = true
-	s.setNode(t, nodes[1])
 	if c := a.expect(t, reclaim, "claimed", 3); c.Attempts[2].Row != second {
 		t.Fatal(c)
 	}
@@ -253,11 +294,6 @@ func TestTeamFallbackIssue(t *testing.T) {
 	alternate.Kind = "start"
 	a.reject(t, alternate)
 	alternate.Generation = 3
-	nodes[1].Authorized = false
-	s.setNode(t, nodes[1])
-	a.reject(t, alternate)
-	nodes[1].Authorized = true
-	s.setNode(t, nodes[1])
 	a.expect(t, alternate, "running", 3)
 	a.reject(t, failure)
 	alternate.Kind = "success"
@@ -266,8 +302,8 @@ func TestTeamFallbackIssue(t *testing.T) {
 
 	nodes[0].Authorized = false
 	s.setNode(t, nodes[0])
-	b.reject(t, claim)
-	b.expect(t, selectRow, "denied", 1)
+	b.expect(t, claim, "denied", 1)
+	b.reject(t, selectRow)
 	var original teamfallback.Row
 	dbfx.QueryRow(t, "SELECT runtime_id,model,thinking_level FROM agent WHERE id=$1 AND workspace_id=$2", s.agent, s.workspace).Scan(&original.RuntimeID, &original.Model, &original.ThinkingLevel)
 	var total, unchanged int
@@ -308,8 +344,6 @@ func TestTeamFallbackCancelRace(t *testing.T) {
 }
 
 func TestTeamFallbackTransitions(t *testing.T) {
-	s, nodes := newFallbackSimulation(t)
-	first, second := nodes[0].Row, nodes[1].Row
 	for _, tc := range []struct {
 		name    string
 		failure teamfallback.Failure
@@ -318,10 +352,13 @@ func TestTeamFallbackTransitions(t *testing.T) {
 	}{
 		{"offline", teamfallback.Failure{Code: "offline", Stopped: true, WriterReleased: true}, "ready", 2},
 		{"temporary", teamfallback.Failure{Code: "agent_error.provider_network", Stopped: true, WriterReleased: true}, "ready", 4},
+		{"not stopped", teamfallback.Failure{Code: "offline", WriterReleased: true}, "paused", 1},
 		{"writer held", teamfallback.Failure{Code: "offline", Stopped: true}, "paused", 1},
 		{"uncertain", teamfallback.Failure{Code: "offline", Stopped: true, WriterReleased: true, OutcomeUncertain: true}, "paused", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			s, nodes := newFallbackSimulation(t)
+			first, second := nodes[0].Row, nodes[1].Row
 			req := s.assign(t, "Routing "+tc.name)
 			req.expect(t, teamfallback.Event{Kind: "init"}, "ready", 1, first, second)
 			for generation := 1; ; generation++ {
@@ -349,8 +386,125 @@ func TestTeamFallbackTransitions(t *testing.T) {
 				}
 				req.reject(t, e)
 				req.expect(t, teamfallback.Event{Kind: "read"}, tc.state, tc.count)
+				want := "ready"
+				if tc.state == "paused" {
+					req.expect(t, teamfallback.Event{Kind: "cancel"}, "cancelled", tc.count)
+					want = "queued"
+				}
+				s.assign(t, "Next request").expect(t, teamfallback.Event{Kind: "init"}, want, 1, first, second)
 				break
 			}
 		})
 	}
+}
+
+func TestTeamFallbackCapacityDeliveredCancel(t *testing.T) {
+	s, nodes := newFallbackSimulation(t)
+	first := nodes[0].Row
+	a := s.assign(t, "Delivered claim")
+	init := teamfallback.Event{Kind: "init"}
+	a.expect(t, init, "ready", 1, first)
+	a.expect(t, teamfallback.Event{Kind: "claim", Generation: 1, RuntimeID: first.RuntimeID}, "claimed", 1)
+	dbfx.Exec(t, "UPDATE "+s.schema+".requests SET expired=true,delivered=true WHERE task=$1", a.task)
+	a.reject(t, teamfallback.Event{Kind: "reclaim", Generation: 1, RuntimeID: first.RuntimeID})
+	a.expect(t, teamfallback.Event{Kind: "cancel"}, "cancelled", 1)
+	s.assign(t, "Waiting for writer").expect(t, init, "queued", 1, first)
+}
+
+func TestTeamFallbackCapacityReclaim(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		count       int
+	}{
+		{"revoked", "denied", 1},
+		{"busy", "queued", 2},
+		{"offline", "ready", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, nodes := newFallbackSimulation(t)
+			first, second := nodes[0].Row, nodes[1].Row
+			a := s.assign(t, "Expired claim")
+			init := teamfallback.Event{Kind: "init"}
+			a.expect(t, init, "ready", 1, first, second)
+			e := teamfallback.Event{Kind: "claim", Generation: 1, RuntimeID: first.RuntimeID}
+			a.expect(t, e, "claimed", 1)
+			dbfx.Exec(t, "UPDATE "+s.schema+".requests SET expired=true WHERE task=$1", a.task)
+			n := nodes[0]
+			n.Authorized = tc.name != "revoked"
+			n.Online = tc.name != "offline"
+			n.Busy = tc.name == "busy"
+			s.setNode(t, n)
+			e.Kind = "reclaim"
+			a.expect(t, e, tc.state, tc.count)
+			s.setNode(t, nodes[0])
+			b := s.assign(t, "Released capacity")
+			b.expect(t, init, "ready", 1, first, second)
+			e.Kind = "claim"
+			b.expect(t, e, "claimed", 1)
+			e.Kind = "start"
+			a.reject(t, e)
+		})
+	}
+}
+
+func TestTeamFallbackCapacity(t *testing.T) {
+	s, nodes := newFallbackSimulation(t)
+	first, second := nodes[0].Row, nodes[1].Row
+	init := teamfallback.Event{Kind: "init"}
+	claim := teamfallback.Event{Kind: "claim", RuntimeID: first.RuntimeID, Generation: 1}
+	poll := teamfallback.Event{Kind: "select"}
+	a, b := s.assign(t, "Capacity A"), s.assign(t, "Capacity B")
+	a.expect(t, init, "ready", 1, first, second)
+	b.expect(t, init, "ready", 1, first, second)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, req := range []fallbackSimulation{a, b} {
+		go func() {
+			<-start
+			_, err := req.apply(t.Context(), claim)
+			results <- err
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	read := teamfallback.Event{Kind: "read"}
+	if c, err := a.apply(t.Context(), read); err != nil {
+		t.Fatal(err)
+	} else if c.State == "queued" {
+		a, b = b, a
+	}
+	a.expect(t, read, "claimed", 1)
+	if c := b.expect(t, read, "queued", 1); c.Attempts[0].Row != first {
+		t.Fatal(c)
+	}
+	dbfx.Exec(t, "UPDATE "+s.schema+".requests SET expired=true WHERE task=$1", a.task)
+	reclaim := claim
+	reclaim.Kind = "reclaim"
+	a.expect(t, reclaim, "claimed", 2)
+	run := claim
+	run.Kind = "start"
+	a.reject(t, run)
+	b.expect(t, poll, "queued", 1)
+	run.Generation = 2
+	a.expect(t, run, "running", 2)
+	b.expect(t, poll, "queued", 1)
+	done := run
+	done.Kind = "success"
+	a.expect(t, done, "completed", 2)
+	b.expect(t, poll, "ready", 1)
+	b.expect(t, claim, "claimed", 1)
+	a.reject(t, done)
+	c := s.assign(t, "Capacity after stale callback")
+	c.expect(t, init, "queued", 1, first, second)
+	b.expect(t, teamfallback.Event{Kind: "cancel"}, "cancelled", 1)
+	c.expect(t, poll, "ready", 1)
+	c.expect(t, claim, "claimed", 1)
+	run.Generation = 1
+	c.expect(t, run, "running", 1)
+	c.expect(t, teamfallback.Event{Kind: "cancel"}, "cancelled", 1)
+	s.assign(t, "Unconfirmed writer").expect(t, init, "queued", 1, first, second)
 }

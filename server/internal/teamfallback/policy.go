@@ -7,7 +7,19 @@ import (
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
-const maxRetries = 2
+const (
+	maxRetries  = 2
+	maxReclaims = 2
+	maxAttempts = 32
+)
+
+func quotaFailure(code string) bool {
+	return taskfailure.Reason(code) == taskfailure.ReasonAgentProviderQuotaLimit || code == "provider_quota_limit"
+}
+
+func transientFailure(code string) bool {
+	return failureAction(code, 0) == "retry"
+}
 
 func retryDelay(retry int) time.Duration {
 	return time.Second << (retry - 1)
@@ -43,16 +55,30 @@ type Candidate struct {
 // Select scans forward from the task's zero-based cursor. A fresh task starts
 // at zero. Running out of rows does not imply that all access was revoked.
 func Select(candidates []Candidate, start int) (index int, decision string) {
+	return selectAvailable(candidates, start, exhaustedRuntimes(candidates))
+}
+
+func exhaustedRuntimes(candidates []Candidate) map[string]bool {
+	blocked := make(map[string]bool)
+	for _, node := range candidates {
+		if node.Exhausted {
+			blocked[node.Row.RuntimeID] = true
+		}
+	}
+	return blocked
+}
+
+func selectAvailable(candidates []Candidate, start int, blocked map[string]bool) (int, string) {
 	if start < 0 {
 		return -1, "deny"
 	}
-	decision = "deny"
+	decision := "deny"
 	for i, c := range candidates {
 		if !c.Authorized {
 			continue
 		}
 		decision = "wait"
-		if i < start || !c.Online || c.Exhausted || c.LoginExpired {
+		if i < start || !c.Online || blocked[c.Row.RuntimeID] || c.LoginExpired {
 			continue
 		}
 		if c.Busy {

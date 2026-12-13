@@ -186,6 +186,15 @@ func TestFailureNeedsRecovery(t *testing.T) {
 			}
 			live[0] = Candidate{Row: row, Authorized: true, Online: true}
 			obs := Observation{Now: time.Unix(100, 0)}
+			if code == "agent_error.provider_network" {
+				for _, generation := range []int{0, count} {
+					obs.RecoveredGeneration = generation
+					if err := c.ApplyObserved(Event{Kind: "select"}, live, obs); err != nil || c.State != "waiting" || len(c.Attempts) != count || c.Retries != 2 {
+						t.Fatal(c, err)
+					}
+				}
+				return
+			}
 			if code == "provider_quota_limit" {
 				if err := c.Apply(Event{Kind: "select"}, live); err != nil || c.State != "waiting" {
 					t.Fatal(c, err)
@@ -287,5 +296,165 @@ func TestConfirmedRecoveryIsGenerationBound(t *testing.T) {
 	}
 	if err := c.ApplyObserved(poll, live, obs); err != ErrRejected || c.State != "waiting" || len(c.Attempts) != 2 {
 		t.Fatal(c, err)
+	}
+}
+
+func auditChain(state string, rows ...Row) (*Chain, []Candidate) {
+	c := &Chain{Rows: rows, State: state}
+	if state != "" {
+		c.Attempts = []Attempt{{Generation: 1, Row: rows[0]}}
+	}
+	live := make([]Candidate, len(rows))
+	for i, row := range rows {
+		live[i] = Candidate{Row: row, Authorized: true, Online: true}
+	}
+	return c, live
+}
+
+func TestReclaimRouting(t *testing.T) {
+	first, second := Row{RuntimeID: "a"}, Row{RuntimeID: "b"}
+	obs := Observation{Now: time.Unix(1, 0), Expired: true, Undelivered: true}
+	for _, tc := range []struct {
+		name, state string
+		cursor      int
+	}{
+		{"offline", "ready", 1}, {"quota", "queued", 1}, {"busy", "queued", 0}, {"limit", "ready", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, live := auditChain("claimed", first, second)
+			live[0].Online = tc.name != "offline"
+			live[0].Exhausted = tc.name == "quota"
+			live[1].Busy = tc.name == "quota"
+			live[0].Busy = tc.name == "busy"
+			e := Event{Kind: "reclaim", RuntimeID: "a", Generation: 1}
+			if tc.name == "limit" {
+				for ; e.Generation <= 2; e.Generation++ {
+					if err := c.ApplyObserved(e, live, obs); err != nil || c.State != "claimed" {
+						t.Fatal(c, err)
+					}
+				}
+			}
+			if err := c.ApplyObserved(e, live, obs); err != nil || c.State != tc.state || c.Cursor != tc.cursor || len(c.Attempts) != e.Generation+1 || !c.validHistory() {
+				t.Fatal(c, err)
+			}
+		})
+	}
+}
+
+func TestSelectedRevocation(t *testing.T) {
+	for state, kind := range map[string]string{"waiting": "select", "claimed": "start", "ready": "claim", "running": "success", "queued": "select"} {
+		t.Run(state, func(t *testing.T) {
+			c, live := auditChain(state, Row{RuntimeID: "a"}, Row{RuntimeID: "b"})
+			if state == "waiting" {
+				c.Retries = 1
+				c.RetryAt = time.Unix(5, 0)
+				c.Attempts[0].Reason = "agent_error.provider_network"
+			}
+			live[0].Authorized = false
+			cancelled := *c
+			if err := cancelled.Apply(Event{Kind: "cancel"}, live); err != nil || cancelled.State != "cancelled" {
+				t.Fatal(cancelled, err)
+			}
+			if err := c.ApplyObserved(Event{Kind: kind, Generation: 1, RuntimeID: "a"}, live, Observation{Now: time.Unix(1, 0)}); err != nil || c.State != "denied" || len(c.Attempts) != 1 {
+				t.Fatal(c, err)
+			}
+		})
+	}
+}
+
+func TestRuntimeModelRouting(t *testing.T) {
+	a, b := Row{RuntimeID: "a", Model: "one"}, Row{RuntimeID: "a", Model: "two"}
+	duplicate := a
+	duplicate.ThinkingLevel = "high"
+	c, live := auditChain("", a, duplicate)
+	if err := c.Apply(Event{Kind: "select"}, live); err != ErrRejected || len(c.Attempts) != 0 {
+		t.Error(c, err)
+	}
+	c, live = auditChain("", a, b)
+	live[0].Exhausted = true
+	if err := c.Apply(Event{Kind: "select"}, live); err != nil || c.State != "waiting" {
+		t.Error(c, err)
+	}
+	c, live = auditChain("running", a, b)
+	e := Event{Kind: "failure", Generation: 1, RuntimeID: "a", Failure: Failure{Code: "provider_quota_limit", Stopped: true, WriterReleased: true}}
+	if err := c.Apply(e, live); err != nil || c.State != "waiting" {
+		t.Error(c, err)
+	}
+	c, live = auditChain("running", a, Row{RuntimeID: "b"}, b)
+	if err := c.Apply(e, live); err != nil || c.Cursor != 1 {
+		t.Fatal(c, err)
+	}
+	live[1].Online = false
+	if err := c.Apply(Event{Kind: "select"}, live); err != nil || c.State != "waiting" || len(c.Attempts) != 2 {
+		t.Error(c, err)
+	}
+}
+
+func TestRequestAttemptLimit(t *testing.T) {
+	c, live := auditChain("ready", Row{RuntimeID: "a"})
+	for i := 0; i < 32; i++ {
+		live[0].Online = false
+		if err := c.Apply(Event{Kind: "select"}, live); err != nil {
+			t.Fatal(c, err)
+		}
+		if c.State == "paused" {
+			break
+		}
+		live[0].Online = true
+		if err := c.Apply(Event{Kind: "select"}, live); err != nil {
+			t.Fatal(c, err)
+		}
+		if c.State == "paused" {
+			break
+		}
+	}
+	if c.State != "paused" || len(c.Attempts) != 32 || c.Apply(Event{Kind: "select"}, live) != ErrRejected {
+		t.Fatal(c.State, len(c.Attempts))
+	}
+}
+
+func TestReclaimLimitWithoutSuccessor(t *testing.T) {
+	c, live := auditChain("claimed", Row{RuntimeID: "a"})
+	obs := Observation{Now: time.Unix(1, 0), Expired: true, Undelivered: true}
+	for i := 1; i <= 3; i++ {
+		if err := c.ApplyObserved(Event{Kind: "reclaim", RuntimeID: "a", Generation: i}, live, obs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, online := range []bool{false, true} {
+		live[0].Online = online
+		if err := c.Apply(Event{Kind: "select"}, live); err != nil || c.State != "waiting" || len(c.Attempts) != 3 {
+			t.Fatal(c, err)
+		}
+	}
+}
+
+func TestRuntimeQuotaAcrossPolls(t *testing.T) {
+	a, b := Row{RuntimeID: "a", Model: "one"}, Row{RuntimeID: "a", Model: "two"}
+	c, live := auditChain("", a, b)
+	live[0].Online = false
+	if err := c.Apply(Event{Kind: "select"}, live); err != nil || c.State != "ready" || c.Cursor != 1 {
+		t.Fatal(c, err)
+	}
+	c, live = auditChain("", a, b)
+	for _, exhausted := range []bool{true, false} {
+		live[0].Exhausted = exhausted
+		if err := c.Apply(Event{Kind: "select"}, live); err != nil || c.State != "waiting" || len(c.Attempts) != 0 {
+			t.Fatal(c, err)
+		}
+	}
+}
+
+func TestRejectOverBudgetHistory(t *testing.T) {
+	for _, reason := range []string{"undelivered", "agent_error.provider_network"} {
+		row := Row{RuntimeID: "a"}
+		c, live := auditChain("ready", row)
+		for i := 1; i <= 3; i++ {
+			c.Attempts[i-1].Reason = reason
+			c.Attempts = append(c.Attempts, Attempt{Generation: i + 1, Row: row})
+		}
+		if err := c.Apply(Event{Kind: "claim", Generation: 4, RuntimeID: "a"}, live); err != ErrRejected || c.State != "ready" {
+			t.Fatal(c, err)
+		}
 	}
 }
