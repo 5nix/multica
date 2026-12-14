@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -120,4 +121,44 @@ func TestTeamProjectHandoffCancel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTeamPreflightCancel(t *testing.T) {
+	stop := func(t *testing.T, r *http.Request, previous, current string) {
+		t.Helper()
+		var result CancelTaskByUserResponse
+		testutil.Call(t, testHandler.CancelTaskByUser, withURLParam(r, "taskId", previous)).Want(http.StatusOK).JSON(&result)
+		if result.ID != current || result.Status != "cancelled" || taskStatus(t, current) != "cancelled" || taskStatus(t, previous) != "failed" {
+			t.Fatal("cancelling the failed attempt did not stop its successor")
+		}
+	}
+	t.Run("chat", func(t *testing.T) {
+		f := newFallbackChat(t, true)
+		f.recoverPrimary(t)
+		first := f.send(t, "original", f.primary)
+		f.claim(t, first, f.primary, false, "original")
+		release := nativeRelease(t, first)
+		later := f.send(t, "new turn", f.primary)
+		reportAdvanceQuota(t, first, testUserID, release)
+		var current string
+		dbfx.QueryRow(t, "SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1", first.id).Scan(&current)
+		path := "/api/tasks/" + first.id + "/cancel"
+		other := withChatTestWorkspaceCtx(t, newRequest(http.MethodPost, path, nil))
+		testutil.Call(t, testHandler.CancelTaskByUser, withURLParam(other, "taskId", first.id)).Want(http.StatusForbidden)
+		req := newRequestAs(uuidToString(f.member.UserID), http.MethodPost, path, nil)
+		stop(t, req.WithContext(middleware.SetMemberContext(req.Context(), testWorkspaceID, f.member)), first.id, current)
+		f.claim(t, later, f.backup, false, "new turn")
+	})
+	t.Run("discussion", func(t *testing.T) {
+		f := newFallbackDoc(t, true)
+		f.recoverPrimary(t)
+		root := f.post(t, testUserID, "", "Review once")
+		id := f.queued(t, 1, root.ID, root, f.primary)
+		f.claim(t, id, root.ID, root, f.primary)
+		task := nativeFallbackTask{id: id}
+		reportAdvanceQuota(t, task, testUserID, nativeRelease(t, task))
+		var current string
+		dbfx.QueryRow(t, "SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1", id).Scan(&current)
+		stop(t, withChatTestWorkspaceCtx(t, newRequest(http.MethodPost, "/api/tasks/"+id+"/cancel", nil)), id, current)
+	})
 }

@@ -151,13 +151,16 @@ func (h *Handler) taskVisibility(w http.ResponseWriter, r *http.Request, workspa
 	if !ok {
 		return false, false
 	}
-	if hidden.Empty() && stopRequester == "" {
+	if hidden.Empty() {
 		return false, true
 	}
 	projects, err := projectaccess.TaskProjects(r.Context(), h.Queries, task)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to resolve project access")
 		return false, false
+	}
+	if hidden.CanSeeProjects(projects) {
+		return false, true
 	}
 	if stopRequester != "" && slices.Contains(projects, projectaccess.Unresolved) {
 		// A removed attachment has no current project. The requester may
@@ -169,14 +172,9 @@ func (h *Handler) taskVisibility(w http.ResponseWriter, r *http.Request, workspa
 			hidden.CanSeeProjects(slices.DeleteFunc(projects, func(id pgtype.UUID) bool { return id == projectaccess.Unresolved })) {
 			return true, true
 		}
-		writeError(w, status, notFoundMsg)
-		return false, false
 	}
-	if !hidden.CanSeeProjects(projects) {
-		writeError(w, status, notFoundMsg)
-		return false, false
-	}
-	return false, true
+	writeError(w, status, notFoundMsg)
+	return false, false
 }
 
 // commentInHiddenProject reports whether a comment sits on an issue in a

@@ -153,14 +153,20 @@ WHERE task.id = ANY(sqlc.arg(task_ids)::uuid[]) AND task.id = route.task_id
   AND task.agent_id = route.agent_id AND task.status IN ('completed', 'failed', 'cancelled')
   AND (route.project_handoff IS NOT NULL OR route.release_project IS NOT NULL);
 
--- name: ActiveTeamIssueSuccessor :one
+-- name: ActiveTeamTaskSuccessor :one
 SELECT child.id
 FROM agent_task_queue parent
 JOIN team_task_fallback original ON original.task_id = parent.id AND original.agent_id = parent.agent_id
-JOIN agent_task_queue child ON child.issue_id = parent.issue_id AND child.agent_id = parent.agent_id
+JOIN agent_task_queue child ON child.agent_id = parent.agent_id
 JOIN team_task_fallback next_route ON next_route.task_id = child.id AND next_route.agent_id = child.agent_id
     AND next_route.workspace_id = original.workspace_id AND next_route.root_task_id = original.root_task_id
 WHERE parent.id = @task_id AND parent.status = 'failed'
   AND child.attempt > parent.attempt AND child.retry_of_task_id IS NOT NULL
   AND child.status IN ('queued', 'deferred', 'dispatched', 'running', 'waiting_local_directory')
-  AND parent.chat_session_id IS NULL AND child.chat_session_id IS NULL;
+  AND (parent.issue_id IS NOT NULL OR parent.chat_session_id IS NOT NULL OR parent.doc_id IS NOT NULL)
+  AND child.issue_id IS NOT DISTINCT FROM parent.issue_id
+  AND child.chat_session_id IS NOT DISTINCT FROM parent.chat_session_id
+  AND child.chat_input_task_id IS NOT DISTINCT FROM parent.chat_input_task_id
+  AND child.doc_id IS NOT DISTINCT FROM parent.doc_id
+  AND child.doc_thread_id IS NOT DISTINCT FROM parent.doc_thread_id
+  AND child.doc_comment_id IS NOT DISTINCT FROM parent.doc_comment_id;

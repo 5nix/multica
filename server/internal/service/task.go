@@ -3339,7 +3339,7 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 					}
 					// A failure can commit a successor while cancellation waits on
 					// the old row. Read again after the conditional update settles.
-					params.ID, err = qtx.ActiveTeamIssueSuccessor(ctx, params.ID)
+					params.ID, err = qtx.ActiveTeamTaskSuccessor(ctx, params.ID)
 					if err != nil {
 						return err
 					}
