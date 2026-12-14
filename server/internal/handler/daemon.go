@@ -3313,6 +3313,27 @@ func chatSessionResumeFallbackNeeded(priorSessionID, priorWorkDir string) bool {
 	return priorSessionID == "" || priorWorkDir == ""
 }
 
+// A board checkout belongs to the latest completed turn on this node.
+// The ordinary session lookup can skip an intervening sessionless turn.
+func (h *Handler) canContinueBoardTurn(ctx context.Context, task *db.AgentTaskQueue, issue db.Issue, fallback bool, resp *AgentTaskResponse, prior db.GetLastTaskSessionRow) bool {
+	if !fallback && !prior.Routed {
+		return true
+	}
+	previous, ok := decodeIssueStateSnapshot(prior.IssueSnapshot)
+	if !issue.ProjectID.Valid && previous.BoardCheckout == "" {
+		return true
+	}
+	if !ok || previous.BoardCheckout == "" || prior.RuntimeID != task.RuntimeID ||
+		prior.SessionID.String == "" || prior.WorkDir.String == "" || previous.BoardCheckout != boardCheckoutDigest(resp) {
+		return false
+	}
+	latest, err := h.Queries.IsLatestTeamBoardTurn(ctx, db.IsLatestTeamBoardTurnParams{
+		AgentID: task.AgentID, WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Candidate: prior.ID,
+		ProjectID: issue.ProjectID, Requester: task.OriginatorUserID,
+	})
+	return err == nil && latest
+}
+
 // GetLastChatTaskSession skips unsafe and sessionless turns. Even a healthy
 // candidate on this runtime can predate a turn on another node. Only the
 // latest terminal turn can vouch for both the session and its directory.
@@ -3881,15 +3902,6 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		// was actually handed. Building it here, from the issue row already
 		// loaded, is what makes the snapshot mean "the issue as of this claim".
 		currentSnapshot := buildIssueStateSnapshot(issue)
-		if encoded, err := json.Marshal(currentSnapshot); err != nil {
-			// A snapshot that cannot be encoded is simply not recorded; the
-			// next run reports "not compared" and reads the issue, which is
-			// the behaviour that predates the column.
-			slog.Warn("claim: could not encode issue snapshot",
-				"task_id", uuidToString(task.ID), "issue_id", uuidToString(task.IssueID), "error", err)
-		} else {
-			issueSnapshot = encoded
-		}
 		// Both deltas are computed AFTER the resume source is resolved, further
 		// down, because both must be measured from the run whose session this
 		// claim actually hands back — see resumeAnchor there.
@@ -4033,6 +4045,18 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 		projectCtx.applyTo(&resp)
 		resp.ProjectWorkflow = projectWorkflow
+		if fallback && issue.ProjectID.Valid {
+			currentSnapshot.BoardCheckout = boardCheckoutDigest(&resp)
+		}
+		if encoded, err := json.Marshal(currentSnapshot); err != nil {
+			// A snapshot that cannot be encoded is simply not recorded; the
+			// next run reports "not compared" and reads the issue, which is
+			// the behaviour that predates the column.
+			slog.Warn("claim: could not encode issue snapshot",
+				"task_id", uuidToString(task.ID), "issue_id", uuidToString(task.IssueID), "error", err)
+		} else {
+			issueSnapshot = encoded
+		}
 
 		// Load every planned input as one chronological, de-duplicated set.
 		// The trigger is included here so the delivery receipt can only contain
@@ -4279,7 +4303,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			if prior, err := h.Queries.GetLastTaskSession(r.Context(), db.GetLastTaskSessionParams{
 				AgentID: task.AgentID,
 				IssueID: task.IssueID,
-			}); err == nil && prior.SessionID.Valid {
+			}); err == nil && prior.SessionID.Valid && h.canContinueBoardTurn(r.Context(), task, issue, fallback, &resp, prior) {
 				if prior.RuntimeID == task.RuntimeID {
 					resp.PriorSessionID = prior.SessionID.String
 					resumedRunStartedAt = prior.StartedAt
@@ -4469,7 +4493,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 		guardResume := directFallback || ((cs.ProjectID.Valid || chat.ScopedHistory) && !task.ChannelContextRevision.Valid)
 		if guardResume && chatProjectID.Valid && resp.ProjectID != "" {
-			resp.chatCheckout = chatCheckoutDigest(resp)
+			resp.chatCheckout = projectCheckoutDigest(&resp)
 		}
 		if !guardResume && !task.ForceFreshSession && !task.ChannelContextRevision.Valid {
 			// Resume chat sessions only when the stored pointer was produced

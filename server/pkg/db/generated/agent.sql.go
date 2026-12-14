@@ -4935,7 +4935,7 @@ WITH retired_sessions AS (
       AND t.status IN ('completed', 'failed', 'cancelled')
     ORDER BY t.session_id, COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) DESC
 )
-SELECT session_id, work_dir, runtime_id, status, started_at, issue_snapshot, routed FROM latest_per_session
+SELECT id, session_id, work_dir, runtime_id, status, started_at, issue_snapshot, routed FROM latest_per_session
 WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
   AND (
     status IN ('completed', 'cancelled')
@@ -5000,6 +5000,7 @@ type GetLastTaskSessionParams struct {
 }
 
 type GetLastTaskSessionRow struct {
+	ID            pgtype.UUID        `json:"id"`
 	SessionID     pgtype.Text        `json:"session_id"`
 	WorkDir       pgtype.Text        `json:"work_dir"`
 	RuntimeID     pgtype.UUID        `json:"runtime_id"`
@@ -5037,6 +5038,7 @@ func (q *Queries) GetLastTaskSession(ctx context.Context, arg GetLastTaskSession
 	row := q.db.QueryRow(ctx, getLastTaskSession, arg.AgentID, arg.IssueID)
 	var i GetLastTaskSessionRow
 	err := row.Scan(
+		&i.ID,
 		&i.SessionID,
 		&i.WorkDir,
 		&i.RuntimeID,

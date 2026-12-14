@@ -82,7 +82,14 @@ UPDATE agent_task_queue q SET runtime_id = @runtime_id,
     context=(CASE WHEN jsonb_typeof(q.context)='object' THEN q.context ELSE '{}'::jsonb END) || '{"team_fallback":true}'::jsonb,
     session_id=CASE WHEN @fresh::boolean THEN NULL ELSE q.session_id END,
     work_dir=CASE WHEN @fresh::boolean THEN NULL ELSE q.work_dir END,
-    force_fresh_session=q.force_fresh_session OR @fresh::boolean
+    -- A new board request can land on the same backup as its predecessor.
+    -- Clear copied paths, but let claim verify that specific checkout.
+    force_fresh_session=q.force_fresh_session OR (@fresh::boolean AND (
+        q.retry_of_task_id IS NOT NULL OR q.rerun_of_task_id IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM issue i JOIN project_resource r ON r.project_id=i.project_id AND r.workspace_id=i.workspace_id
+            WHERE i.id=q.issue_id AND i.workspace_id = @workspace_id AND r.resource_type='github_repo'
+        )
+    ))
 WHERE q.id IN (SELECT task_id FROM selected) AND q.agent_id = @agent_id
   AND q.status IN ('queued','deferred') AND q.started_at IS NULL
   AND lock_task_owner_rows(q.agent_id, q.issue_id, @runtime_id)
@@ -212,6 +219,32 @@ SELECT EXISTS (
       AND c.id = @comment_id AND (c.id = root.id OR c.parent_id = root.id)
       AND c.author_type = 'member' AND c.author_id = @user_id
       AND m.role IN ('owner', 'admin', 'member')
+);
+
+-- name: IsLatestTeamBoardTurn :one
+-- A completed turn without a session must still displace older checkouts.
+-- Never search past a more recent attempt that actually ran.
+WITH latest AS (
+    SELECT q.id, q.status, q.dispatched_at, q.originator_user_id
+    FROM agent_task_queue q
+    WHERE q.agent_id = @agent_id AND q.issue_id = @issue_id
+      AND q.status IN ('completed','failed','cancelled')
+      AND (q.started_at IS NOT NULL OR q.status = 'completed')
+      AND COALESCE(q.context->>'type','') <> 'triage'
+    ORDER BY COALESCE(q.completed_at, q.started_at, q.dispatched_at, q.created_at) DESC, q.id DESC
+    LIMIT 1
+)
+SELECT EXISTS (
+    SELECT 1 FROM latest t
+    JOIN team_task_fallback f ON f.task_id=t.id AND f.agent_id = @agent_id AND f.workspace_id = @workspace_id
+    JOIN agent a ON a.id=f.agent_id AND a.workspace_id=f.workspace_id AND a.owner_id=f.owner_id
+    WHERE f.task_id = @candidate AND t.status='completed' AND t.dispatched_at IS NOT NULL AND NOT f.invocation_revoked
+      AND NOT EXISTS (
+          SELECT 1 FROM member m
+          LEFT JOIN project_member pm ON pm.user_id=m.user_id AND pm.workspace_id=m.workspace_id AND pm.project_id = @project_id
+          WHERE m.workspace_id=f.workspace_id AND m.user_id IN (a.owner_id,t.originator_user_id,@requester)
+            AND GREATEST(m.created_at,pm.created_at)>t.dispatched_at
+      )
 );
 
 -- name: HasRoutedIssueHistory :one

@@ -75,6 +75,8 @@ type issueStateSnapshot struct {
 	Version           int    `json:"v"`
 	TitleSHA256       string `json:"title_sha256"`
 	DescriptionSHA256 string `json:"description_sha256"`
+	// Checkout provenance is independent of title and description deltas.
+	BoardCheckout string `json:"board_checkout,omitempty"`
 }
 
 func sha256Hex(s string) string {

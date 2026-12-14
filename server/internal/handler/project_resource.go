@@ -1069,10 +1069,18 @@ func projectResourcesForClaim(rows []db.ProjectResource) ([]ProjectResourceData,
 	return resources, repos
 }
 
+// A card can move to another project without changing its issue ID.
+func boardCheckoutDigest(resp *AgentTaskResponse) string {
+	if resp.ProjectID == "" {
+		return ""
+	}
+	return sha256Hex(resp.ProjectID + "\x00" + projectCheckoutDigest(resp))
+}
+
 // A routed conversation can stay on one runtime while its checkout changes.
 // Ignore display labels and ordering, including for workspace repositories
 // used when a project has no repository resources.
-func chatCheckoutDigest(resp AgentTaskResponse) string {
+func projectCheckoutDigest(resp *AgentTaskResponse) string {
 	keys := make([]string, 0, len(resp.ProjectResources)+len(resp.Repos))
 	for _, r := range resp.ProjectResources {
 		keys = append(keys, r.ID+"\x00"+r.ResourceType+"\x00"+string(r.ResourceRef))

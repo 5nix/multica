@@ -429,6 +429,56 @@ func (q *Queries) InsertTeamTaskFallback(ctx context.Context, arg InsertTeamTask
 	return err
 }
 
+const isLatestTeamBoardTurn = `-- name: IsLatestTeamBoardTurn :one
+WITH latest AS (
+    SELECT q.id, q.status, q.dispatched_at, q.originator_user_id
+    FROM agent_task_queue q
+    WHERE q.agent_id = $1 AND q.issue_id = $6
+      AND q.status IN ('completed','failed','cancelled')
+      AND (q.started_at IS NOT NULL OR q.status = 'completed')
+      AND COALESCE(q.context->>'type','') <> 'triage'
+    ORDER BY COALESCE(q.completed_at, q.started_at, q.dispatched_at, q.created_at) DESC, q.id DESC
+    LIMIT 1
+)
+SELECT EXISTS (
+    SELECT 1 FROM latest t
+    JOIN team_task_fallback f ON f.task_id=t.id AND f.agent_id = $1 AND f.workspace_id = $2
+    JOIN agent a ON a.id=f.agent_id AND a.workspace_id=f.workspace_id AND a.owner_id=f.owner_id
+    WHERE f.task_id = $3 AND t.status='completed' AND t.dispatched_at IS NOT NULL AND NOT f.invocation_revoked
+      AND NOT EXISTS (
+          SELECT 1 FROM member m
+          LEFT JOIN project_member pm ON pm.user_id=m.user_id AND pm.workspace_id=m.workspace_id AND pm.project_id = $4
+          WHERE m.workspace_id=f.workspace_id AND m.user_id IN (a.owner_id,t.originator_user_id,$5)
+            AND GREATEST(m.created_at,pm.created_at)>t.dispatched_at
+      )
+)
+`
+
+type IsLatestTeamBoardTurnParams struct {
+	AgentID     pgtype.UUID `json:"agent_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Candidate   pgtype.UUID `json:"candidate"`
+	ProjectID   pgtype.UUID `json:"project_id"`
+	Requester   pgtype.UUID `json:"requester"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+}
+
+// A completed turn without a session must still displace older checkouts.
+// Never search past a more recent attempt that actually ran.
+func (q *Queries) IsLatestTeamBoardTurn(ctx context.Context, arg IsLatestTeamBoardTurnParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isLatestTeamBoardTurn,
+		arg.AgentID,
+		arg.WorkspaceID,
+		arg.Candidate,
+		arg.ProjectID,
+		arg.Requester,
+		arg.IssueID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const latestTeamFallbackChatTurn = `-- name: LatestTeamFallbackChatTurn :one
 SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing,
     COALESCE(t.context->>'chat_project_id','')::text AS project_id,
@@ -875,17 +925,24 @@ func (q *Queries) SetTeamFallbackReleaseGrant(ctx context.Context, arg SetTeamFa
 
 const setTeamTaskFallback = `-- name: SetTeamTaskFallback :one
 WITH selected AS (
-    UPDATE team_task_fallback f SET row_index = $4, waiting = $5, retries = $6, reason = $7,
-        quota_wait = COALESCE($8::jsonb, '{}'::jsonb)
-    WHERE f.task_id = $9 AND f.agent_id = $3 AND f.workspace_id = $10
+    UPDATE team_task_fallback f SET row_index = $5, waiting = $6, retries = $7, reason = $8,
+        quota_wait = COALESCE($9::jsonb, '{}'::jsonb)
+    WHERE f.task_id = $10 AND f.agent_id = $4 AND f.workspace_id = $3
     RETURNING f.task_id
 )
 UPDATE agent_task_queue q SET runtime_id = $1,
     context=(CASE WHEN jsonb_typeof(q.context)='object' THEN q.context ELSE '{}'::jsonb END) || '{"team_fallback":true}'::jsonb,
     session_id=CASE WHEN $2::boolean THEN NULL ELSE q.session_id END,
     work_dir=CASE WHEN $2::boolean THEN NULL ELSE q.work_dir END,
-    force_fresh_session=q.force_fresh_session OR $2::boolean
-WHERE q.id IN (SELECT task_id FROM selected) AND q.agent_id = $3
+    -- A new board request can land on the same backup as its predecessor.
+    -- Clear copied paths, but let claim verify that specific checkout.
+    force_fresh_session=q.force_fresh_session OR ($2::boolean AND (
+        q.retry_of_task_id IS NOT NULL OR q.rerun_of_task_id IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM issue i JOIN project_resource r ON r.project_id=i.project_id AND r.workspace_id=i.workspace_id
+            WHERE i.id=q.issue_id AND i.workspace_id = $3 AND r.resource_type='github_repo'
+        )
+    ))
+WHERE q.id IN (SELECT task_id FROM selected) AND q.agent_id = $4
   AND q.status IN ('queued','deferred') AND q.started_at IS NULL
   AND lock_task_owner_rows(q.agent_id, q.issue_id, $1)
 RETURNING q.id, q.agent_id, q.issue_id, q.status, q.priority, q.dispatched_at, q.started_at, q.completed_at, q.result, q.error, q.created_at, q.context, q.runtime_id, q.session_id, q.work_dir, q.trigger_comment_id, q.chat_session_id, q.autopilot_run_id, q.attempt, q.max_attempts, q.parent_task_id, q.failure_reason, q.trigger_summary, q.force_fresh_session, q.is_leader_task, q.wait_reason, q.initiator_user_id, q.handoff_note, q.prepare_lease_expires_at, q.squad_id, q.runtime_mcp_overlay, q.escalation_for_task_id, q.fire_at, q.originator_user_id, q.runtime_connected_apps, q.coalesced_comment_ids, q.delivered_comment_ids, q.chat_input_task_id, q.chat_finalize_deferred_at, q.originator_source, q.delegated_from_task_id, q.retry_of_task_id, q.rerun_of_task_id, q.rule_version_id, q.trigger_evidence_kind, q.trigger_evidence_ref_id, q.accountable_user_id, q.session_rollout_missing, q.retired_session_id, q.quick_actions_disabled, q.regenerate_quick_actions_for, q.branch_name, q.durable_work_dir, q.channel_context_revision, q.comment_thread_id, q.cancelled_by_type, q.cancelled_by_id, q.cancelled_by_name, q.issue_snapshot, q.workflow_step, q.usage_squad_id, q.doc_id, q.doc_thread_id, q.doc_comment_id, q.transcript_purged_at, q.transcript_purged_by, q.first_dispatched_at
@@ -894,6 +951,7 @@ RETURNING q.id, q.agent_id, q.issue_id, q.status, q.priority, q.dispatched_at, q
 type SetTeamTaskFallbackParams struct {
 	RuntimeID   pgtype.UUID `json:"runtime_id"`
 	Fresh       bool        `json:"fresh"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
 	AgentID     pgtype.UUID `json:"agent_id"`
 	RowIndex    int32       `json:"row_index"`
 	Waiting     bool        `json:"waiting"`
@@ -901,13 +959,13 @@ type SetTeamTaskFallbackParams struct {
 	Reason      string      `json:"reason"`
 	QuotaWait   []byte      `json:"quota_wait"`
 	TaskID      pgtype.UUID `json:"task_id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
 
 func (q *Queries) SetTeamTaskFallback(ctx context.Context, arg SetTeamTaskFallbackParams) (AgentTaskQueue, error) {
 	row := q.db.QueryRow(ctx, setTeamTaskFallback,
 		arg.RuntimeID,
 		arg.Fresh,
+		arg.WorkspaceID,
 		arg.AgentID,
 		arg.RowIndex,
 		arg.Waiting,
@@ -915,7 +973,6 @@ func (q *Queries) SetTeamTaskFallback(ctx context.Context, arg SetTeamTaskFallba
 		arg.Reason,
 		arg.QuotaWait,
 		arg.TaskID,
-		arg.WorkspaceID,
 	)
 	var i AgentTaskQueue
 	err := row.Scan(
