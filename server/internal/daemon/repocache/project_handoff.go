@@ -251,37 +251,66 @@ func NewProjectEditor(bare, dir string, work *protocol.ProjectHandoff, allowCrea
 	return &ProjectEditor{allowCreate: allowCreate, bare: bare, dir: dir, expected: protocol.ProjectHandoff{Checkout: work.Checkout, Files: slices.Clone(work.Files)}}
 }
 
-func (e *ProjectEditor) Write(ctx context.Context, path string, content []byte) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed || ctx.Err() != nil || !filepath.IsAbs(path) || len(content) > protocol.MaxProjectEditBytes {
-		return errProjectHandoff
+// Only the original Git blob or the exact last mediated edit can be read
+// or replaced. In particular, local build output is never project input.
+func (e *ProjectEditor) current(ctx context.Context, path string, allowCreate bool) (*os.Root, protocol.ProjectEdit, int, error) {
+	var empty protocol.ProjectEdit
+	if e.closed || ctx.Err() != nil || !filepath.IsAbs(path) {
+		return nil, empty, -1, errProjectHandoff
 	}
 	rel, err := filepath.Rel(e.dir, path)
 	if err != nil || !filepath.IsLocal(rel) {
+		return nil, empty, -1, errProjectHandoff
+	}
+	name := filepath.ToSlash(rel)
+	files := e.expected.Files
+	index := slices.IndexFunc(files, func(file protocol.ProjectEdit) bool { return file.Path == name })
+	created := index >= 0 && files[index].Created
+	root, err := openProjectCheckout(ctx, e.bare, e.dir, e.expected.Checkout)
+	if err != nil {
+		return nil, empty, -1, err
+	}
+	old, err := projectFile(ctx, root, e.bare, e.expected.Checkout.Base(), name, created || allowCreate, created)
+	if allowCreate && index < 0 && old.Created && errors.Is(err, os.ErrNotExist) {
+		return root, old, index, nil
+	}
+	if err != nil || (index >= 0 && !bytes.Equal(old.Content, files[index].Content)) || (index < 0 && !originalBlob(old)) {
+		root.Close()
+		return nil, empty, -1, errProjectHandoff
+	}
+	return root, old, index, nil
+}
+
+func (e *ProjectEditor) Read(ctx context.Context, path string) ([]byte, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	root, file, _, err := e.current(ctx, path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if !(&protocol.ProjectHandoff{Checkout: e.expected.Checkout, Files: []protocol.ProjectEdit{file}}).Valid() {
+		return nil, errProjectHandoff
+	}
+	return file.Content, nil
+}
+
+func (e *ProjectEditor) Write(ctx context.Context, path string, content []byte) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(content) > protocol.MaxProjectEditBytes {
 		return errProjectHandoff
 	}
-	root, err := openProjectCheckout(ctx, e.bare, e.dir, e.expected.Checkout)
+	root, old, index, err := e.current(ctx, path, e.allowCreate)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	name := filepath.ToSlash(rel)
+	create := old.Created && index < 0
 	next := e.expected
 	next.Files = slices.Clone(next.Files)
-	index := slices.IndexFunc(next.Files, func(file protocol.ProjectEdit) bool { return file.Path == name })
-	old, err := projectFile(ctx, root, e.bare, e.expected.Checkout.Base(), name, e.allowCreate, index >= 0 && next.Files[index].Created)
-	create := errors.Is(err, os.ErrNotExist) && index < 0 && old.Created
-	if err != nil && !create {
-		return errProjectHandoff
-	}
 	if index >= 0 {
-		if !bytes.Equal(old.Content, next.Files[index].Content) {
-			return errProjectHandoff
-		}
 		next.Files = slices.Delete(next.Files, index, index+1)
-	} else if !create && !originalBlob(old) {
-		return errProjectHandoff
 	}
 	old.Content = bytes.Clone(content)
 	if !(&protocol.ProjectHandoff{Checkout: next.Checkout, Files: []protocol.ProjectEdit{old}}).Valid() {

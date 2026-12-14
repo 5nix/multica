@@ -279,7 +279,7 @@ type TaskFailRequest struct {
 	// A known unresumable session must also be retired for subsequent tasks.
 	RetiredSessionID string `json:"retired_session_id,omitempty"`
 	// Older daemons and incomplete transcripts leave this proof unset.
-	// V2 project edits are brokered separately and checked against the checkout.
+	// Project text reads and edits are mediated and verified against the pinned checkout.
 	// Any other tool activity must leave this false.
 	NoToolCallsStarted bool                  `json:"no_tool_calls_started,omitempty"`
 	ExecutionRelease   *TaskExecutionRelease `json:"execution_release,omitempty"`

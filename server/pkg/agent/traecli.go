@@ -233,21 +233,8 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 				continue
 			}
 			if streamingCurrentTurn.Load() {
-				if opts.WriteProjectText != nil && string(frame["method"]) == `"fs/write_text_file"` && frame["id"] != nil {
-					var req struct {
-						Session string  `json:"sessionId"`
-						Path    string  `json:"path"`
-						Content *string `json:"content"`
-					}
-					reply := map[string]any{"jsonrpc": "2.0", "id": frame["id"]}
-					if !history.sawResponse && json.Unmarshal(frame["params"], &req) == nil && req.Session == c.sessionID && req.Session != "" &&
-						req.Content != nil && opts.WriteProjectText(runCtx, req.Path, []byte(*req.Content)) == nil {
-						reply["result"] = struct{}{}
-					} else {
-						history.uncertain = true
-						reply["error"] = map[string]any{"code": -32602, "message": "Project edit denied"}
-					}
-					c.writeAgentRequestResponse("fs/write_text_file", reply)
+				if reply, method := history.projectRequest(runCtx, &opts, c.sessionID, frame); reply != nil {
+					c.writeAgentRequestResponse(method, reply)
 					continue
 				}
 				history.observe(c.sessionID, frame)
@@ -280,8 +267,8 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		effectiveModel := strings.TrimSpace(opts.Model)
 
 		capabilities := map[string]any{}
-		if opts.WriteProjectText != nil {
-			capabilities["fs"] = map[string]bool{"writeTextFile": true}
+		if opts.WriteProjectText != nil || opts.ReadProjectText != nil {
+			capabilities["fs"] = map[string]bool{"writeTextFile": opts.WriteProjectText != nil, "readTextFile": opts.ReadProjectText != nil}
 		}
 		initResult, err := c.request(runCtx, "initialize", map[string]any{
 			"protocolVersion": 1,
@@ -526,6 +513,62 @@ type traePromptHistory struct {
 	sawResponse   bool
 	singleAttempt bool
 	uncertain     bool
+}
+
+func (h *traePromptHistory) projectRequest(ctx context.Context, opts *ExecOptions, session string, frame map[string]json.RawMessage) (map[string]any, string) {
+	if frame["id"] == nil || (opts.ReadProjectText == nil && opts.WriteProjectText == nil) {
+		return nil, ""
+	}
+	var method string
+	if json.Unmarshal(frame["method"], &method) != nil {
+		return nil, ""
+	}
+	read := method == "fs/read_text_file" && opts.ReadProjectText != nil
+	write := method == "fs/write_text_file" && opts.WriteProjectText != nil
+	if !read && !write {
+		return nil, ""
+	}
+	var req struct {
+		Session string  `json:"sessionId"`
+		Path    string  `json:"path"`
+		Content *string `json:"content"`
+		Line    *int    `json:"line"`
+		Limit   *int    `json:"limit"`
+	}
+	reply := map[string]any{"jsonrpc": "2.0", "id": frame["id"]}
+	if !h.sawResponse && string(frame["id"]) != "null" && frame["result"] == nil && frame["error"] == nil &&
+		json.Unmarshal(frame["params"], &req) == nil && session != "" && req.Session == session {
+		if write {
+			if req.Content != nil && opts.WriteProjectText(ctx, req.Path, []byte(*req.Content)) == nil {
+				reply["result"] = struct{}{}
+				return reply, method
+			}
+		} else if (req.Line == nil || *req.Line > 0) && (req.Limit == nil || *req.Limit > 0) {
+			if data, err := opts.ReadProjectText(ctx, req.Path); err == nil {
+				reply["result"] = map[string]string{"content": projectTextRange(string(data), req.Line, req.Limit)}
+				return reply, method
+			}
+		}
+	}
+	h.uncertain = true
+	reply["error"] = map[string]any{"code": -32602, "message": "Project file access denied"}
+	return reply, method
+}
+
+func projectTextRange(text string, line, limit *int) string {
+	if line != nil {
+		for n := 1; n < *line && text != ""; n++ {
+			_, text, _ = strings.Cut(text, "\n")
+		}
+	}
+	if limit != nil {
+		rest := text
+		for n := 0; n < *limit && rest != ""; n++ {
+			_, rest, _ = strings.Cut(rest, "\n")
+		}
+		return text[:len(text)-len(rest)]
+	}
+	return text
 }
 
 func (h *traePromptHistory) observe(sessionID string, frame map[string]json.RawMessage) {

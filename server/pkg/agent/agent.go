@@ -25,8 +25,9 @@ type Backend interface {
 
 // ExecOptions configures a single execution.
 type ExecOptions struct {
-	// WriteProjectText mediates ACP file writes in a pinned project checkout.
-	WriteProjectText func(context.Context, string, []byte) error `json:"-"`
+	// These callbacks mediate ACP text access in a pinned project checkout.
+	ReadProjectText  func(context.Context, string) ([]byte, error) `json:"-"`
+	WriteProjectText func(context.Context, string, []byte) error   `json:"-"`
 	// SkillInvocation is set only for validated member-authored skill selections.
 	SkillInvocation *SkillInvocation
 	// EnableTaskSupplement installs provider hooks only for runs whose daemon/server
@@ -335,8 +336,8 @@ type Result struct {
 	SessionID  string
 	Usage      map[string]TokenUsage // keyed by model name
 	// NoToolCallsStarted is set only for a failed prompt whose complete native
-	// turn history was observed without a tool call. The sole filesystem
-	// exception is a successful, daemon-mediated project text write.
+	// turn history was observed without a tool call. Successful daemon-mediated
+	// project text reads and writes are the only filesystem exceptions.
 	NoToolCallsStarted bool
 	// ProcessTreeStopped requires both a reaped leader and a confirmed empty
 	// owned process group. On Unix it cannot cover descendants that leave

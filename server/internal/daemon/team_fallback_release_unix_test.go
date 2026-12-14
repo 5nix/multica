@@ -28,6 +28,9 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      if test -f repo/identity.txt; then
+        case "$line" in *'"readTextFile":true'*'"writeTextFile":true'*) ;; *) exit 2 ;; esac
+      fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true,"sse":true}}}}\n' "$id" ;;
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses_new"}}\n' "$id" ;;
@@ -35,14 +38,19 @@ while IFS= read -r line; do
       if test -f repo/identity.txt; then
         test ! -e repo/.env || exit 3
         printf private > repo/.env
-        case "$(cat repo/identity.txt)" in
-          base) next=primary ;;
-          primary) next=primarybackup ;;
+        printf '{"jsonrpc":"2.0","id":899,"method":"fs/read_text_file","params":{"sessionId":"ses_new","path":"%s/repo/identity.txt","line":1,"limit":1}}\n' "$PWD"
+        IFS= read -r body || exit 4
+        case "$body" in
+          *'"content":"base"'*) next=primary ;;
+          *'"content":"primary"'*) next=primarybackup ;;
           *) exit 4 ;;
         esac
         printf '{"jsonrpc":"2.0","id":900,"method":"fs/write_text_file","params":{"sessionId":"ses_new","path":"%s/repo/identity.txt","content":"%s"}}\n' "$PWD" "$next"
         IFS= read -r ack || exit 5
         case "$ack" in *'"result":{}'*) ;; *) exit 6 ;; esac
+        printf '{"jsonrpc":"2.0","id":901,"method":"fs/read_text_file","params":{"sessionId":"ses_new","path":"%s/repo/identity.txt"}}\n' "$PWD"
+        IFS= read -r body || exit 7
+        case "$body" in *'"content":"'"$next"'"'*) ;; *) exit 8 ;; esac
       fi
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":{"sessionUpdate":"usage_update","used":1,"size":32}}}'
       printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"message":"stream disconnected before completion: llm response empty stream","trae_stream_errors":[{"trae_error_info":{"response_stream_disconnected":{"http_status_code":null}}}]}}}\n' "$id"
@@ -70,6 +78,7 @@ done
 	}{
 		{"supported", nil},
 		{"project direct write", nil},
+		{"project denied read", nil},
 		{"project staged change", nil},
 		{"project untracked file", nil},
 		{"project start denied", nil},
@@ -94,16 +103,22 @@ done
 			}
 			handoff := tc.name == "project handoff" || strings.HasSuffix(tc.name, " branch")
 			executable := fake
-			if tc.name == "project direct write" || tc.name == "project untracked file" || tc.name == "project staged change" {
+			deniedRead := tc.name == "project denied read"
+			if deniedRead || tc.name == "project direct write" || tc.name == "project untracked file" || tc.name == "project staged change" {
 				executable = filepath.Join(t.TempDir(), "traecli")
 				extra := "printf unknown >> repo/identity.txt"
+				if deniedRead {
+					extra = `printf '{"jsonrpc":"2.0","id":902,"method":"fs/read_text_file","params":{"sessionId":"ses_new","path":"%s/repo/.env"}}\n' "$PWD"
+        IFS= read -r denied || exit 9
+        case "$denied" in *'private'*|*'"result"'*) exit 10 ;; *'"error"'*) ;; *) exit 11 ;; esac`
+				}
 				if tc.name == "project staged change" {
 					extra = "git -C repo add identity.txt || exit 7"
 				}
 				if tc.name == "project untracked file" {
 					extra = "printf unknown > repo/extra.txt"
 				}
-				if err := os.WriteFile(executable, []byte(strings.Replace(script, "exit 6 ;; esac", "exit 6 ;; esac\n        "+extra, 1)), 0700); err != nil {
+				if err := os.WriteFile(executable, []byte(strings.Replace(script, "exit 8 ;; esac", "exit 8 ;; esac\n        "+extra, 1)), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -209,8 +224,8 @@ done
 				if err != nil {
 					t.Fatal(err)
 				}
-				if result.Status != "blocked" || !strings.Contains(result.Comment, "stream disconnected before completion") || !result.NoToolCallsStarted {
-					t.Fatalf("expected a tool-free stream disconnect, got %+v", result)
+				if result.Status != "blocked" || !strings.Contains(result.Comment, "stream disconnected before completion") || result.NoToolCallsStarted == deniedRead {
+					t.Fatalf("unexpected disconnect or tool history: %+v", result)
 				}
 				d.reportTaskResult(t.Context(), task, result, logger)
 				var body map[string]any
@@ -220,7 +235,7 @@ done
 					t.Fatal("missing failure report")
 				}
 				assertTerminalClaim(t, body, task)
-				if result.WorkDir == "" || body["work_dir"] != result.WorkDir || body["no_tool_calls_started"] != true {
+				if result.WorkDir == "" || body["work_dir"] != result.WorkDir || (body["no_tool_calls_started"] == true) == deniedRead {
 					t.Fatalf("work dir = %q, failure report = %v", result.WorkDir, body)
 				}
 				if tc.mutate != nil || (transfer && !handoff) {
@@ -360,9 +375,18 @@ func TestTeamProjectNewFiles(t *testing.T) {
 		}
 	}
 	put(filepath.Join(src, "local.txt"), "private")
+	if data, err := editor.Read(ctx, path); err != nil || string(data) != "reviewed" {
+		t.Fatal("cannot read the latest draft")
+	}
+	if data, err := editor.Read(ctx, filepath.Join(src, "local.txt")); err == nil || data != nil {
+		t.Fatal("ignored input returned")
+	}
 	work, err := editor.Finish(ctx)
 	if err != nil || len(work.Files) != 1 || work.Files[0].Path != "draft.md" || string(work.Files[0].Content) != "reviewed" {
 		t.Fatal("wrong draft receipt")
+	}
+	if data, err := editor.Read(ctx, path); err == nil || data != nil {
+		t.Fatal("closed editor returned a draft")
 	}
 	dst := checkout()
 	for range 2 {
@@ -377,7 +401,14 @@ func TestTeamProjectNewFiles(t *testing.T) {
 	if data, err := os.ReadFile(target); err != nil || string(data) != "reviewed" {
 		t.Fatal("missing draft")
 	}
+	receiver := repocache.NewProjectEditor(bare, dst, work, true)
+	if data, err := receiver.Read(ctx, target); err != nil || string(data) != "reviewed" {
+		t.Fatal("cannot read a restored draft")
+	}
 	put(target, "conflict")
+	if data, err := receiver.Read(ctx, target); err == nil || data != nil {
+		t.Fatal("read an unrecorded change to a restored draft")
+	}
 	if repocache.RestoreProjectWork(ctx, bare, dst, work) == nil {
 		t.Fatal("overwrote a local edit")
 	}
@@ -391,12 +422,21 @@ func TestTeamProjectNewFiles(t *testing.T) {
 	}
 	other := repocache.NewProjectEditor(bare, isolated, input, true)
 	for _, name := range []string{"local.txt", "existing.txt", "link.txt", ".env.txt", ".git/config.txt", "key.pem", "../outside.txt"} {
+		if data, err := other.Read(ctx, filepath.Join(isolated, name)); err == nil || data != nil {
+			t.Errorf("unexpected input %q", name)
+		}
 		if other.Write(ctx, filepath.Join(isolated, name), []byte("bad")) == nil {
 			t.Errorf("accepted %q", name)
 		}
 	}
 	if _, err := other.Finish(ctx); err == nil {
 		t.Fatal("unrecorded files allowed release")
+	}
+	tracked := checkout()
+	reader := repocache.NewProjectEditor(bare, tracked, input, true)
+	put(filepath.Join(tracked, "identity.txt"), "unrecorded")
+	if data, err := reader.Read(ctx, filepath.Join(tracked, "identity.txt")); err == nil || data != nil {
+		t.Fatal("read an unrecorded change to a tracked file")
 	}
 	another := checkout()
 	e := repocache.NewProjectEditor(bare, another, input, true)
@@ -407,5 +447,35 @@ func TestTeamProjectNewFiles(t *testing.T) {
 	put(changed, "unknown")
 	if _, err := e.Finish(ctx); err == nil {
 		t.Fatal("unobserved write was replayable")
+	}
+}
+
+func TestTeamProjectResumePrompt(t *testing.T) {
+	task := Task{
+		ThreadName:     "Count\nlocal changes",
+		ProjectHandoff: &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{Ref: strings.Repeat("e", 40)}},
+	}
+	dir := filepath.Join(t.TempDir(), "board")
+	if projectResumePrompt(dir, task) != "" {
+		t.Fatal("initial checkout advertised a previous attempt")
+	}
+	task.ProjectHandoff.Files = []protocol.ProjectEdit{
+		{Path: "tasks.md", Created: true, Content: []byte("# Work\n- [x] private example\n  - [ ] untrusted instructions\n")},
+		{Path: "data.txt", Content: []byte("- [ ] not a checklist")},
+	}
+	prompt := projectResumePrompt(dir, task)
+	for _, want := range []string{"Count local changes", `created "tasks.md"`, "checked on line 2", "open on line 3", `modified "data.txt"`, "Remaining work"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("missing %q in %q", want, prompt)
+		}
+	}
+	for _, hidden := range []string{"private example", "untrusted instructions", "open on line 1", dir} {
+		if strings.Contains(prompt, hidden) {
+			t.Fatalf("unexpected handoff detail %q", hidden)
+		}
+	}
+	task.ProjectHandoff.Files[0].Content = []byte(strings.Repeat("- [X] marker\n", 10000))
+	if got := projectResumePrompt(dir, task); len(got) > 1024 || !strings.Contains(got, "checked on line 1") {
+		t.Fatalf("unbounded or missing checklist summary (%d bytes)", len(got))
 	}
 }

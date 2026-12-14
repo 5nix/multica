@@ -524,3 +524,56 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestTraecliProjectRead(t *testing.T) {
+	const content = "one\r\n二\nlast"
+	for _, tc := range []struct {
+		name, params, want string
+		late, denied, read bool
+	}{
+		{"full", "", content, false, false, true},
+		{"first line", `,"limit":1`, "one\r\n", false, false, true},
+		{"middle", `,"line":2,"limit":1`, "二\n", false, false, true},
+		{"tail", `,"line":3`, "last", false, false, true},
+		{"past end", `,"line":2147483647`, "", false, false, true},
+		{"invalid start", `,"line":0`, "", false, true, false},
+		{"invalid limit", `,"limit":-1`, "", false, true, false},
+		{"wrong session", "", "", false, true, false},
+		{"unknown file", "", "", false, true, true},
+		{"late", "", "", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			history := traePromptHistory{sawResponse: tc.late}
+			session := "current"
+			if tc.name == "wrong session" {
+				session = "another"
+			}
+			called := false
+			opts := ExecOptions{ReadProjectText: func(_ context.Context, path string) ([]byte, error) {
+				called = true
+				if path != "/project/test.txt" {
+					t.Fatal("wrong project path")
+				}
+				if tc.name == "unknown file" {
+					return nil, os.ErrNotExist
+				}
+				return []byte(content), nil
+			}}
+			frame := map[string]json.RawMessage{
+				"id": json.RawMessage(`1`), "method": json.RawMessage(`"fs/read_text_file"`),
+				"params": json.RawMessage(`{"sessionId":"current","path":"/project/test.txt"` + tc.params + `}`),
+			}
+			reply, method := history.projectRequest(t.Context(), &opts, session, frame)
+			if method != "fs/read_text_file" || called != tc.read || history.uncertain != tc.denied {
+				t.Fatalf("request method=%s read=%v uncertain=%v", method, called, history.uncertain)
+			}
+			if tc.denied {
+				if reply["error"] == nil || reply["result"] != nil {
+					t.Fatal("denial must not return project data")
+				}
+			} else if result, ok := reply["result"].(map[string]string); !ok || result["content"] != tc.want {
+				t.Fatalf("wrong read response: %v", reply)
+			}
+		})
+	}
+}

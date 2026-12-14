@@ -10149,6 +10149,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// fields or ambient process environment. Register only for the provider
 	// execution window and always remove the credential afterwards.
 	if projectEditor != nil {
+		execOpts.ReadProjectText = projectEditor.Read
 		execOpts.WriteProjectText = projectEditor.Write
 	}
 	d.registerActiveRepoCheckoutTask(agentToken, activeRepoCheckoutTask{
