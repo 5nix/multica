@@ -107,8 +107,18 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 
 	// A slow child must stop receiving new grants as soon as its parent
 	// withdraws, even when the child has not yet returned.
-	unwatch := context.AfterFunc(parent, run.invalidate)
-	defer unwatch()
+	invalidated := make(chan struct{})
+	unwatch := context.AfterFunc(parent, func() {
+		defer close(invalidated)
+		run.invalidate()
+	})
+	// AfterFunc's stop only prevents a callback that has not started. Join an
+	// in-flight invalidation before closing the handle and releasing its slot.
+	defer func() {
+		if !unwatch() {
+			<-invalidated
+		}
+	}()
 	inputs := &resourceRead{ctx: ctx, run: run, files: make(map[string]string), repos: make(map[repoChoice]*repoConsent)}
 	session := &PersonalSession{ctx: ctx, run: run, operation: new(sync.Mutex), inputs: inputs}
 	done := make(chan struct{})

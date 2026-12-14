@@ -130,13 +130,13 @@ func (g *Gate) Serve(parent context.Context, conn net.Conn, run func(context.Con
 		finished := false
 		for {
 			f, err := readFrame(reader, maxRequestFrame)
-			if err != nil || !validRequest(f) || (finished && f.Op != "proof") {
+			if err != nil || !validRequest(f) || (finished && f.Op != "proof" && f.Op != "decline") {
 				cancel()
 				return
 			}
 			queue := ch.requests
 			switch f.Op {
-			case "proof":
+			case "proof", "decline":
 				queue = ch.replies
 			case "file", "repo", "template", "check", "finish", "abort":
 			default:
@@ -174,18 +174,22 @@ func (ch *Channel) StopAndWait() bool {
 	case <-ch.joined:
 		return true
 	case <-ch.disconnected:
-		return false
 	default:
+		if ch.sendTerminal("stop") == nil {
+			select {
+			case <-ch.joined:
+				return true
+			case <-ch.disconnected:
+			case <-time.After(4 * time.Second):
+			}
+		}
 	}
-	if ch.sendTerminal("stop") != nil {
-		return false
-	}
+	// The reader closes joined before disconnected. Either may win a
+	// select when the peer closes immediately after a complete receipt.
 	select {
 	case <-ch.joined:
 		return true
-	case <-ch.disconnected:
-		return false
-	case <-time.After(4 * time.Second):
+	default:
 		return false
 	}
 }
@@ -200,12 +204,23 @@ func (ch *Channel) sendTerminal(op string) error {
 }
 
 func (ch *Channel) Send(f Frame) error {
+	_, err := ch.send(f)
+	return err
+}
+
+// Admit distinguishes a cancelled admission before the first write from
+// a possible delivery. The latter requires a confirmed supervisor exit.
+func (ch *Channel) Admit() (attempted bool, err error) {
+	return ch.send(Frame{Op: "ready"})
+}
+
+func (ch *Channel) send(f Frame) (bool, error) {
 	ch.write.Lock()
 	defer ch.write.Unlock()
 	if ch.ctx.Err() != nil || ch.conn.SetWriteDeadline(time.Now().Add(4*time.Second)) != nil {
-		return errProof
+		return false, errProof
 	}
-	return WriteFrame(ch.conn, f)
+	return true, WriteFrame(ch.conn, f)
 }
 
 func (ch *Channel) Next(ctx context.Context) (Frame, error) {
@@ -235,7 +250,7 @@ func (ch *Channel) Prove(ctx context.Context, c Claim, n [32]byte) ([]byte, erro
 	case f := <-ch.replies:
 		g := ch.gate
 		e, ok := g.entries[c.Runtime]
-		if !ok || !bytes.Equal(f.Nonce, n[:]) ||
+		if !ok || f.Op != "proof" || !bytes.Equal(f.Nonce, n[:]) ||
 			!ed25519.Verify(e.Isolation, transcript(WitnessEnvironment(g.environment, ch.version), c, n), f.Witness) ||
 			!ed25519.Verify(e.Machine, transcript(g.environment, c, n), f.Proof) {
 			return nil, errProof

@@ -139,11 +139,18 @@ func (s *controllerSession) exchange(conn net.Conn, incoming <-chan Frame, claim
 		return err
 	}
 	expected := "challenge"
+	declined, pending := false, false
 	for {
 		select {
 		case <-s.ctx.Done():
 			return context.Cause(s.ctx)
 		case req := <-s.requests:
+			if declined {
+				if req.Op != "abort" && req.Op != "finish" {
+					continue
+				}
+				req.Op = "abort"
+			}
 			if expected != "" || s.ctx.Err() != nil {
 				return errController
 			}
@@ -160,6 +167,11 @@ func (s *controllerSession) exchange(conn net.Conn, incoming <-chan Frame, claim
 				(f.Op != "challenge" && len(f.Nonce) != 0) || (f.Op != "data" && len(f.Data) != 0) || len(f.Data) > 1<<20 {
 				return errController
 			}
+			// A reply already in flight at refusal belongs to the cancelled read.
+			if pending && (f.Op == "data" || f.Op == "denied") {
+				pending = false
+				continue
+			}
 			if f.Op == "stop" && (expected == "" || expected == "data" || expected == "ok") {
 				s.stopUse()
 				if expected != "ok" {
@@ -168,13 +180,34 @@ func (s *controllerSession) exchange(conn net.Conn, incoming <-chan Frame, claim
 				continue
 			}
 			if f.Op == "challenge" && expected != "ready" {
-				if err := answerControllerChallenge(s.ctx, conn, claim, f, machine, isolation); err != nil {
+				if declined || len(f.Nonce) != 32 || [32]byte(f.Nonce) == [32]byte{} {
+					return errProof
+				}
+				reply, err := answerControllerChallenge(s.ctx, claim, f, machine, isolation)
+				if err != nil {
+					if expected == "challenge" || s.ctx.Err() != nil {
+						return err
+					}
+					// A normal worker exit can race renewal. Stop all reads, explicitly
+					// refuse the challenge, and keep the connection for the join receipt.
+					declined = true
+					s.stopUse()
+					if expected == "data" {
+						pending = true
+						expected = ""
+					}
+					reply = Frame{Op: "decline"}
+				}
+				if err := WriteFrame(conn, reply); err != nil {
 					return err
 				}
 				if expected == "challenge" {
 					expected = "ready"
 				}
 				continue
+			}
+			if declined && f.Op == "ok" {
+				return errController
 			}
 			if f.Op != expected && !(expected == "ok" && f.Op == "refused") && !(expected == "data" && f.Op == "denied") {
 				return errController
@@ -192,10 +225,7 @@ func (s *controllerSession) exchange(conn net.Conn, incoming <-chan Frame, claim
 	}
 }
 
-func answerControllerChallenge(ctx context.Context, conn net.Conn, c Claim, f Frame, machine, isolation Prover) error {
-	if len(f.Nonce) != 32 || [32]byte(f.Nonce) == [32]byte{} {
-		return errProof
-	}
+func answerControllerChallenge(ctx context.Context, c Claim, f Frame, machine, isolation Prover) (Frame, error) {
 	ctx, cancel := context.WithTimeout(ctx, proofLifetime)
 	defer cancel()
 	sign := func(prove Prover) ([]byte, error) {
@@ -213,13 +243,13 @@ func answerControllerChallenge(ctx context.Context, conn net.Conn, c Claim, f Fr
 	}
 	proof, err := sign(machine)
 	if err != nil {
-		return err
+		return Frame{}, err
 	}
 	witness, err := sign(isolation)
 	if err != nil {
-		return err
+		return Frame{}, err
 	}
-	return WriteFrame(conn, Frame{Op: "proof", Nonce: f.Nonce, Proof: proof, Witness: witness})
+	return Frame{Op: "proof", Nonce: f.Nonce, Proof: proof, Witness: witness}, nil
 }
 
 func (c *ControllerClient) ReadFile(ctx context.Context, id string) ([]byte, error) {

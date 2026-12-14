@@ -52,7 +52,10 @@ func servePersonalInputs(ctx context.Context, ch *teammanaged.Channel, s *Person
 			result = teamfiles.ErrDenied
 		}
 	}()
-	if ch.Send(teammanaged.Frame{Op: "ready"}) != nil {
+	if attempted, err := ch.Admit(); err != nil {
+		if !attempted {
+			return teamfiles.ErrDenied
+		}
 		return errControllerLost
 	}
 	remaining := 1 << 20
