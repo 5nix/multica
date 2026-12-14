@@ -719,7 +719,15 @@ function refreshProjectAccess(qc: QueryClient, wsId: string): void {
   // Invalidation alone reuses an unfinished first load, which may predate
   // the membership change. Keep mounted data while checking access again.
   for (const queryKey of [projectKeys.all(wsId), issueKeys.all(wsId)]) {
-    void qc.cancelQueries({ queryKey, predicate: (query) => query.state.data === undefined });
+    void qc.cancelQueries({ queryKey, predicate: (query) => query.state.data === undefined || !query.isActive() });
+    // Inactive details will not refetch. A later route can seed itself from
+    // either issue reference, so discard both without restoring initialData.
+    for (const query of qc.getQueryCache().findAll({ queryKey, type: "inactive" })) {
+      const kind = query.queryKey[2];
+      if (query.state.data !== undefined && (kind === "detail" || kind === "identifier")) {
+        query.setState({ data: undefined, dataUpdatedAt: 0, status: "pending", error: null });
+      }
+    }
     void qc.invalidateQueries({ queryKey });
   }
   void qc.invalidateQueries({ queryKey: issueWorkflowKeys.all(wsId) });

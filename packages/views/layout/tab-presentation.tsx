@@ -33,6 +33,7 @@ import {
   archivedInboxPagesOptions,
   archivedInboxLookupOptions,
 } from "@multica/core/inbox/queries";
+import { useInboxSelectionStore } from "@multica/core/inbox/selection-store";
 import { useInboxFilters } from "@multica/core/inbox/filter-store";
 import { cn } from "@multica/ui/lib/utils";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -95,6 +96,9 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
   // selection is the snoozed issue itself.
   const inboxList = useQuery({ ...inboxListOptions(wsId), enabled: false }).data;
   const inboxFilters = useInboxFilters(wsId);
+  const accessRefreshed = useInboxSelectionStore(
+    (state) => subject.kind === "inbox" && !!state.accessVersionByWorkspace[wsId],
+  );
   const archivedPages = useInfiniteQuery({ ...archivedInboxPagesOptions(wsId, inboxFilters), enabled: false }).data;
   const archivedLookup = useQuery({
     ...archivedInboxLookupOptions(wsId, subject.kind === "inbox" ? subject.selectedKey ?? "" : ""),
@@ -227,7 +231,8 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
       }
       break;
     case "inbox":
-      data.unavailable = notFound;
+      // A persisted label can describe a notification no longer in scope.
+      data.unavailable = notFound || (accessRefreshed && !inboxItem && !issue);
       if (issue) {
         // Issue-backed selection — answered by the issue cache alone.
         data.inboxSelection = {

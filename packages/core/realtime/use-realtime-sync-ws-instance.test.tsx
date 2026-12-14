@@ -467,6 +467,11 @@ describe("useRealtimeSync — ws instance change", () => {
       } as unknown as ApiClient);
       const related = [projectKeys.list("ws-1"), issueKeys.list("ws-1"), inboxKeys.list("ws-1")];
       for (const key of related) qc.setQueryData(key, []);
+      const idleKeys = [
+        issueKeys.detail("ws-1", "cached"), issueKeys.detail("ws-1", "TEST-7"),
+        issueKeys.identifier("ws-1", "TEST-7"), projectKeys.detail("ws-1", "cached"),
+      ];
+      for (const key of idleKeys) qc.setQueryData(key, { id: "cached", title: "Old title" });
       const cachedRun = autopilotKeys.run("ws-1", "shared", "old");
       qc.setQueryData(cachedRun, { trigger_payload: { message: "old" } });
       const otherWorkspace = autopilotKeys.detail("ws-2", "shared");
@@ -490,6 +495,7 @@ describe("useRealtimeSync — ws instance change", () => {
       expect(result.current.runs ?? []).toEqual([]);
       expect(result.current.other?.autopilot.id).toBe("other");
       expect(qc.getQueryData(cachedRun)).toBeUndefined();
+      for (const key of idleKeys) expect(qc.getQueryData(key)).toBeUndefined();
       for (const key of related) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
       expect(qc.getQueryData(otherWorkspace)).toEqual({ autopilot: visible });
       expect(qc.getQueryState(otherWorkspace)?.isInvalidated).toBe(false);

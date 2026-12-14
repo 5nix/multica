@@ -1,3 +1,4 @@
+import { onInboxAccessChanged } from "@multica/core/inbox/ws-updaters";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { ReactNode } from "react";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
@@ -556,6 +557,15 @@ describe("useTabPresentation — restored issue tabs", () => {
     expect(getIssue).toHaveBeenCalledTimes(1);
   });
 
+  it("does not reuse the saved title after the first request is refused", async () => {
+    getIssue.mockRejectedValue(new ApiError("Not found", 404, "Not Found"));
+    const { result } = renderHook(
+      () => useTabPresentation(`/acme/issues/${issue.id}`, "Saved", { fetch: true }), { wrapper },
+    );
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Issue", titleResolved: true }));
+    expect(getIssue).toHaveBeenCalledTimes(1);
+  });
+
   it.each([issue.id, issue.identifier])("forgets the denied issue and both cached routes for %s", async (id) => {
     const { result } = renderHook(() => useTabPresentation(`/acme/issues/${id}`, "Saved", { fetch: true }), { wrapper });
     await waitFor(() => expect(result.current.title).toBe("MUL-7: Restore tabs"));
@@ -593,6 +603,16 @@ describe("useTabPresentation — restored issue tabs", () => {
     getProject.mockResolvedValue({ id: "p1", title: "Rejoined" });
     await refresh();
     await waitFor(() => expect(result.current.title).toBe("Rejoined"));
+  });
+
+  it("discards the saved notification title while a new access check has no matching row", async () => {
+    seed(qc);
+    const { result } = renderHook(() => useTabPresentation("/acme/inbox?issue=n2", "Saved"), { wrapper });
+    expect(result.current.title).toBe("Quick create failed");
+    await act(async () => { await onInboxAccessChanged(qc, "ws1"); });
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Inbox", titleResolved: true }));
+    act(() => seed(qc));
+    await waitFor(() => expect(result.current.title).toBe("Quick create failed"));
   });
 
   it("refreshes a background tab after reconnect invalidation", async () => {
