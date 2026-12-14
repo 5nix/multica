@@ -416,6 +416,8 @@ function AccessChoice({
           value={value}
           checked={selected}
           disabled={disabled}
+          // Clicking a checked radio expresses a bulk choice without firing change.
+          onClick={selected ? onSelect : undefined}
           onChange={onSelect}
           className="mt-2 size-4 shrink-0 accent-foreground"
         />
