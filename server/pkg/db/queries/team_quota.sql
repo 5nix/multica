@@ -1,13 +1,12 @@
--- name: GetTeamQuotaProbe :one
-SELECT * FROM team_quota_probe WHERE workspace_id=$1 AND runtime_id=$2;
-
 -- name: ListTeamQuotaProbes :many
 -- Registration still needs a current runtime owner before the first sample.
 SELECT r.id AS runtime_id, r.owner_id, r.provider,
+    COALESCE(l.generation, 0)::bigint AS login_generation,
     COALESCE(p.generation, 0)::bigint AS generation, p.binding_hash, p.samples,
     COALESCE(p.owner_id = r.owner_id, false)::boolean AS owner_matches
 FROM agent_runtime r
 LEFT JOIN team_quota_probe p ON p.runtime_id = r.id AND p.workspace_id = r.workspace_id
+LEFT JOIN team_runtime_login l ON l.runtime_id = r.id AND l.workspace_id = r.workspace_id
 WHERE r.workspace_id=$1 AND r.id = ANY(@runtime_ids::uuid[]);
 
 -- name: SaveTeamQuotaProbe :exec

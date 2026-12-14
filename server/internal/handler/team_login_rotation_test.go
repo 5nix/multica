@@ -87,3 +87,37 @@ func TestTeamLoginBeforeQuotaRotation(t *testing.T) {
 	login(next, 204)
 	next.check(t, current)
 }
+
+// Before the two collectors shared a fence a login could advance on its own.
+func TestTeamLoginExistingRotation(t *testing.T) {
+	for _, withProbe := range []bool{true, false} {
+		name := "missing probe"
+		if withProbe {
+			name = "older probe"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newSharedQuota(t)
+			f.binding.LoginOwnerID = parseUUID(testUserID)
+			useSharedQuota(f.registry(t))
+			if withProbe {
+				f.put(t, 204, f.report(3*time.Minute, 80))
+			}
+			next := f
+			next.binding.Generation++
+			next.binding.Since = f.now.Add(-time.Minute)
+			next.token = uuid.NewString()
+			next.binding.Alias = "Current " + uuid.NewString()
+			dbfx.Cleanup(t, "DELETE FROM team_runtime_login WHERE runtime_id=$1", f.primary.RuntimeID)
+			dbfx.Exec(t, `INSERT INTO team_runtime_login(workspace_id,runtime_id,owner_id,provider,generation,observed_at,expired)
+              VALUES($1,$2,$3,$4,$5,$6,false)`, testWorkspaceID, f.primary.RuntimeID, testUserID, next.binding.Provider, next.binding.Generation, f.now.Add(-10*time.Second))
+			if len(sharedQuotaSummary(t, testWorkspaceID)) != 0 {
+				t.Error("stale reader exposed the previous registration")
+			}
+			f.put(t, 400, f.report(2*time.Minute, 90))
+			useSharedQuota(next.registry(t))
+			current := next.report(time.Second, 40)
+			next.put(t, 204, current)
+			next.check(t, current)
+		})
+	}
+}

@@ -17,15 +17,22 @@ var ErrQuotaBinding = errors.New("quota subscription binding changed")
 
 // Both collectors use the same binding fence while holding the runtime lock.
 // A login can arrive before the first quota window of a new generation.
-func quotaBindingProbe(ctx context.Context, q *db.Queries, b teamquota.Binding, owner pgtype.UUID) (db.TeamQuotaProbe, error) {
-	prior, err := q.GetTeamQuotaProbe(ctx, db.GetTeamQuotaProbeParams{WorkspaceID: b.WorkspaceID, RuntimeID: b.RuntimeID})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return prior, err
+func quotaBindingProbe(ctx context.Context, q *db.Queries, b teamquota.Binding, owner pgtype.UUID) (db.ListTeamQuotaProbesRow, error) {
+	rows, err := q.ListTeamQuotaProbes(ctx, db.ListTeamQuotaProbesParams{WorkspaceID: b.WorkspaceID, RuntimeIds: []pgtype.UUID{b.RuntimeID}})
+	if err != nil {
+		return db.ListTeamQuotaProbesRow{}, err
 	}
-	if prior.Generation > b.Generation || (prior.Generation == b.Generation && (prior.OwnerID != owner || !bytes.Equal(prior.BindingHash, b.Fingerprint[:]))) {
-		return prior, ErrQuotaBinding
+	if len(rows) != 1 || rows[0].OwnerID != owner || !quotaBindingCurrent(rows[0], b) {
+		return db.ListTeamQuotaProbesRow{}, ErrQuotaBinding
 	}
-	return prior, nil
+	return rows[0], nil
+}
+
+// Existing login reports may be newer than the last quota probe, or
+// predate the first one. Neither path may reuse the old registration.
+func quotaBindingCurrent(row db.ListTeamQuotaProbesRow, b teamquota.Binding) bool {
+	return row.LoginGeneration <= b.Generation && (row.Generation < b.Generation ||
+		(row.Generation == b.Generation && row.OwnerMatches && bytes.Equal(row.BindingHash, b.Fingerprint[:])))
 }
 
 // SaveTeamQuota runs inside a single transaction. Serialize on existing
@@ -83,17 +90,13 @@ func TeamQuotaView(ctx context.Context, q *db.Queries, r *teamquota.Registry, ws
 	var conflicts []teamquota.Binding
 	for _, b := range bindings {
 		row, ok := byID[b.RuntimeID]
-		if !ok || !row.OwnerID.Valid || row.Provider != b.Provider ||
+		if !ok || !row.OwnerID.Valid || row.Provider != b.Provider || !quotaBindingCurrent(row, b) ||
 			(b.LoginOwnerID.Valid && row.OwnerID != b.LoginOwnerID) {
 			conflicts = append(conflicts, b)
 			continue
 		}
 		b.SnapshotOwner = row.OwnerID
-		if row.Generation >= b.Generation {
-			if row.Generation != b.Generation || !row.OwnerMatches || !bytes.Equal(row.BindingHash, b.Fingerprint[:]) {
-				conflicts = append(conflicts, b)
-				continue
-			}
+		if row.Generation == b.Generation {
 			if err := b.MergePrior(row.Samples); err != nil {
 				return nil, err
 			}
