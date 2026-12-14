@@ -42,6 +42,7 @@ export class LocalSearchIndexClient {
   private target: IndexTarget | null = null;
   private serving = false;
   private nextId = 1;
+  private pendingValidation: number | null = null;
   private readonly searches = new Map<number, (result: SearchIssuesResponse | SearchProjectsResponse | null) => void>();
   private readonly wipes = new Map<number, () => void>();
 
@@ -77,6 +78,16 @@ export class LocalSearchIndexClient {
   /** Something changed on the server; catch up soon. */
   poke(): void {
     if (this.target) this.channel?.post({ type: "poke" });
+  }
+
+  /** Stop using the copy synchronously, even if the worker has replies queued. */
+  revalidate(): void {
+    if (!this.target || !this.channel) return;
+    this.serving = false;
+    for (const resolve of this.searches.values()) resolve(null);
+    this.searches.clear();
+    this.pendingValidation = this.nextId++;
+    this.channel.post({ type: "revalidate", id: this.pendingValidation });
   }
 
   /** Whether the attached workspace can currently be searched locally. */
@@ -210,7 +221,11 @@ export class LocalSearchIndexClient {
       case "hello":
         this.helloReceived = true;
         return;
+      case "revalidating":
+        if (this.pendingValidation === message.id) this.pendingValidation = null;
+        return;
       case "serving":
+        if (this.pendingValidation !== null) return;
         if (this.target && indexTargetKey(this.target) === message.key) this.serving = message.serving;
         return;
       case "search-result":

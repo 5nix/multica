@@ -191,3 +191,23 @@ describe("LocalSearchIndexClient", () => {
     expect(deleteSearchIndexDatabases).not.toHaveBeenCalled();
   });
 });
+
+it("blocks late local results and queued serving messages until the worker handles the latest refresh", async () => {
+  const worker = fakeChannel();
+  const client = new LocalSearchIndexClient(fakeApi, () => worker.channel);
+  client.attach(target);
+  worker.deliver({ type: "hello" });
+  const ready = { type: "serving", key: "user:ws", serving: true } as const;
+  worker.deliver(ready);
+  const pending = client.searchIssues({ q: "needle" });
+  client.revalidate();
+  client.revalidate();
+  worker.deliver({ type: "search-result", id: 1, result: { issues: [] } });
+  expect(await pending).toBeNull();
+  worker.deliver({ type: "revalidating", id: 2 });
+  worker.deliver(ready);
+  expect(client.isServing()).toBe(false);
+  worker.deliver({ type: "revalidating", id: 3 });
+  worker.deliver(ready);
+  expect(client.isServing()).toBe(true);
+});

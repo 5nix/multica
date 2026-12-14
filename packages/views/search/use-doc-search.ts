@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import type { SearchDocResult } from "@multica/core/types";
-import { searchDocs } from "@multica/core/search-index";
+import { useCurrentWorkspace } from "@multica/core/paths";
+import { searchDocs, useSearchAccessRevision } from "@multica/core/search-index";
 
 /** Doc hits from the server, with the query they answer. */
 export interface DocSearchResults {
@@ -20,22 +21,23 @@ export const DOC_SEARCH_DEBOUNCE_MS = 300;
 
 /** Server doc search for the palette. An empty or disabled query clears it. */
 export function useDocSearch(query: string, enabled: boolean): DocSearchResults {
-  const [results, setResults] = useState<DocSearchResults>(NO_DOCS);
+  const scope = JSON.stringify([useCurrentWorkspace()?.id, useSearchAccessRevision()]);
+  const [answer, setAnswer] = useState({ scope, results: NO_DOCS });
   const q = enabled ? query.trim() : "";
 
   useEffect(() => {
     if (!q) {
-      setResults(NO_DOCS);
+      setAnswer({ scope, results: NO_DOCS });
       return;
     }
     const controller = new AbortController();
     const timer = setTimeout(() => {
       searchDocs({ q, limit: 10, signal: controller.signal }).then(
         (res) => {
-          if (!controller.signal.aborted) setResults({ query: q, docs: res.docs });
+          if (!controller.signal.aborted) setAnswer({ scope, results: { query: q, docs: res.docs } });
         },
         () => {
-          if (!controller.signal.aborted) setResults({ query: q, docs: [] });
+          if (!controller.signal.aborted) setAnswer({ scope, results: { query: q, docs: [] } });
         },
       );
     }, DOC_SEARCH_DEBOUNCE_MS);
@@ -43,7 +45,7 @@ export function useDocSearch(query: string, enabled: boolean): DocSearchResults 
       clearTimeout(timer);
       controller.abort();
     };
-  }, [q]);
+  }, [q, scope]);
 
-  return results;
+  return answer.scope === scope ? answer.results : NO_DOCS;
 }

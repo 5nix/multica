@@ -112,6 +112,7 @@ export class WorkspaceIndex {
   private lastSyncOkAt: number | null = null;
   private lastErrorAt: number | null = null;
   private failures = 0;
+  private accessRevision = 0;
   private running: Promise<void> | null = null;
   private rerun = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -136,6 +137,16 @@ export class WorkspaceIndex {
     this.setState("loading");
     this.pollTimer = setInterval(() => this.requestSync(), this.options.pollIntervalMs);
     return this.sync();
+  }
+
+  /** Require a fresh access check, retaining the cursor for incremental sync. */
+  revalidate(): void {
+    if (this.state === "disposed") return;
+    this.accessRevision++;
+    this.lastSyncOkAt = null;
+    this.lastErrorAt = null;
+    this.options.onChange?.();
+    this.scheduleRetry(this.options.syncDebounceMs);
   }
 
   /** Asks for a catch-up soon; bursts collapse into one run. */
@@ -176,12 +187,14 @@ export class WorkspaceIndex {
 
   async searchIssues(params: IssueSearchParams): Promise<SearchIssuesResponse | null> {
     if (!this.isServing()) return null;
+    const revision = this.accessRevision;
     const hits = this.engine.searchIssues(params);
     const snippetIds = hits.map((hit) => hit.snippetCommentId).filter((id): id is string => id !== null);
     const [issues, comments] = await Promise.all([
       this.store.getIssues(hits.map((hit) => hit.id)),
       this.store.getComments(snippetIds),
     ]);
+    if (revision !== this.accessRevision || !this.isServing()) return null;
     const results = [];
     for (const hit of hits) {
       const issue = issues.get(hit.id);
@@ -195,8 +208,10 @@ export class WorkspaceIndex {
 
   async searchProjects(params: ProjectSearchParams): Promise<SearchProjectsResponse | null> {
     if (!this.isServing()) return null;
+    const revision = this.accessRevision;
     const hits = this.engine.searchProjects(params);
     const projects = await this.store.getProjects(hits.map((hit) => hit.id));
+    if (revision !== this.accessRevision || !this.isServing()) return null;
     const results = [];
     for (const hit of hits) {
       const project = projects.get(hit.id);
@@ -224,6 +239,7 @@ export class WorkspaceIndex {
 
   private async syncOnce(): Promise<void> {
     if (this.state === "disposed") return;
+    const revision = this.accessRevision;
     try {
       let meta = await this.store.readMeta();
       if (!meta || meta.schemaVersion !== SEARCH_INDEX_SCHEMA_VERSION) {
@@ -248,10 +264,12 @@ export class WorkspaceIndex {
       }
       this.setState("ready");
       await this.catchUp(meta);
+      if (revision !== this.accessRevision) return;
       this.lastSyncOkAt = this.options.now();
       this.failures = 0;
       this.options.onChange?.();
     } catch (err) {
+      if (revision !== this.accessRevision) return;
       if (err instanceof OverBudgetError) await this.declineTooLarge();
       else await this.handleFailure(err);
       this.options.onChange?.();
@@ -359,7 +377,7 @@ export class WorkspaceIndex {
       this.scheduleRetry(0);
       return;
     }
-    if (status === 403 || status === 404) {
+    if (status === 401 || status === 403 || status === 404) {
       // Membership was lost, the workspace is gone, or the server turned the
       // index off. Keep nothing on disk; try again much later.
       await this.store.reset(emptyIndexMeta()).catch(() => undefined);

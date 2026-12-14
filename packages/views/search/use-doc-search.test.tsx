@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const index = vi.hoisted(() => ({
+  useSearchAccessRevision: vi.fn(() => 0),
   isLocalSearchReady: vi.fn(() => true),
   searchIssues: vi.fn(),
   searchProjects: vi.fn(),

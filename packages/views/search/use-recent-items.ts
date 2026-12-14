@@ -1,7 +1,8 @@
 "use client";
 
+import { ApiError } from "@multica/core/api/client";
 import { useAuthStore } from "@multica/core/auth";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { autopilotListOptions } from "@multica/core/autopilots/queries";
 import { chatSessionsOptions } from "@multica/core/chat/queries";
@@ -28,6 +29,10 @@ export type RecentItem =
 
 const MAX_RECENT = 8;
 
+function accessRefused(error: unknown) {
+  return error instanceof ApiError && [401, 403, 404].includes(error.status);
+}
+
 /**
  * Recently opened issues, projects, agents, autopilots, docs, chats and saved
  * views, newest first. Everything is gated on `open`: the palette is mounted
@@ -47,6 +52,19 @@ export function useRecentItems(open: boolean): RecentItem[] {
   const issueQueries = useQueries({
     queries: open ? recentIssues.map((item) => issueDetailOptions(wsId, item.id)) : [],
   });
+  // React Query keeps data on a refused refetch and replaces its error on
+  // the next failure. A network failure must not undo an earlier refusal.
+  const [refused, setRefused] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    const next = new Set(refused);
+    for (const { data, error, isSuccess } of issueQueries) {
+      if (!data) continue;
+      if (accessRefused(error)) next.add(data.id);
+      else if (isSuccess) next.delete(data.id);
+    }
+    if (next.size !== refused.size || [...next].some((id) => !refused.has(id))) setRefused(next);
+  }, [issueQueries, refused]);
+
   // Visits from before the user became a guest (MUL-9420) can name autopilots,
   // docs or chats, which a guest cannot list.
   const guest = useIsGuest(wsId);
@@ -62,7 +80,8 @@ export function useRecentItems(open: boolean): RecentItem[] {
     if (!open) return [];
     const items: RecentItem[] = [];
     recentIssues.forEach((entry, index) => {
-      const issue = issueQueries[index]?.data;
+      const { data: issue, error } = issueQueries[index] ?? {};
+      if (accessRefused(error) || refused.has(entry.id)) return;
       if (issue) items.push({ type: "issue", id: issue.id, visitedAt: entry.visitedAt, issue });
     });
     for (const visit of recentVisits) {
@@ -93,5 +112,5 @@ export function useRecentItems(open: boolean): RecentItem[] {
       }
     }
     return items.sort((a, b) => b.visitedAt - a.visitedAt).slice(0, MAX_RECENT);
-  }, [agents, autopilots, chats, docTree, issueQueries, open, projects, recentIssues, recentVisits, savedViews]);
+  }, [agents, autopilots, chats, docTree, issueQueries, open, projects, recentIssues, recentVisits, refused, savedViews]);
 }

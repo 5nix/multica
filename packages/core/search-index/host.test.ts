@@ -265,3 +265,23 @@ describe("SearchIndexHost", () => {
     expect([...stores.keys()].sort()).toEqual(["user:joined-just-now", "user:ws"]);
   });
 });
+
+it("stops all attached tabs before a denied access check and resumes after a new access event", async () => {
+  const server = new FakeServer();
+  server.apply({ kind: "issue", record: issueRecord(1, "Hosted issue") });
+  const { connect, stores } = setup(server);
+  const tab = connect();
+  const other = connect();
+  for (const port of [tab, other]) port.send({ type: "attach", target });
+  await settle();
+  expect(other.last("serving")?.serving).toBe(true);
+  tab.failWith = other.failWith = 403;
+  tab.send({ type: "revalidate", id: 1 });
+  expect(other.last("serving")?.serving).toBe(false);
+  await settle();
+  expect(stores.get("user:ws")?.issues.size).toBe(0);
+  tab.failWith = other.failWith = null;
+  tab.send({ type: "revalidate", id: 2 });
+  await settle();
+  expect(other.last("serving")?.serving).toBe(true);
+});

@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const index = vi.hoisted(() => ({
+  useSearchAccessRevision: vi.fn(() => 0),
   isLocalSearchReady: vi.fn(() => false),
   searchIssues: vi.fn(),
   searchProjects: vi.fn(),
@@ -14,6 +15,7 @@ import { isWorkspaceIdentifier, useServerSearch } from "./use-server-search";
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  index.useSearchAccessRevision.mockReturnValue(0);
   index.isLocalSearchReady.mockReturnValue(false);
   index.searchIssues.mockResolvedValue({ issues: [] });
   index.searchProjects.mockResolvedValue({ projects: [] });
@@ -61,4 +63,33 @@ describe("server search debounce", () => {
     });
     expect(index.searchIssues).toHaveBeenCalledWith(expect.objectContaining({ q }));
   });
+});
+
+it("clears unchanged hits on access changes, ignores late responses and restores access", async () => {
+  const hits = { issues: [{ id: "i" }] };
+  index.searchIssues.mockResolvedValue(hits);
+  index.searchProjects.mockResolvedValue({ projects: [{ id: "p" }] });
+  const { result, rerender } = renderHook(() => useServerSearch("needle", { projects: true }));
+  const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
+  await advance();
+  expect(result.current.results.issues).toEqual(hits.issues);
+  let finish!: (value: typeof hits) => void;
+  index.searchIssues.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  index.useSearchAccessRevision.mockReturnValue(1);
+  rerender();
+  expect(result.current.results.issues).toEqual([]);
+  expect(result.current.results.projects).toEqual([]);
+  await advance();
+  index.searchIssues.mockResolvedValueOnce({ issues: [] });
+  index.searchProjects.mockResolvedValueOnce({ projects: [] });
+  index.useSearchAccessRevision.mockReturnValue(2);
+  rerender();
+  await advance();
+  await act(async () => finish(hits));
+  expect(result.current.results.issues).toEqual([]);
+  expect(index.searchIssues.mock.calls[1]![0].signal.aborted).toBe(true);
+  index.useSearchAccessRevision.mockReturnValue(3);
+  rerender();
+  await advance();
+  expect(result.current.results.issues).toEqual(hits.issues);
 });

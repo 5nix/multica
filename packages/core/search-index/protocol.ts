@@ -22,6 +22,7 @@ export type TabMessage =
   /** The tab is going away (pagehide); forget its port. */
   | { type: "close" }
   | { type: "poke" }
+  | { type: "revalidate"; id: number }
   | { type: "ping" }
   | { type: "search"; id: number; kind: "issues" | "projects"; params: IssueSearchParams }
   | { type: "fetch-result"; id: number; ok: true; data: unknown }
@@ -34,6 +35,7 @@ export type TabMessage =
 
 export type WorkerMessage =
   | { type: "hello" }
+  | { type: "revalidating"; id: number }
   | { type: "serving"; key: string; serving: boolean }
   | {
       type: "fetch";

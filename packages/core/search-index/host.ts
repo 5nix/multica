@@ -121,6 +121,10 @@ export class SearchIndexHost {
       case "close":
         this.disconnect(entry.port);
         return;
+      case "revalidate":
+        if (entry.target) this.indexes.get(indexTargetKey(entry.target))?.index.revalidate();
+        entry.port.postMessage({ type: "revalidating", id: message.id });
+        return;
       case "poke":
         if (entry.target) this.indexes.get(indexTargetKey(entry.target))?.index.requestSync();
         return;
