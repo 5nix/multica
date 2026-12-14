@@ -615,6 +615,16 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 			return nil, nil
 		}
 	}
+	if t.TriggerEvidenceKind.String == "issue_wakeup" {
+		// A recorded check-in has already published the result of this
+		// scheduled check, even if the provider reported no tool calls.
+		if HasWakeupCheckin(t) {
+			return nil, nil
+		}
+		if err := checkWakeupDispatch(ctx, q, t); err != nil {
+			return nil, err
+		}
+	}
 	if discussion {
 		if err := checkFallbackDoc(ctx, q, t); err != nil {
 			return nil, err
@@ -808,10 +818,25 @@ func releasedForClaim(t db.AgentTaskQueue, release *protocol.TaskExecutionReleas
 // then settle the exact dispatch without holding the start transaction open.
 var ErrFallbackUnavailable = fmt.Errorf("selected runtime unavailable: %w", pgx.ErrNoRows)
 
+// Read the rule and the creator's current authority in the same transaction
+// as the start or retry. A claim can outlive a rule edit or disable.
+func checkWakeupDispatch(ctx context.Context, q *db.Queries, task db.AgentTaskQueue) error {
+	wakeups := IssueWakeupService{Tasks: &TaskService{Queries: q}}
+	err := wakeups.CheckClaim(ctx, task)
+	if errors.Is(err, ErrWakeupForbidden) {
+		return errFallbackDenied
+	}
+	return err
+}
+
 // CheckEntryProjectAccess revalidates quick-create and wakeup principals
 // even on agents with no ordered runtime configuration.
 func (s *TaskService) CheckEntryProjectAccess(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
-	if t.TriggerEvidenceKind.String != "issue_wakeup" {
+	if t.TriggerEvidenceKind.String == "issue_wakeup" {
+		if err := checkWakeupDispatch(ctx, q, t); err != nil {
+			return err
+		}
+	} else {
 		qc, ok := parseQuickCreateContext(t)
 		if !ok || (qc.ProjectID == "" && qc.ParentIssueID == "" && len(qc.AttachmentIDs) == 0) {
 			return nil
@@ -899,7 +924,11 @@ func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentT
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
 		}
-		_, err = s.FailClaimedTask(ctx, t, "Project access changed before launch.", taskfailure.ReasonInvalidTaskIdentity.String())
+		detail := "Project access changed before launch."
+		if t.TriggerEvidenceKind.String == "issue_wakeup" {
+			detail = "Wakeup or project access changed before launch."
+		}
+		_, err = s.FailClaimedTask(ctx, t, detail, taskfailure.ReasonInvalidTaskIdentity.String())
 		return err == nil, err
 	}
 	if !IsTeamFallbackTask(t) || !s.fallbackEnabled(ctx) {

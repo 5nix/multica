@@ -7,9 +7,11 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 func TestTeamProjectQuickCreateAndWakeup(t *testing.T) {
@@ -61,29 +63,7 @@ func TestTeamProjectQuickCreateAndWakeup(t *testing.T) {
 						task.id = accepted.TaskID
 					}
 				} else {
-					task.issue = dbfx.Issue(t, "Review changes", testutil.Cols{"project_id": project})
-					dbfx.Cleanup(t, "DELETE FROM issue_wakeup WHERE issue_id=$1", task.issue)
-					dbfx.Cleanup(t, "DELETE FROM issue_wakeup_receipt WHERE wakeup_id IN (SELECT id FROM issue_wakeup WHERE issue_id=$1)", task.issue)
-					path := "/api/issues/" + task.issue + "/wakeups"
-					req := post(path, map[string]any{"agent_id": f.agent, "kind": "every", "interval_seconds": 3600, "instruction": entryMessage})
-					result := testutil.Call(t, testHandler.CreateIssueWakeup, withURLParam(req, "id", task.issue))
-					if scenario == "not a member" {
-						result.Want(http.StatusNotFound)
-						if dbfx.Count(t, "SELECT count(*) FROM issue_wakeup WHERE issue_id=$1", task.issue) != 0 {
-							t.Fatal("nonmember registered a rule")
-						}
-					} else {
-						var rule db.IssueWakeup
-						result.Want(http.StatusCreated).JSON(&rule)
-						if rule.CreatedBy != f.member.UserID {
-							t.Fatal("wrong rule owner")
-						}
-						wakeup = uuidToString(rule.ID)
-						// A workspace owner can trigger another member's rule without becoming its execution identity.
-						trigger := newRequestAs(testUserID, http.MethodPost, path+"/"+wakeup+"/trigger", nil)
-						testutil.Call(t, testHandler.TriggerIssueWakeup, withURLParams(trigger, "id", task.issue, "wakeupID", wakeup)).Want(http.StatusNoContent)
-						dbfx.QueryRow(t, "SELECT last_task_id FROM issue_wakeup WHERE id=$1", wakeup).Scan(&task.id)
-					}
+					task, wakeup = startTeamProjectWakeup(t, f, project, scenario == "not a member")
 				}
 				count := dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE agent_id=$1", f.agent)
 				if scenario == "not a member" {
@@ -192,5 +172,99 @@ func TestTeamProjectQuickCreateAndWakeup(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func startTeamProjectWakeup(t *testing.T, f fallbackChatFixture, project string, denied bool) (nativeFallbackTask, string) {
+	t.Helper()
+	user := uuidToString(f.member.UserID)
+	issue := dbfx.Issue(t, "Review changes", testutil.Cols{"project_id": project})
+	dbfx.Cleanup(t, "DELETE FROM issue_wakeup WHERE issue_id=$1", issue)
+	dbfx.Cleanup(t, "DELETE FROM issue_wakeup_receipt WHERE wakeup_id IN (SELECT id FROM issue_wakeup WHERE issue_id=$1)", issue)
+	path := "/api/issues/" + issue + "/wakeups"
+	req := newRequestAs(user, http.MethodPost, path, map[string]any{"agent_id": f.agent, "kind": "every", "interval_seconds": 3600, "instruction": entryMessage})
+	req = req.WithContext(middleware.SetMemberContext(req.Context(), testWorkspaceID, f.member))
+	result := testutil.Call(t, testHandler.CreateIssueWakeup, withURLParam(req, "id", issue))
+
+	if denied {
+		result.Want(http.StatusNotFound)
+		if dbfx.Count(t, "SELECT count(*) FROM issue_wakeup WHERE issue_id=$1", issue) != 0 {
+			t.Fatal("nonmember registered a rule")
+		}
+		return nativeFallbackTask{}, ""
+	}
+	var rule db.IssueWakeup
+	result.Want(http.StatusCreated).JSON(&rule)
+	if rule.CreatedBy != f.member.UserID {
+		t.Fatal("wrong rule owner")
+	}
+	wakeup := uuidToString(rule.ID)
+	// A workspace owner can trigger another member's rule without becoming its execution identity.
+	trigger := newRequestAs(testUserID, http.MethodPost, path+"/"+wakeup+"/trigger", nil)
+	testutil.Call(t, testHandler.TriggerIssueWakeup, withURLParams(trigger, "id", issue, "wakeupID", wakeup)).Want(http.StatusNoContent)
+	var taskID string
+	dbfx.QueryRow(t, "SELECT last_task_id FROM issue_wakeup WHERE id=$1", wakeup).Scan(&taskID)
+	return nativeFallbackTask{id: taskID, issue: issue}, wakeup
+}
+
+func TestTeamProjectWakeupHandoff(t *testing.T) {
+	for _, scenario := range []string{"retry", "changed before start", "disabled before retry", "changed before resume", "check-in"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFallbackChat(t, true)
+			f.useTrae(t, &f.primary)
+			f.recoverPrimary(t)
+			project := dbfx.Project(t, "Wakeup handoff", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
+			addProjectMemberRow(t, project, testUserID)
+			addProjectMemberRow(t, project, uuidToString(f.member.UserID))
+			linkBoardRepository(t, project)
+			first, rule := startTeamProjectWakeup(t, f, project, false)
+			got := claimProjectWork(t, f.primary.RuntimeID, true)
+			if got == nil || got.ID != first.id || got.WakeupID != rule || !got.ExecutionReleaseSupported || !got.ProjectHandoff.Valid() {
+				t.Fatal("expected the original wakeup and its checkout grant")
+			}
+			rejectStart := func(got *AgentTaskResponse) {
+				t.Helper()
+				dbfx.Exec(t, "UPDATE issue_wakeup SET revision=revision+1,instruction='new goal' WHERE id=$1", rule)
+				req := newOwnerDaemonRequest(http.MethodPost, "/start", map[string]any{"runtime_id": got.RuntimeID, "dispatched_at": *got.DispatchedAt, "capabilities": []string{"project-handoff-v2", "project-create-v1"}})
+				testutil.Call(t, testHandler.StartTask, withURLParam(req, "taskId", got.ID)).Want(http.StatusConflict)
+				if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id=$1 AND status='failed' AND started_at IS NULL", got.ID) != 1 || dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID) != 0 || dbfx.Count(t, "SELECT count(*) FROM team_task_fallback WHERE root_task_id=$1 AND project_handoff IS NOT NULL", first.id) != 0 {
+					t.Fatal("stale wakeup was not retired")
+				}
+			}
+			if scenario == "changed before start" {
+				rejectStart(got)
+				return
+			}
+			report := startTraeDisconnect(t, *got, testUserID)
+			if scenario == "disabled before retry" {
+				dbfx.Exec(t, "UPDATE issue_wakeup SET disabled_at=now(),enabled=false WHERE id=$1", rule)
+			}
+			if scenario == "check-in" {
+				svc := service.IssueWakeupService{Tasks: testHandler.TaskService}
+				if err := svc.CheckIn(t.Context(), parseUUID(first.issue), parseUUID(rule), parseUUID(got.ID), f.agent, "already reported"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			work := got.ProjectHandoff
+			work.Files = []protocol.ProjectEdit{{Path: "draft.md", Created: true, Content: []byte("review")}}
+			report.ExecutionRelease.ProjectHandoff = work
+			report.ExecutionRelease.ProjectEditDigest = work.Digest()
+			req := newOwnerDaemonRequest(http.MethodPost, "/fail", report)
+			testutil.Call(t, testHandler.FailTask, withURLParam(req, "taskId", got.ID)).Want(http.StatusOK)
+			if scenario == "disabled before retry" || scenario == "check-in" {
+				if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID) != 0 {
+					t.Fatal("retired or already reported wakeup scheduled again")
+				}
+				return
+			}
+			dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE retry_of_task_id=$1", got.ID)
+			next := claimProjectWork(t, f.primary.RuntimeID, true)
+			if next == nil || next.WakeupID != rule || next.IssueID != first.issue || next.HandoffNote != got.HandoffNote || next.ProjectHandoffDigest != work.Digest() {
+				t.Fatal("lost wakeup rule, instructions or draft")
+			}
+			if scenario == "changed before resume" {
+				rejectStart(next)
+			}
+		})
 	}
 }
