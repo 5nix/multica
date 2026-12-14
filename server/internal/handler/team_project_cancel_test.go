@@ -116,6 +116,16 @@ func TestTeamProjectHandoffCancel(t *testing.T) {
 				t.Fatal("late callback or duplicate stop changed the independent run or revived its predecessor")
 			}
 			complete(fresh)
+			cancel(fresh.ID)
+			var total, matched int
+			dbfx.QueryRow(t, `SELECT count(*), count(*) FILTER (
+				WHERE details->>'task_id'=$2 AND details->>'agent_id'=$3
+				  AND actor_type='member' AND actor_id=$4)
+				FROM activity_log WHERE issue_id=$1 AND workspace_id=$5 AND action='task_cancelled'`,
+				issue, current, f.agent, testUserID, testWorkspaceID).Scan(&total, &matched)
+			if total != 1 || matched != 1 {
+				t.Fatalf("cancellation activities: %d total, %d for the stopped successor; want one of each", total, matched)
+			}
 			if taskStatus(t, next.ID) != "completed" {
 				t.Fatal("the independent rerun could not finish")
 			}

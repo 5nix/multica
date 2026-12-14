@@ -7131,25 +7131,19 @@ func (h *Handler) CancelTask(w http.ResponseWriter, r *http.Request) {
 
 	workspaceID := uuidToString(issue.WorkspaceID)
 	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	task, err := h.TaskService.CancelTaskByUser(
-		r.Context(),
-		existing.ID,
-		h.taskCancellationActor(r.Context(), actorType, actorID),
-	)
+	cancelled, err := h.TaskService.CancelTaskWithResult(r.Context(), existing.ID, service.CancelTaskOptions{
+		ClientSupportsDraftRestore: true,
+		CancelledBy:                h.taskCancellationActor(r.Context(), actorType, actorID),
+		UserInitiated:              true,
+	})
 	if err != nil {
 		slog.Warn("cancel task failed", "task_id", taskID, "error", err)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	slog.Info("task cancelled by user", "task_id", taskID, "issue_id", uuidToString(task.IssueID))
-	if task.IssueID.Valid {
-		h.recordIssueActivity(r.Context(), issue.WorkspaceID, task.IssueID, actorType, actorID, "task_cancelled", map[string]string{
-			"task_id":  uuidToString(task.ID),
-			"agent_id": uuidToString(task.AgentID),
-		})
-	}
-	resp := taskToResponse(*task, workspaceID)
+	h.recordTaskCancellation(r.Context(), issue.WorkspaceID, actorType, actorID, cancelled)
+	resp := taskToResponse(cancelled.Task, workspaceID)
 	// Keep this issue-scoped surface consistent with the list endpoints so a
 	// cancelled row keeps its resolved "on behalf of" name in the UI.
 	h.hydrateTaskAttributions(r.Context(), []*TaskAttribution{resp.Attribution})

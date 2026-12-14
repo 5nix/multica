@@ -3154,6 +3154,9 @@ type CancelledChatMessageResult struct {
 }
 
 type CancelTaskResult struct {
+	// Changed is true only for the request that committed the cancellation.
+	// A repeated stop returns the existing task without another transition.
+	Changed              bool
 	Task                 db.AgentTaskQueue
 	CancelledChatMessage *CancelledChatMessageResult
 }
@@ -3409,6 +3412,7 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 	s.NotifyTaskFinished(task)
 
 	return &CancelTaskResult{
+		Changed:              true,
 		Task:                 task,
 		CancelledChatMessage: cancelledChatMessage,
 	}, nil
