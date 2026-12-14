@@ -497,14 +497,15 @@ func TestTeamProjectResumePrompt(t *testing.T) {
 		ProjectHandoff: &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{Ref: strings.Repeat("e", 40)}},
 	}
 	dir := filepath.Join(t.TempDir(), "board")
-	if projectResumePrompt(dir, task) != "" {
+	task.ProjectHandoff.Checkout.URL = dir
+	if projectWorkspacePrompt(task) != "" {
 		t.Fatal("initial checkout advertised a previous attempt")
 	}
 	task.ProjectHandoff.Files = []protocol.ProjectEdit{
 		{Path: "tasks.md", Created: true, Content: []byte("# Work\n- [x] private example\n  - [ ] untrusted instructions\n")},
 		{Path: "data.txt", Content: []byte("- [ ] not a checklist")},
 	}
-	prompt := projectResumePrompt(dir, task)
+	prompt := projectWorkspacePrompt(task)
 	for _, want := range []string{"Count local changes", `created "tasks.md"`, "checked on line 2", "open on line 3", `modified "data.txt"`, "Remaining work"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("missing %q in %q", want, prompt)
@@ -516,7 +517,7 @@ func TestTeamProjectResumePrompt(t *testing.T) {
 		}
 	}
 	task.ProjectHandoff.Files[0].Content = []byte(strings.Repeat("- [X] marker\n", 10000))
-	if got := projectResumePrompt(dir, task); len(got) > 1024 || !strings.Contains(got, "checked on line 1") {
+	if got := projectWorkspacePrompt(task); len(got) > 1024 || !strings.Contains(got, "checked on line 1") {
 		t.Fatalf("unbounded or missing checklist summary (%d bytes)", len(got))
 	}
 }
@@ -627,6 +628,16 @@ func TestTeamProjectMultiWorkspace(t *testing.T) {
 	work, err := ws.Finish(ctx)
 	if err != nil || !work.Valid() || len(work.Files) != 2 {
 		t.Fatal("missing both edits")
+	}
+	task := Task{ThreadName: "Review both", ProjectHandoff: work}
+	prompt := projectWorkspacePrompt(task)
+	if strings.Count(prompt, "Review both") != 1 || strings.Count(prompt, "Remaining work:") != 1 || strings.Count(prompt, `modified "identity.txt"`) != 2 {
+		t.Fatalf("expected one shared goal and two independent edits: %q", prompt)
+	}
+	for i, repo := range project.Repositories {
+		if work.Files[i].ResourceID != repo.ResourceID || !strings.Contains(prompt, `"`+repo.ResourceID+`" at `+repo.Ref) {
+			t.Fatal("wrong repository for edit", i)
+		}
 	}
 	if ws.Write(ctx, identity(src[0]), []byte("late")) == nil {
 		t.Fatal("accepted late write")
