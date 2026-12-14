@@ -779,6 +779,13 @@ func main() {
 	// the scheduler's Run goroutine starts so the field write is race-free.
 	heartbeatScheduler.RecoveryNotifier = h
 
+	closeController, err := openTeamController(h, os.Getenv("MULTICA_TEAM_CONTROLLER"), uploads, fileDir, repoDir, os.Getenv("MULTICA_TEAM_GITHUB_CREDENTIAL_DIR"))
+	if err != nil {
+		slog.Error("Private execution controller unavailable")
+		os.Exit(1)
+	}
+	defer closeController()
+
 	srv := newMainHTTPServer(":"+port, r)
 	collabCallbackServer := newCollabCallbackServer(h, os.Getenv("COLLAB_CALLBACK_ADDR"))
 	profilingServer := profiling.NewServer()
@@ -1036,6 +1043,7 @@ func main() {
 	// Restore the default behavior so another signal during graceful shutdown
 	// can still terminate the process instead of being left unread in quit.
 	signal.Stop(quit)
+	closeController()
 
 	slog.Info("shutting down server")
 

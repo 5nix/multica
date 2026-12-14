@@ -131,7 +131,7 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 	// Panic and Goexit unwind defers without confirming a child joined.
 	canRelease = false
 	err = use(ctx, session)
-	canRelease = true
+	canRelease = !errors.Is(err, errControllerLost)
 	if err != nil {
 		return err
 	}
