@@ -2778,7 +2778,9 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			if json.Unmarshal(route.ProjectHandoff, &work) != nil || !work.Valid() {
 				return &service.ClaimDeliveryAuthzError{Reason: "error_team_project_handoff", Detail: "invalid project work"}
 			}
-			if !resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.Commit != "" && !resp.projectBranchCapable) {
+			needsCreate := slices.ContainsFunc(work.Files, func(edit protocol.ProjectEdit) bool { return edit.Created })
+			if !resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.Commit != "" && !resp.projectBranchCapable) ||
+				(needsCreate && !resp.projectCreateCapable) {
 				return &service.ClaimDeliveryAuthzError{Reason: "error_project_worker_upgrade", Detail: "worker cannot receive pending edits at start"}
 			}
 			if !checkout.Accepts(work.Checkout) || resp.PriorSessionID != "" || resp.PriorWorkDir != "" {
@@ -2809,6 +2811,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			}
 		}
 	}
+	resp.ProjectCreateSupported = resp.projectCreateCapable && resp.ExecutionReleaseSupported && !scratch
 	n, err := q.SetTeamFallbackReleaseGrant(ctx, params)
 	if err != nil {
 		return fmt.Errorf("record fallback release grant: %w", err)
@@ -3428,6 +3431,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	resp.taskScopedRepos = requestHasClientCapability(r, protocol.DaemonCapabilityTaskScopedReposV1)
 	resp.projectHandoffCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectHandoffV2)
 	resp.projectBranchCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectBranchV1)
+	resp.projectCreateCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectCreateV1)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
 	// squad-leader signal (daemon/prompt.go:taskIsSquadLeader). Clear the row's
 	// attribution SquadID here so non-leader squad member runs are never promoted

@@ -17,7 +17,7 @@ func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskRe
 	t.Helper()
 	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtime+"/tasks/claim", nil)
 	if supported {
-		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1")
+		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1")
 	}
 	var out struct {
 		Task *AgentTaskResponse `json:"task"`
@@ -84,7 +84,7 @@ func TestTeamProjectHandoff(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, ".env")); !os.IsNotExist(err) {
 			t.Fatal("private file crossed directories")
 		}
-		editor := repocache.NewProjectEditor(bare, dir, got.ProjectHandoff)
+		editor := repocache.NewProjectEditor(bare, dir, got.ProjectHandoff, got.ProjectCreateSupported)
 		if err := editor.Write(t.Context(), path, append(data, "in progress\n"...)); err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +143,7 @@ func TestTeamProjectHandoff(t *testing.T) {
 }
 
 func TestTeamProjectHandoffRefusal(t *testing.T) {
-	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "cancelled"} {
+	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "tracked-only successor", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, project, base, _, _ := newProjectWork(t)
 			if scenario == "v2 branch successor" {
@@ -166,6 +166,12 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 			}
 			if strings.HasSuffix(scenario, "successor") {
 				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "work.txt", BaseBlob: strings.Repeat("a", 40), Content: []byte("pending")}}
+			}
+			if scenario == "tracked-only successor" {
+				if !got.ProjectCreateSupported {
+					t.Fatal("missing create capability")
+				}
+				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "draft.txt", Created: true, Content: []byte("new draft")}}
 			}
 			report.ExecutionRelease.ProjectEditDigest = got.ProjectHandoff.Digest()
 			replace := func() {
@@ -204,11 +210,14 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 				}
 				dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
 				var invalid *AgentTaskResponse
-				if scenario == "v1 successor" || scenario == "v2 branch successor" {
+				if scenario == "v1 successor" || scenario == "v2 branch successor" || scenario == "tracked-only successor" {
 					req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+f.primary.RuntimeID+"/tasks/claim", nil)
 					caps := "project-handoff-v1,task-scoped-repos-v1"
 					if scenario == "v2 branch successor" {
 						caps = "project-handoff-v2,task-scoped-repos-v1"
+					}
+					if scenario == "tracked-only successor" {
+						caps = "project-handoff-v2,task-scoped-repos-v1,project-branch-v1"
 					}
 					req.Header.Set("X-Client-Capabilities", caps)
 					var response struct {

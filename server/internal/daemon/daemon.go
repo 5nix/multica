@@ -9682,7 +9682,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("restore project work: %w", err))
 	}
 	if projectCheckout != "" && originalTask.ExecutionReleaseSupported && provider == "traecli" {
-		projectEditor = repocache.NewProjectEditor(d.repoCache.Lookup(task.WorkspaceID, originalTask.ProjectHandoff.Checkout.URL), projectCheckout, originalTask.ProjectHandoff)
+		projectEditor = repocache.NewProjectEditor(d.repoCache.Lookup(task.WorkspaceID, originalTask.ProjectHandoff.Checkout.URL), projectCheckout, originalTask.ProjectHandoff, originalTask.ProjectCreateSupported)
 	}
 	// Run best-effort pre-launch progress and context-receipt HTTP reports off
 	// the critical launch path so the provider process starts immediately

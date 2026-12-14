@@ -11,6 +11,7 @@ import (
 )
 
 const DaemonCapabilityProjectHandoffV2 = "project-handoff-v2"
+const DaemonCapabilityProjectCreateV1 = "project-create-v1"
 const DaemonCapabilityProjectBranchV1 = "project-branch-v1"
 
 // Ref is the configured project resource. For a branch the first worker
@@ -67,8 +68,8 @@ func (p ProjectCheckout) Accepts(bound ProjectCheckout) bool {
 	return p == bound
 }
 
-// Only previously tracked text files may cross the task boundary. Receivers
-// verify membership and the original blob against the pinned Git tree.
+// Receivers verify the original blob, or the absence of a newly created
+// text file, against the pinned Git tree.
 type ProjectHandoff struct {
 	Checkout ProjectCheckout `json:"checkout"`
 	Files    []ProjectEdit   `json:"files,omitempty"`
@@ -76,6 +77,7 @@ type ProjectHandoff struct {
 type ProjectEdit struct {
 	Path     string `json:"path"`
 	BaseBlob string `json:"base_blob"`
+	Created  bool   `json:"created,omitempty"`
 	Content  []byte `json:"content"`
 }
 
@@ -91,10 +93,10 @@ func (h *ProjectHandoff) Valid() bool {
 		name := edit.Path
 		remaining -= len(name) + len(edit.Content)
 		if remaining < 0 || !fs.ValidPath(name) || len(name) > 512 || strings.ContainsAny(name, "\\:\r\n\x00") ||
-			seen[name] || len(edit.BaseBlob) != 40 || !utf8.Valid(edit.Content) || strings.IndexByte(string(edit.Content), 0) >= 0 {
+			seen[name] || !utf8.Valid(edit.Content) || strings.IndexByte(string(edit.Content), 0) >= 0 {
 			return false
 		}
-		if _, err := hex.DecodeString(edit.BaseBlob); err != nil {
+		if (edit.Created && edit.BaseBlob != "") || (!edit.Created && !projectCommit(edit.BaseBlob)) {
 			return false
 		}
 		seen[name] = true

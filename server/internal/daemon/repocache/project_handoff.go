@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -76,22 +77,54 @@ func openProjectCheckout(ctx context.Context, bare, dir string, p protocol.Proje
 	return os.OpenRoot(dir)
 }
 
-func projectFile(ctx context.Context, root *os.Root, bare, ref, name string) (protocol.ProjectEdit, error) {
+func projectFile(ctx context.Context, root *os.Root, bare, ref, name string, allowCreate, recorded bool) (protocol.ProjectEdit, error) {
 	var out protocol.ProjectEdit
 	local, err := filepath.Localize(name)
 	if err != nil || !filepath.IsLocal(local) {
 		return out, errProjectHandoff
 	}
-	for current := local; current != "."; current = filepath.Dir(current) {
+	for current := filepath.Dir(local); current != "."; current = filepath.Dir(current) {
 		info, err := root.Lstat(current)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || (current == local && (!info.Mode().IsRegular() || info.Size() > protocol.MaxProjectEditBytes)) {
+		if err != nil || !info.IsDir() {
 			return out, errProjectHandoff
 		}
 	}
 	entry, err := runGitOutputContext(ctx, "--literal-pathspecs", "--git-dir", bare, "ls-tree", "-z", ref, "--", name)
-	meta, file, ok := strings.Cut(string(entry), "\t")
-	parts := strings.Fields(meta)
-	if err != nil || !ok || file != name+"\x00" || len(parts) != 3 || (parts[0] != "100644" && parts[0] != "100755") || parts[1] != "blob" {
+	if err != nil {
+		return out, errProjectHandoff
+	}
+	out.Path = name
+	if len(entry) == 0 {
+		if !allowCreate || strings.HasPrefix(name, ":") {
+			return out, errProjectHandoff
+		}
+		// A new file must live in an existing project directory, outside
+		// ignored dependencies, private settings and nested repositories.
+		if parent := filepath.Dir(local); parent != "." {
+			subtree, err := runGitOutputContext(ctx, "--literal-pathspecs", "--git-dir", bare, "ls-tree", "-z", ref, "--", filepath.ToSlash(parent))
+			if err != nil || !bytes.HasPrefix(subtree, []byte("040000 tree ")) {
+				return out, errProjectHandoff
+			}
+		}
+		err := runGitContext(ctx, "-C", root.Name(), "check-ignore", "--no-index", "-q", "--", name)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return out, errProjectHandoff
+		}
+		out.Created = true
+	} else {
+		meta, file, ok := strings.Cut(string(entry), "\t")
+		parts := strings.Fields(meta)
+		if !ok || file != name+"\x00" || len(parts) != 3 || (parts[0] != "100644" && parts[0] != "100755") || parts[1] != "blob" {
+			return out, errProjectHandoff
+		}
+		out.BaseBlob = parts[2]
+	}
+	info, err := root.Lstat(local)
+	if out.Created && errors.Is(err, os.ErrNotExist) {
+		return out, os.ErrNotExist
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > protocol.MaxProjectEditBytes || (out.Created && !recorded) {
 		return out, errProjectHandoff
 	}
 	f, err := root.Open(local)
@@ -103,42 +136,65 @@ func projectFile(ctx context.Context, root *os.Root, bare, ref, name string) (pr
 	if err != nil || len(data) > protocol.MaxProjectEditBytes {
 		return out, errProjectHandoff
 	}
-	return protocol.ProjectEdit{Path: name, BaseBlob: parts[2], Content: data}, nil
+	out.Content = data
+	return out, nil
 }
 
-// CaptureProjectWork runs under the old task's execution lock, after the
-// provider exits. Reject untracked paths without reading their contents.
-func CaptureProjectWork(ctx context.Context, bare, dir string, p protocol.ProjectCheckout) (*protocol.ProjectHandoff, error) {
-	root, err := openProjectCheckout(ctx, bare, dir, p)
+// Match the full set of changes before reading any file. Unrelated
+// untracked files never become a source of handoff data.
+func verifyProjectWork(ctx context.Context, bare, dir string, h *protocol.ProjectHandoff) error {
+	root, err := openProjectCheckout(ctx, bare, dir, h.Checkout)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer root.Close()
-	for _, args := range [][]string{{"ls-files", "--others", "--exclude-standard", "-z"}, {"diff", "--cached", "--name-only", "-z", "HEAD", "--"}} {
-		extra, err := runGitOutputContext(ctx, append([]string{"-C", dir, "-c", "core.fsmonitor=false"}, args...)...)
-		if err != nil || len(extra) != 0 {
-			return nil, errProjectHandoff
+	git := func(args ...string) ([]byte, error) {
+		return runGitOutputContext(ctx, append([]string{"-C", dir, "-c", "core.fsmonitor=false"}, args...)...)
+	}
+	staged, err := git("diff", "--cached", "--name-only", "-z", "HEAD", "--")
+	if err != nil || len(staged) > 0 {
+		return errProjectHandoff
+	}
+	untracked, err := git("ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return errProjectHandoff
+	}
+	tracked, err := git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--")
+	if err != nil {
+		return errProjectHandoff
+	}
+	var created, changed strings.Builder
+	for _, edit := range h.Files {
+		names := &changed
+		if edit.Created {
+			names = &created
+		}
+		names.WriteString(edit.Path)
+		names.WriteByte(0)
+	}
+	if string(untracked) != created.String() || string(tracked) != changed.String() {
+		return errProjectHandoff
+	}
+	for _, edit := range h.Files {
+		old, err := projectFile(ctx, root, bare, h.Checkout.Base(), edit.Path, edit.Created, edit.Created)
+		if err != nil || old.BaseBlob != edit.BaseBlob || !bytes.Equal(old.Content, edit.Content) {
+			return errProjectHandoff
 		}
 	}
-	names, err := runGitOutputContext(ctx, "-C", dir, "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--")
-	if err != nil || len(names) > 64*513 {
-		return nil, errProjectHandoff
+	return nil
+}
+
+func writeProjectFile(root *os.Root, edit protocol.ProjectEdit, create bool) error {
+	local := filepath.FromSlash(edit.Path)
+	if !create {
+		return root.WriteFile(local, edit.Content, 0600)
 	}
-	out := &protocol.ProjectHandoff{Checkout: p}
-	for _, name := range strings.Split(string(names), "\x00") {
-		if name == "" {
-			continue
-		}
-		edit, err := projectFile(ctx, root, bare, p.Base(), name)
-		if err != nil {
-			return nil, err
-		}
-		out.Files = append(out.Files, edit)
-		if !out.Valid() {
-			return nil, errProjectHandoff
-		}
+	f, err := root.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
 	}
-	return out, nil
+	_, err = f.Write(edit.Content)
+	return errors.Join(err, f.Close())
 }
 
 // RestoreProjectWork checks every path and base before writing. Reapplying
@@ -154,14 +210,18 @@ func RestoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 	defer root.Close()
 	var pending []protocol.ProjectEdit
 	for _, edit := range h.Files {
-		old, err := projectFile(ctx, root, bare, h.Checkout.Base(), edit.Path)
+		old, err := projectFile(ctx, root, bare, h.Checkout.Base(), edit.Path, edit.Created, edit.Created)
+		if edit.Created && errors.Is(err, os.ErrNotExist) {
+			pending = append(pending, edit)
+			continue
+		}
 		if err != nil || old.BaseBlob != edit.BaseBlob {
 			return errProjectHandoff
 		}
 		if bytes.Equal(old.Content, edit.Content) {
 			continue
 		}
-		if !originalBlob(old) {
+		if edit.Created || !originalBlob(old) {
 			return errProjectHandoff
 		}
 		pending = append(pending, edit)
@@ -170,7 +230,7 @@ func RestoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := root.WriteFile(filepath.FromSlash(edit.Path), edit.Content, 0600); err != nil {
+		if err := writeProjectFile(root, edit, edit.Created); err != nil {
 			return errProjectHandoff
 		}
 	}
@@ -180,14 +240,15 @@ func RestoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 // ProjectEditor records only writes routed through the daemon. A raw diff
 // cannot prove how an unobserved change was produced.
 type ProjectEditor struct {
-	mu        sync.Mutex
-	bare, dir string
-	expected  protocol.ProjectHandoff
-	closed    bool
+	mu          sync.Mutex
+	bare, dir   string
+	expected    protocol.ProjectHandoff
+	closed      bool
+	allowCreate bool
 }
 
-func NewProjectEditor(bare, dir string, work *protocol.ProjectHandoff) *ProjectEditor {
-	return &ProjectEditor{bare: bare, dir: dir, expected: protocol.ProjectHandoff{Checkout: work.Checkout, Files: slices.Clone(work.Files)}}
+func NewProjectEditor(bare, dir string, work *protocol.ProjectHandoff, allowCreate bool) *ProjectEditor {
+	return &ProjectEditor{allowCreate: allowCreate, bare: bare, dir: dir, expected: protocol.ProjectHandoff{Checkout: work.Checkout, Files: slices.Clone(work.Files)}}
 }
 
 func (e *ProjectEditor) Write(ctx context.Context, path string, content []byte) error {
@@ -206,19 +267,20 @@ func (e *ProjectEditor) Write(ctx context.Context, path string, content []byte) 
 	}
 	defer root.Close()
 	name := filepath.ToSlash(rel)
-	old, err := projectFile(ctx, root, e.bare, e.expected.Checkout.Base(), name)
-	if err != nil {
-		return err
-	}
 	next := e.expected
 	next.Files = slices.Clone(next.Files)
 	index := slices.IndexFunc(next.Files, func(file protocol.ProjectEdit) bool { return file.Path == name })
+	old, err := projectFile(ctx, root, e.bare, e.expected.Checkout.Base(), name, e.allowCreate, index >= 0 && next.Files[index].Created)
+	create := errors.Is(err, os.ErrNotExist) && index < 0 && old.Created
+	if err != nil && !create {
+		return errProjectHandoff
+	}
 	if index >= 0 {
 		if !bytes.Equal(old.Content, next.Files[index].Content) {
 			return errProjectHandoff
 		}
 		next.Files = slices.Delete(next.Files, index, index+1)
-	} else if !originalBlob(old) {
+	} else if !create && !originalBlob(old) {
 		return errProjectHandoff
 	}
 	old.Content = bytes.Clone(content)
@@ -232,7 +294,7 @@ func (e *ProjectEditor) Write(ctx context.Context, path string, content []byte) 
 	if !next.Valid() {
 		return errProjectHandoff
 	}
-	if err := root.WriteFile(rel, content, 0600); err != nil {
+	if err := writeProjectFile(root, old, create); err != nil {
 		return errProjectHandoff
 	}
 	e.expected = next
@@ -254,8 +316,7 @@ func (e *ProjectEditor) Finish(ctx context.Context) (*protocol.ProjectHandoff, e
 		return nil, errProjectHandoff
 	}
 	e.closed = true
-	observed, err := CaptureProjectWork(ctx, e.bare, e.dir, e.expected.Checkout)
-	if err != nil || observed.Digest() != e.expected.Digest() {
+	if !e.expected.Valid() || verifyProjectWork(ctx, e.bare, e.dir, &e.expected) != nil {
 		return nil, errProjectHandoff
 	}
 	return &e.expected, nil

@@ -316,3 +316,96 @@ func TestTeamProjectBranchHistory(t *testing.T) {
 	git("tag", "main", start)
 	bind(pinned, false)
 }
+
+func TestTeamProjectNewFiles(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	repo := createNamedDaemonTestRepo(t, "base")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("local.txt\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runDaemonTestGit(t, "-C", repo, "add", ".gitignore")
+	runDaemonTestGit(t, "-C", repo, "commit", "-m", "Ignore private notes")
+	base := runDaemonTestGit(t, "-C", repo, "rev-parse", "HEAD")
+	input := &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{ProjectID: "project", ResourceID: "resource", URL: repo, Ref: base}}
+	cache := repocache.New(t.TempDir(), slog.Default())
+	ctx := t.Context()
+	if err := cache.SyncContext(ctx, "workspace", []repocache.RepoInfo{{URL: repo}}); err != nil {
+		t.Fatal(err)
+	}
+	bare := cache.Lookup("workspace", repo)
+	checkout := func() string {
+		t.Helper()
+		r, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{WorkspaceID: "workspace", RepoURL: repo, Ref: base, WorkDir: t.TempDir(), TaskID: "test", AgentName: "test", IsolatedGitMetadata: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Path
+	}
+	put := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := checkout()
+	if repocache.NewProjectEditor(bare, src, input, false).Write(ctx, filepath.Join(src, "legacy.txt"), []byte("unsupported")) == nil {
+		t.Fatal("created a file without server support")
+	}
+	editor := repocache.NewProjectEditor(bare, src, input, true)
+	path := filepath.Join(src, "draft.md")
+	for _, text := range []string{"draft", "reviewed"} {
+		if err := editor.Write(ctx, path, []byte(text)); err != nil {
+			t.Fatalf("record new draft: %v", err)
+		}
+	}
+	put(filepath.Join(src, "local.txt"), "private")
+	work, err := editor.Finish(ctx)
+	if err != nil || len(work.Files) != 1 || work.Files[0].Path != "draft.md" || string(work.Files[0].Content) != "reviewed" {
+		t.Fatal("wrong draft receipt")
+	}
+	dst := checkout()
+	for range 2 {
+		if err := repocache.RestoreProjectWork(ctx, bare, dst, work); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dst, "local.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("private file crossed workspaces")
+	}
+	target := filepath.Join(dst, "draft.md")
+	if data, err := os.ReadFile(target); err != nil || string(data) != "reviewed" {
+		t.Fatal("missing draft")
+	}
+	put(target, "conflict")
+	if repocache.RestoreProjectWork(ctx, bare, dst, work) == nil {
+		t.Fatal("overwrote a local edit")
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "conflict" {
+		t.Fatal("conflicting file changed")
+	}
+	isolated := checkout()
+	put(filepath.Join(isolated, "existing.txt"), "not from the worker")
+	if err := os.Symlink("identity.txt", filepath.Join(isolated, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	other := repocache.NewProjectEditor(bare, isolated, input, true)
+	for _, name := range []string{"local.txt", "existing.txt", "link.txt", ".env.txt", ".git/config.txt", "key.pem", "../outside.txt"} {
+		if other.Write(ctx, filepath.Join(isolated, name), []byte("bad")) == nil {
+			t.Errorf("accepted %q", name)
+		}
+	}
+	if _, err := other.Finish(ctx); err == nil {
+		t.Fatal("unrecorded files allowed release")
+	}
+	another := checkout()
+	e := repocache.NewProjectEditor(bare, another, input, true)
+	changed := filepath.Join(another, "draft.md")
+	if err := e.Write(ctx, changed, []byte("confirmed")); err != nil {
+		t.Fatal(err)
+	}
+	put(changed, "unknown")
+	if _, err := e.Finish(ctx); err == nil {
+		t.Fatal("unobserved write was replayable")
+	}
+}

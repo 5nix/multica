@@ -409,6 +409,8 @@ type AgentTaskResponse struct {
 	taskScopedRepos           bool
 	projectHandoffCapable     bool
 	projectBranchCapable      bool
+	projectCreateCapable      bool
+	ProjectCreateSupported    bool                     `json:"project_create_supported,omitempty"`
 	ProjectHandoffDigest      string                   `json:"project_handoff_digest,omitempty"`
 	ProjectHandoff            *protocol.ProjectHandoff `json:"project_handoff,omitempty"`
 	ExecutionReleaseSupported bool                     `json:"execution_release_supported,omitempty"`

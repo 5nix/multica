@@ -226,6 +226,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityTaskScopedReposV1,
 		protocol.DaemonCapabilityProjectHandoffV2,
 		protocol.DaemonCapabilityProjectBranchV1,
+		protocol.DaemonCapabilityProjectCreateV1,
 		protocol.DaemonCapabilityJoinedWakeupsV1,
 		protocol.DaemonCapabilityWorkflowStatusRulesV1,
 		protocol.DaemonCapabilityWorkflowStatusMapV1,
