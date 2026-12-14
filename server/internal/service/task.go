@@ -1411,6 +1411,33 @@ func (s *TaskService) enqueueIssueTask(ctx context.Context, issue db.Issue, trig
 	return s.enqueueIssueTaskWithCommentPlan(ctx, issue, triggerCommentID, nil, forceFreshSession, handoffNote, actorUserID, rerunOfTaskID, fireAt, origin, false)
 }
 
+// issueTaskParams resolves the runtime overlay before taking any write locks.
+// A newly created autopilot issue can use its preallocated ID here.
+func (s *TaskService) issueTaskParams(ctx context.Context, agent db.Agent, issueID pgtype.UUID, priority string, attr attribution.Result) (db.CreateAgentTaskParams, error) {
+	overlay, err := s.buildRuntimeMCPOverlay(ctx, attr.UserID, agent)
+	if err != nil {
+		return db.CreateAgentTaskParams{}, err
+	}
+	source, parent, kind, ref := attributionCreateParams(attr)
+	return db.CreateAgentTaskParams{
+		ID:                   dbid.NewV7(),
+		AgentID:              agent.ID,
+		RuntimeID:            agent.RuntimeID,
+		IssueID:              issueID,
+		Priority:             priorityToInt(priority),
+		OriginatorUserID:     attr.UserID,
+		AccountableUserID:    attr.AccountableUserID,
+		RuleVersionID:        attr.RuleVersionID,
+		FreshRerun:           pgtype.Bool{Valid: true},
+		RuntimeMcpOverlay:    overlay.Overlay,
+		RuntimeConnectedApps: overlay.ConnectedApps,
+		OriginatorSource:     source,
+		DelegatedFromTaskID:  parent,
+		TriggerEvidenceKind:  kind,
+		TriggerEvidenceRefID: ref,
+	}, nil
+}
+
 func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue db.Issue, triggerCommentID pgtype.UUID, coalescedCommentIDs []pgtype.UUID, forceFreshSession bool, handoffNote string, actorUserID pgtype.UUID, rerunOfTaskID pgtype.UUID, fireAt pgtype.Timestamptz, origin RunOrigin, freshRerun bool) (db.AgentTaskQueue, error) {
 	if !issue.AssigneeID.Valid {
 		slog.Error("task enqueue failed", "issue_id", util.UUIDToString(issue.ID), "error", "issue has no assignee")
@@ -1450,40 +1477,21 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 	if err := s.guardRunProjectAccess(ctx, issue, agent, attr.UserID, attr.AccountableUserID); err != nil {
 		return db.AgentTaskQueue{}, err
 	}
-	originatorUserID := attr.UserID
-	runtimeMCPOverlay, err := s.buildRuntimeMCPOverlay(ctx, originatorUserID, agent)
+	createParams, err := s.issueTaskParams(ctx, agent, issue.ID, issue.Priority, attr)
 	if err != nil {
 		return db.AgentTaskQueue{}, err
 	}
-	attrSource, attrDelegatedFrom, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)
-	inheritedSquadID := s.resolveInheritedSquadID(ctx, issue, issue.AssigneeID, pgtype.UUID{}, attrDelegatedFrom)
-	createParams := db.CreateAgentTaskParams{
-		ID:                   dbid.NewV7(),
-		AgentID:              issue.AssigneeID,
-		RuntimeID:            agent.RuntimeID,
-		IssueID:              issue.ID,
-		Priority:             priorityToInt(issue.Priority),
-		TriggerCommentID:     triggerCommentID,
-		CoalescedCommentIds:  coalescedCommentIDs,
-		TriggerSummary:       s.buildCommentTriggerSummary(ctx, issue.WorkspaceID, triggerCommentID),
-		ForceFreshSession:    pgtype.Bool{Bool: forceFreshSession, Valid: forceFreshSession},
-		HandoffNote:          pgtype.Text{String: handoffNote, Valid: handoffNote != ""},
-		UsageSquadID:         inheritedSquadID,
-		OriginatorUserID:     originatorUserID,
-		AccountableUserID:    attr.AccountableUserID,
-		RuleVersionID:        attr.RuleVersionID,
-		RerunOfTaskID:        rerunOfTaskID,
-		FreshRerun:           pgtype.Bool{Bool: freshRerun, Valid: true},
-		RuntimeMcpOverlay:    runtimeMCPOverlay.Overlay,
-		RuntimeConnectedApps: runtimeMCPOverlay.ConnectedApps,
-		OriginatorSource:     attrSource,
-		DelegatedFromTaskID:  attrDelegatedFrom,
-		TriggerEvidenceKind:  attrEvidenceKind,
-		TriggerEvidenceRefID: attrEvidenceRef,
-		// Stamp the reviewed head so dedup can distinguish this run's target
-		// from a later request against a new HEAD (TEN-356).
-		HeadSha: headShaText(s.ResolveIssueReviewSHA(ctx, issue.ID)),
-	}
+	createParams.TriggerCommentID = triggerCommentID
+	createParams.CoalescedCommentIds = coalescedCommentIDs
+	createParams.TriggerSummary = s.buildCommentTriggerSummary(ctx, issue.WorkspaceID, triggerCommentID)
+	createParams.ForceFreshSession = pgtype.Bool{Bool: forceFreshSession, Valid: forceFreshSession}
+	createParams.HandoffNote = pgtype.Text{String: handoffNote, Valid: handoffNote != ""}
+	createParams.UsageSquadID = s.resolveInheritedSquadID(ctx, issue, issue.AssigneeID, pgtype.UUID{}, createParams.DelegatedFromTaskID)
+	createParams.RerunOfTaskID = rerunOfTaskID
+	createParams.FreshRerun.Bool = freshRerun
+	// Stamp the reviewed head so dedup can distinguish this run's target
+	// from a later request against a new HEAD (TEN-356).
+	createParams.HeadSha = headShaText(s.ResolveIssueReviewSHA(ctx, issue.ID))
 	task, err := s.createIssueTaskWithBlockerRelease(ctx, origin, createParams.AgentID, func(q *db.Queries) (db.AgentTaskQueue, error) {
 		if fireAt.Valid {
 			return q.CreateDeferredChannelIssueTask(ctx, db.CreateDeferredChannelIssueTaskParams{
