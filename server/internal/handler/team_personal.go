@@ -39,6 +39,7 @@ func (h *Handler) ConfigurePersonalRuns(identity *teammanaged.Identity) error {
 type runFile struct {
 	project  personalAuthority
 	revision string
+	consent  string
 	ref      teamfiles.Selection
 }
 

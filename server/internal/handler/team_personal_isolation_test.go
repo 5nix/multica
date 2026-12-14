@@ -169,4 +169,36 @@ func TestTeamTemplateIsolatedRepositoryAndFile(t *testing.T) {
 	if err = read(); err != nil {
 		t.Fatal(err)
 	}
+
+	run.Close()
+	for _, change := range []string{"unchanged", "withdraw and restore", "provider unavailable"} {
+		t.Run(change, func(t *testing.T) {
+			finished := false
+			err := h.ControlPersonalRun(ctx, f.claim, 1, f.prove, func(_ context.Context, s *PersonalSession) error {
+				choose(true, true)
+				if err := s.WithResources(func(c context.Context, a PersonalResources) error {
+					b, err := a.ReadRepositoryFile(c, 1, 101, personalCommit, "sample")
+					if err != nil || string(b) != "hello\n" {
+						t.Fatalf("repository read failed: %v", err)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				switch change {
+				case "withdraw and restore":
+					choose(true, false)
+					choose(true, true)
+				case "provider unavailable":
+					p.status = 503
+				}
+				finished = true
+				return nil
+			})
+			p.status = 200
+			if !finished || (err == nil) != (change == "unchanged") {
+				t.Fatalf("unexpected repository completion: %v", err)
+			}
+		})
+	}
 }

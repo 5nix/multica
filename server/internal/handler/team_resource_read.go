@@ -16,9 +16,10 @@ type resourceRead struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu    sync.Mutex
-	files map[string]bool
-	repos map[repoChoice]*repoConsent
+	mu      sync.Mutex
+	files   map[string]string
+	receipt *resourceRead
+	repos   map[repoChoice]*repoConsent
 }
 
 // Called with the run lock. Cancellation interrupts the child, but admission
@@ -43,13 +44,17 @@ type PersonalResources interface {
 // supplied context to control its child and wait for exit before returning.
 // It must not publish output before this method returns success.
 func (r *PersonalRun) WithResources(parent context.Context, use func(context.Context, PersonalResources) error) error {
+	return r.withResources(parent, use, nil)
+}
+
+func (r *PersonalRun) withResources(parent context.Context, use func(context.Context, PersonalResources) error, receipt *resourceRead) error {
 	if r == nil || use == nil || r.CheckAccess(parent) != nil {
 		return teamfiles.ErrDenied
 	}
 	runs := r.h.personalRuns
 	task := r.claim.Task
 	ctx, cancel := context.WithCancel(parent)
-	reader := &resourceRead{run: r, ctx: ctx, cancel: cancel}
+	reader := &resourceRead{run: r, ctx: ctx, cancel: cancel, receipt: receipt}
 	runs.mu.Lock()
 	if runs.active[task] != r || runs.readers[task] != nil {
 		runs.mu.Unlock()
@@ -120,9 +125,9 @@ func (a *resourceRead) complete() error {
 			return teamfiles.ErrDenied
 		}
 	}
-	for id := range a.files {
+	for id, consent := range a.files {
 		f, ok := r.files[id]
-		if !ok || r.h.TeamFiles == nil || !r.h.FeatureFlags.IsEnabled(a.ctx, featureflags.TeamFiles, false) {
+		if !ok || (consent != "" && consent != f.consent) || r.h.TeamFiles == nil || !r.h.FeatureFlags.IsEnabled(a.ctx, featureflags.TeamFiles, false) {
 			return teamfiles.ErrDenied
 		}
 		revision, err := r.h.TeamFiles.Revision(r.fileContext(a.ctx), r.claim.Workspace, id)
@@ -137,6 +142,20 @@ func (a *resourceRead) complete() error {
 	defer runs.mu.Unlock()
 	if a.ctx.Err() != nil || r.closed.Load() || !runs.identity.Live(r.claim, r.permit.Load()) {
 		return teamfiles.ErrDenied
+	}
+	// The session operation lock serializes receipt updates. Keep the
+	// first grant even if a later operation obtained a new one for the same ID.
+	if receipt := a.receipt; receipt != nil {
+		for id := range a.files {
+			if _, seen := receipt.files[id]; !seen {
+				receipt.files[id] = r.files[id].consent
+			}
+		}
+		for key, choice := range a.repos {
+			if _, seen := receipt.repos[key]; !seen {
+				receipt.repos[key] = choice
+			}
+		}
 	}
 	return nil
 }
@@ -156,9 +175,9 @@ func (a *resourceRead) ReadFile(ctx context.Context, id string) ([]byte, error) 
 	if err == nil {
 		a.mu.Lock()
 		if a.files == nil {
-			a.files = make(map[string]bool)
+			a.files = make(map[string]string)
 		}
-		a.files[id] = true
+		a.files[id] = ""
 		a.mu.Unlock()
 	}
 	if a.ctx.Err() != nil {

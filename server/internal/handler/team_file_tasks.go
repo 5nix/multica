@@ -83,7 +83,7 @@ func (h *Handler) TeamFileTasks(w http.ResponseWriter, req *http.Request) {
 		if err != nil {
 			return err
 		}
-		r.files[id] = runFile{revision: revision, ref: ref, project: project}
+		r.files[id] = runFile{revision: revision, consent: r.version, ref: ref, project: project}
 		return nil
 	})
 }

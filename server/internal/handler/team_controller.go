@@ -2,9 +2,13 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/teamfiles"
 	"github.com/multica-ai/multica/server/internal/teammanaged"
@@ -17,6 +21,7 @@ import (
 type PersonalSession struct {
 	ctx       context.Context
 	run       *PersonalRun
+	inputs    *resourceRead
 	operation *sync.Mutex // shared even when a caller copies the session value
 }
 
@@ -25,7 +30,7 @@ func (s *PersonalSession) WithResources(use func(context.Context, PersonalResour
 		return teamfiles.ErrDenied
 	}
 	defer s.operation.Unlock()
-	return s.run.WithResources(s.ctx, use)
+	return s.run.withResources(s.ctx, use, s.inputs)
 }
 
 func (s *PersonalSession) ReviewedTemplate() (ReviewedTemplate, error) {
@@ -41,7 +46,8 @@ const personalCheckInterval = 4 * time.Second
 
 // ControlPersonalRun supervises a single assignment. The caller verifies
 // isolation independently of the signer and joins all child processes before
-// returning from use. Only a successful return permits committing any result.
+// returning from use. Success attests to local completion only. Publishing
+// requires a separate transactional check of the task generation and authority.
 // Version zero is for the initiator's own agent.
 func (h *Handler) ControlPersonalRun(ctx context.Context, c teammanaged.Claim, version int64, prove teammanaged.Prover, use func(context.Context, *PersonalSession) error) error {
 	ticker := time.NewTicker(personalCheckInterval)
@@ -72,24 +78,17 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 	if err != nil {
 		return teamfiles.ErrDenied
 	}
-	stamp, err := h.Queries.ReservePersonalController(parent, db.ReservePersonalControllerParams{WorkspaceID: ws, TaskID: task})
-	if err != nil || !stamp.Valid {
-		return teamfiles.ErrDenied
+	slot := db.ReservePersonalControllerParams{WorkspaceID: ws, TaskID: task, Stamp: pgtype.UUID{Bytes: uuid.New(), Valid: true}}
+	if err := h.reserveController(parent, slot); err != nil {
+		return err
 	}
 	canRelease := true
 	defer func() {
-		if !canRelease {
-			return
-		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), personalCheckInterval)
-		defer cancel()
-		n, err := h.Queries.ReleasePersonalController(cleanup, db.ReleasePersonalControllerParams{
-			WorkspaceID: ws, TaskID: task, Stamp: stamp,
-		})
-		if (err != nil || n != 1) && result == nil {
+		if canRelease && !h.releaseController(parent, slot) && result == nil {
 			result = teamfiles.ErrDenied
 		}
 	}()
+	stamp := slot.Stamp
 	authority := personalAuthority{workspace: ws, resources: []pgtype.UUID{task}, stamps: []pgtype.UUID{stamp}}
 	run, err := h.openPersonalSession(parent, c, p, version, authority)
 	if err != nil {
@@ -110,7 +109,8 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 	// withdraws, even when the child has not yet returned.
 	unwatch := context.AfterFunc(parent, run.invalidate)
 	defer unwatch()
-	session := &PersonalSession{ctx: ctx, run: run, operation: new(sync.Mutex)}
+	inputs := &resourceRead{ctx: ctx, run: run, files: make(map[string]string), repos: make(map[repoChoice]*repoConsent)}
+	session := &PersonalSession{ctx: ctx, run: run, operation: new(sync.Mutex), inputs: inputs}
 	done := make(chan struct{})
 	joined := make(chan struct{})
 	go func() {
@@ -139,18 +139,59 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 		return teamfiles.ErrDenied
 	}
 	defer session.operation.Unlock()
+	// An operation may have finished before the caller withdrew an input.
+	// Retain the original consent for every input through the final decision.
+	if inputs.recheckRepositories() != nil {
+		return teamfiles.ErrDenied
+	}
 	close(done)
 	<-joined
 	if ctx.Err() != nil || run.CheckAccess(ctx) != nil {
 		return teamfiles.ErrDenied
 	}
-	runs.mu.Lock()
-	defer runs.mu.Unlock()
-	if runs.active[c.Task] != run || run.closed.Load() || ctx.Err() != nil || !runs.identity.Live(c, run.permit.Load()) {
-		return teamfiles.ErrDenied
+	return inputs.complete()
+}
+
+// Choose the stamp before sending the INSERT. If its reply is lost, cleanup
+// can target only this invocation, never a concurrent or older controller.
+func (h *Handler) reserveController(ctx context.Context, slot db.ReservePersonalControllerParams) error {
+	for attempt := 0; attempt < 3; attempt++ {
+		stamp, err := h.Queries.ReservePersonalController(ctx, slot)
+		if err == nil && stamp == slot.Stamp {
+			return nil
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return teamfiles.ErrDenied
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			h.releaseController(ctx, slot)
+			return teamfiles.ErrDenied
+		}
+		// The admission trigger fails before inserting on stripe contention.
+		if attempt < 2 {
+			select {
+			case <-ctx.Done():
+				return teamfiles.ErrDenied
+			case <-time.After(time.Duration(attempt+1) * 10 * time.Millisecond):
+			}
+		}
 	}
-	stop()
-	return nil
+	return teamfiles.ErrDenied
+}
+
+func (h *Handler) releaseController(parent context.Context, slot db.ReservePersonalControllerParams) bool {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), personalCheckInterval)
+	defer cancel()
+	for attempt := 0; attempt < 2; attempt++ {
+		ctx, stop := context.WithTimeout(cleanup, personalCheckInterval/2)
+		n, err := h.Queries.ReleasePersonalController(ctx, db.ReleasePersonalControllerParams{WorkspaceID: slot.WorkspaceID, TaskID: slot.TaskID, Stamp: slot.Stamp})
+		stop()
+		if err == nil {
+			return n == 1
+		}
+	}
+	return false
 }
 
 func (s *PersonalSession) monitor(prove teammanaged.Prover, ticks <-chan time.Time, done <-chan struct{}) {

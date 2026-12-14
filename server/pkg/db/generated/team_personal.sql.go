@@ -52,8 +52,8 @@ func (q *Queries) ReleasePersonalController(ctx context.Context, arg ReleasePers
 }
 
 const reservePersonalController = `-- name: ReservePersonalController :one
-INSERT INTO team_personal_watch (workspace_id, resource_id, kind, subject_id)
-VALUES ($1, $2, 'controller', $2)
+INSERT INTO team_personal_watch (workspace_id, resource_id, kind, subject_id, stamp)
+VALUES ($1, $2, 'controller', $2, $3)
 ON CONFLICT DO NOTHING
 RETURNING stamp
 `
@@ -61,12 +61,13 @@ RETURNING stamp
 type ReservePersonalControllerParams struct {
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 	TaskID      pgtype.UUID `json:"task_id"`
+	Stamp       pgtype.UUID `json:"stamp"`
 }
 
 // Unlike shared permission watches, one task has exactly one controller.
 // A lost connection cannot prove the previous controller has stopped.
 func (q *Queries) ReservePersonalController(ctx context.Context, arg ReservePersonalControllerParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, reservePersonalController, arg.WorkspaceID, arg.TaskID)
+	row := q.db.QueryRow(ctx, reservePersonalController, arg.WorkspaceID, arg.TaskID, arg.Stamp)
 	var stamp pgtype.UUID
 	err := row.Scan(&stamp)
 	return stamp, err

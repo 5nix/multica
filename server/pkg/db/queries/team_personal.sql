@@ -16,8 +16,8 @@ WHERE w.workspace_id = @workspace_id AND w.resource_id = ANY(@resources::uuid[])
 -- name: ReservePersonalController :one
 -- Unlike shared permission watches, one task has exactly one controller.
 -- A lost connection cannot prove the previous controller has stopped.
-INSERT INTO team_personal_watch (workspace_id, resource_id, kind, subject_id)
-VALUES (@workspace_id, @task_id, 'controller', @task_id)
+INSERT INTO team_personal_watch (workspace_id, resource_id, kind, subject_id, stamp)
+VALUES (@workspace_id, @task_id, 'controller', @task_id, @stamp)
 ON CONFLICT DO NOTHING
 RETURNING stamp;
 
