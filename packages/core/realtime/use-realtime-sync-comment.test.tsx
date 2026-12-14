@@ -132,6 +132,26 @@ describe("useRealtimeSync — comment activity cache coherence", () => {
     expect(result.current.data).toEqual(fresh);
   });
 
+  it("follows another member resolving and reopening a focused historical reply", async () => {
+    const { ws, handlers } = createRecordingWs();
+    const stores = createStores();
+    const reply = { id: "reply", issue_id: "issue-1", resolved_at: null as string | null };
+    const read = vi.fn(async () => [{ ...reply }]);
+    const { result } = renderHook(() => {
+      useRealtimeSync(ws, stores);
+      return useQuery({ queryKey: issueKeys.commentThread("issue-1", reply.id), queryFn: read });
+    }, { wrapper: createWrapper(qc) });
+    await waitFor(() => expect(result.current.data?.[0]?.resolved_at).toBeNull());
+
+    reply.resolved_at = "2026-03-01T09:00:00Z";
+    act(() => handlers["comment:resolved"]?.({ comment: { ...reply } }));
+    await waitFor(() => expect(result.current.data?.[0]?.resolved_at).toBe(reply.resolved_at));
+
+    reply.resolved_at = null;
+    act(() => handlers["comment:unresolved"]?.({ comment: { ...reply } }));
+    await waitFor(() => expect(result.current.data?.[0]?.resolved_at).toBeNull());
+  });
+
   it("keeps an inactive thread stale if a pre-edit background read finishes late", async () => {
     const { ws, handlers } = createRecordingWs();
     const stores = createStores();

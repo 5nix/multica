@@ -1683,7 +1683,7 @@ export function useRealtimeSync(
     };
     // The view patches a loaded timeline in place. First reads and separate
     // historical threads have no such patch, so replace their stale snapshots.
-    const refreshEditedDiscussion = (issueId: string) => {
+    const refreshChangedDiscussion = (issueId: string) => {
       const queryKey = issueKeys.timeline(issueId);
       void qc.cancelQueries({ queryKey, predicate: (q) => q.state.data === undefined || !q.isActive() });
       invalidateTimeline(issueId);
@@ -1760,7 +1760,7 @@ export function useRealtimeSync(
       const payload = p as CommentUpdatedPayload;
       const { comment, issue_revision } = payload;
       if (!comment?.issue_id) return;
-      refreshEditedDiscussion(comment.issue_id);
+      refreshChangedDiscussion(comment.issue_id);
       invalidateCommentFiles(comment.issue_id);
       const wsId = getCurrentWsId();
       if (wsId) {
@@ -1778,7 +1778,7 @@ export function useRealtimeSync(
       const payload = p as CommentDeletedPayload;
       const { issue_id, issue_revision } = payload;
       if (!issue_id) return;
-      refreshEditedDiscussion(issue_id);
+      refreshChangedDiscussion(issue_id);
       invalidateCommentFiles(issue_id);
       const wsId = getCurrentWsId();
       if (wsId) {
@@ -1794,12 +1794,12 @@ export function useRealtimeSync(
 
     const unsubCommentResolved = ws.on("comment:resolved", (p) => {
       const { comment } = p as CommentResolvedPayload;
-      if (comment?.issue_id) invalidateTimeline(comment.issue_id);
+      if (comment?.issue_id) refreshChangedDiscussion(comment.issue_id);
     });
 
     const unsubCommentUnresolved = ws.on("comment:unresolved", (p) => {
       const { comment } = p as CommentUnresolvedPayload;
-      if (comment?.issue_id) invalidateTimeline(comment.issue_id);
+      if (comment?.issue_id) refreshChangedDiscussion(comment.issue_id);
     });
 
     const unsubActivityCreated = ws.on("activity:created", (p) => {
