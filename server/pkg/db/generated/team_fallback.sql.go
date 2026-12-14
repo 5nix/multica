@@ -11,6 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activeTeamIssueSuccessor = `-- name: ActiveTeamIssueSuccessor :one
+SELECT child.id
+FROM agent_task_queue parent
+JOIN team_task_fallback original ON original.task_id = parent.id AND original.agent_id = parent.agent_id
+JOIN agent_task_queue child ON child.issue_id = parent.issue_id AND child.agent_id = parent.agent_id
+JOIN team_task_fallback next_route ON next_route.task_id = child.id AND next_route.agent_id = child.agent_id
+    AND next_route.workspace_id = original.workspace_id AND next_route.root_task_id = original.root_task_id
+WHERE parent.id = $1 AND parent.status = 'failed'
+  AND child.attempt > parent.attempt AND child.retry_of_task_id IS NOT NULL
+  AND child.status IN ('queued', 'deferred', 'dispatched', 'running', 'waiting_local_directory')
+  AND parent.chat_session_id IS NULL AND child.chat_session_id IS NULL
+`
+
+func (q *Queries) ActiveTeamIssueSuccessor(ctx context.Context, taskID pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, activeTeamIssueSuccessor, taskID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const clearTerminalProjectHandoffs = `-- name: ClearTerminalProjectHandoffs :exec
 UPDATE team_task_fallback AS route
 SET project_handoff = NULL, release_project = NULL

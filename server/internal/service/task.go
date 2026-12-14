@@ -3326,12 +3326,24 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 				err       error
 			)
 			if opts.UserInitiated {
-				cancelled, err = qtx.CancelAgentTaskByUser(ctx, db.CancelAgentTaskByUserParams{
+				params := db.CancelAgentTaskByUserParams{
 					ID:              taskID,
 					CancelledByType: pgtype.Text{String: opts.CancelledBy.Type, Valid: true},
 					CancelledByID:   opts.CancelledBy.ID,
 					CancelledByName: pgtype.Text{String: opts.CancelledBy.Name, Valid: opts.CancelledBy.Name != ""},
-				})
+				}
+				for {
+					cancelled, err = qtx.CancelAgentTaskByUser(ctx, params)
+					if !errors.Is(err, pgx.ErrNoRows) {
+						break
+					}
+					// A failure can commit a successor while cancellation waits on
+					// the old row. Read again after the conditional update settles.
+					params.ID, err = qtx.ActiveTeamIssueSuccessor(ctx, params.ID)
+					if err != nil {
+						return err
+					}
+				}
 			} else if opts.ErrorMessage != "" || opts.FailureReason != "" {
 				cancelled, err = qtx.CancelAgentTaskWithReason(ctx, db.CancelAgentTaskWithReasonParams{
 					ID:            taskID,
