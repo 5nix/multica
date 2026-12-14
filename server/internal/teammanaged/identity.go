@@ -71,7 +71,6 @@ type issuer struct {
 	registered  func(Claim) (ed25519.PublicKey, bool)
 	isolated    func(Claim) bool
 	mu          sync.Mutex
-	revision    uint64
 	proofs      map[[32]byte]*proof
 }
 
@@ -136,27 +135,37 @@ func (i *Identity) challenge(c Claim, state proofState) ([32]byte, *proof, error
 		return n, nil, errProof
 	}
 	a := i.issuer
-	a.mu.Lock()
-	revision := a.revision
-	a.mu.Unlock()
-	key, ok := a.registered(c)
-	if !ok || len(key) != ed25519.PublicKeySize || [32]byte(key) == [32]byte{} {
-		return n, nil, errProof
-	}
 	rand.Read(n[:])
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	now := time.Now()
 	for nonce, r := range a.proofs {
 		if !now.Before(r.expires) {
 			a.retire(nonce, r)
 		}
 	}
-	if revision != a.revision || n == [32]byte{} || a.proofs[n] != nil || len(a.proofs) >= maxProofs {
+	if n == [32]byte{} || a.proofs[n] != nil || len(a.proofs) >= maxProofs {
+		a.mu.Unlock()
 		return [32]byte{}, nil, errProof
 	}
-	r := &proof{state: state, claim: c, key: [32]byte(key), expires: now.Add(proofLifetime)}
+	// Track the lookup itself so Revoke can invalidate this machine's
+	// outstanding requests without interrupting another machine's renewal.
+	// Verify cannot consume the nonce until the lookup has completed.
+	r := &proof{state: checking, claim: c, expires: now.Add(proofLifetime)}
 	a.proofs[n] = r
+	a.mu.Unlock()
+
+	key, ok := a.registered(c)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.proofs[n] != r {
+		return [32]byte{}, nil, errProof
+	}
+	if !ok || len(key) != ed25519.PublicKeySize || [32]byte(key) == [32]byte{} || !time.Now().Before(r.expires) {
+		a.retire(n, r)
+		return [32]byte{}, nil, errProof
+	}
+	r.key = [32]byte(key)
+	r.state = state
 	return n, r, nil
 }
 
@@ -355,7 +364,6 @@ func (i *Identity) Revoke(owner, daemon string) {
 	a := i.issuer
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.revision++
 	for n, r := range a.proofs {
 		if strings.EqualFold(r.claim.Owner, owner) && r.claim.Daemon == daemon {
 			a.retire(n, r)
