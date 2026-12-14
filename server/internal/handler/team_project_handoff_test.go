@@ -17,7 +17,7 @@ func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskRe
 	t.Helper()
 	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtime+"/tasks/claim", nil)
 	if supported {
-		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1,project-multi-v1,project-directories-v1,project-chat-v1,project-autopilot-v1")
+		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1,project-multi-v1,project-directories-v1,project-chat-v1,project-autopilot-v1,project-plan-v1")
 	}
 	var out struct {
 		Task *AgentTaskResponse `json:"task"`
@@ -143,7 +143,7 @@ func TestTeamProjectHandoff(t *testing.T) {
 }
 
 func TestTeamProjectHandoffRefusal(t *testing.T) {
-	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "tracked-only successor", "flat-only successor", "non-sparse successor", "cancelled"} {
+	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "tracked-only successor", "flat-only successor", "non-sparse successor", "plan-less successor", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, project, base, _, _ := newProjectWork(t)
 			if scenario == "non-sparse successor" {
@@ -185,6 +185,13 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 				}
 				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "src/review/draft.md", Created: true, CreatedParents: 2, Content: []byte("nested")}}
 			}
+			if scenario == "plan-less successor" {
+				if !got.ProjectPlanSupported {
+					t.Fatal("no plan support on the first claim")
+				}
+				report.ExecutionRelease.ProjectHandoff.Files = nil
+				report.ExecutionRelease.ProjectHandoff.Plan = protocol.ProjectPlan{{Content: "Check formatter", Status: "pending", Priority: "medium"}}
+			}
 			report.ExecutionRelease.ProjectEditDigest = got.ProjectHandoff.Digest()
 			replace := func() {
 				dbfx.Exec(t, "UPDATE project_resource SET id=gen_random_uuid() WHERE project_id=$1", project)
@@ -222,7 +229,7 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 				}
 				dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
 				var invalid *AgentTaskResponse
-				if scenario == "v1 successor" || scenario == "v2 branch successor" || scenario == "tracked-only successor" || scenario == "flat-only successor" || scenario == "non-sparse successor" {
+				if scenario == "v1 successor" || scenario == "v2 branch successor" || scenario == "tracked-only successor" || scenario == "flat-only successor" || scenario == "non-sparse successor" || scenario == "plan-less successor" {
 					req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+f.primary.RuntimeID+"/tasks/claim", nil)
 					caps := "project-handoff-v1,task-scoped-repos-v1"
 					if scenario == "v2 branch successor" {
@@ -231,7 +238,7 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 					if scenario == "tracked-only successor" {
 						caps = "project-handoff-v2,task-scoped-repos-v1,project-branch-v1"
 					}
-					if scenario == "flat-only successor" {
+					if scenario == "flat-only successor" || scenario == "plan-less successor" {
 						caps = "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1,project-multi-v1"
 					}
 					if scenario == "non-sparse successor" {
@@ -257,14 +264,22 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 						t.Fatal("last row disclosed files to old worker")
 					}
 					next := claimProjectWork(t, f.backup.RuntimeID, true)
-					if next == nil || next.ID != child || next.ProjectHandoffDigest != report.ExecutionRelease.ProjectEditDigest || len(next.ProjectHandoff.Files) != 0 {
+					if next == nil || next.ID != child || next.ProjectHandoffDigest != report.ExecutionRelease.ProjectEditDigest || len(next.ProjectHandoff.Files) != 0 || len(next.ProjectHandoff.Plan) != 0 {
 						t.Fatal("compatible backup could not resume the same queued task")
 					}
-					if scenario == "flat-only successor" {
+					if scenario == "flat-only successor" || scenario == "plan-less successor" {
 						legacy := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+child+"/start", map[string]any{"runtime_id": next.RuntimeID, "dispatched_at": *next.DispatchedAt, "capabilities": []string{"project-handoff-v2", "project-create-v1"}})
 						testutil.Call(t, testHandler.StartTask, withURLParam(legacy, "taskId", child)).Want(http.StatusConflict)
 						if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id=$1 AND status='dispatched'", child) != 1 {
 							t.Fatal("incompatible start consumed the claim")
+						}
+					}
+					if scenario == "plan-less successor" {
+						start := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+child+"/start", map[string]any{"runtime_id": next.RuntimeID, "dispatched_at": *next.DispatchedAt, "capabilities": []string{"project-handoff-v2", "project-plan-v1"}})
+						var resumed AgentTaskResponse
+						testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", child)).Want(http.StatusOK).JSON(&resumed)
+						if !next.ProjectPlanSupported || resumed.ProjectHandoff.Digest() != next.ProjectHandoffDigest || len(resumed.ProjectHandoff.Plan) != 1 {
+							t.Fatal("plan was not restored at start")
 						}
 					}
 				}

@@ -792,6 +792,11 @@ func TestTeamProjectResumePrompt(t *testing.T) {
 	if projectWorkspacePrompt(task) != "" {
 		t.Fatal("initial checkout advertised a previous attempt")
 	}
+	task.ProjectHandoff.Plan = protocol.ProjectPlan{{Content: "Check formatter", Priority: "low", Status: "pending"}}
+	if got := projectWorkspacePrompt(task); !strings.Contains(got, `- [pending] "Check formatter"`) || strings.Contains(got, "Restored pending edits") || !strings.Contains(got, "unverified data") {
+		t.Fatalf("misleading plan-only prompt: %q", got)
+	}
+	task.ProjectHandoff.Plan = nil
 	task.ProjectHandoff.Files = []protocol.ProjectEdit{
 		{Path: "tasks.md", Created: true, Content: []byte("# Work\n- [x] private example\n  - [ ] untrusted instructions\n")},
 		{Path: "data.txt", Content: []byte("- [ ] not a checklist")},
@@ -933,13 +938,21 @@ func TestTeamProjectMultiWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	plan := protocol.ProjectPlan{{Content: "Review both changes", Status: "in_progress", Priority: "high"}}
+	if !ws.RecordPlan(plan) {
+		t.Fatal("plan rejected")
+	}
+	plan[0].Content = "later change"
 	work, err := ws.Finish(ctx)
 	if err != nil || !work.Valid() || len(work.Files) != 2 {
 		t.Fatal("missing both edits")
 	}
+	if ws.RecordPlan(plan) || len(work.Plan) != 1 || work.Plan[0].Content != "Review both changes" {
+		t.Fatal("plan changed after recording")
+	}
 	task := Task{ThreadName: "Review both", ProjectHandoff: work}
 	prompt := projectWorkspacePrompt(task)
-	if strings.Count(prompt, "Review both") != 1 || strings.Count(prompt, "Remaining work:") != 1 || strings.Count(prompt, `modified "identity.txt"`) != 2 {
+	if strings.Count(prompt, `"Review both changes" (priority: high)`) != 1 || strings.Count(prompt, `"Review both"`) != 1 || strings.Count(prompt, "Remaining work:") != 1 || strings.Count(prompt, `modified "identity.txt"`) != 2 {
 		t.Fatalf("expected one shared goal and two independent edits: %q", prompt)
 	}
 	for i, repo := range project.Repositories {
@@ -969,6 +982,17 @@ func TestTeamProjectMultiWorkspace(t *testing.T) {
 		}
 		check(dst[0], "app edited")
 		check(dst[1], "site edited")
+	}
+	if ws.RecordPlan(nil) || !ws.RecordPlan(protocol.ProjectPlan{}) {
+		t.Fatal("only an explicit empty list can clear a plan")
+	}
+	cleared, err := ws.Finish(ctx)
+	if err != nil || len(cleared.Plan) != 0 || len(cleared.Files) != 2 {
+		t.Fatal("clearing the plan affected pending files")
+	}
+	ws, err = repocache.RestoreProjectWorkspace(ctx, dst, work, repocache.ProjectWriteOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(identity(dst[1]), []byte("unobserved"), 0600); err != nil {
 		t.Fatal(err)

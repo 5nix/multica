@@ -414,11 +414,13 @@ type AgentTaskResponse struct {
 	projectAutopilotCapable   bool
 	projectChatCapable        bool
 	projectDirectoriesCapable bool
+	projectPlanCapable        bool
 	projectSparseCapable      bool
 	projectMultiCapable       bool
 
 	// Directory support alone does not grant permission to create files.
 	ProjectDirectoriesSupported bool `json:"project_directories_supported,omitempty"`
+	ProjectPlanSupported        bool `json:"project_plan_supported,omitempty"`
 
 	ProjectCreateSupported    bool                     `json:"project_create_supported,omitempty"`
 	ProjectHandoffDigest      string                   `json:"project_handoff_digest,omitempty"`

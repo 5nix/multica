@@ -2801,6 +2801,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			if (task.AutopilotRunID.Valid && !resp.projectAutopilotCapable) || (task.ChatSessionID.Valid && !resp.projectChatCapable) ||
 				!resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.NeedsBranch() && !resp.projectBranchCapable) ||
 				(len(work.Checkout.Repositories) > 0 && !resp.projectMultiCapable) ||
+				(len(work.Plan) > 0 && !resp.projectPlanCapable) ||
 				(work.NeedsDirectories() && !resp.projectDirectoriesCapable) ||
 				(work.Checkout.Sparse() && !resp.projectSparseCapable) || (needsCreate && !resp.projectCreateCapable) {
 				return &service.ClaimDeliveryAuthzError{Reason: "error_project_worker_upgrade", Detail: "worker cannot receive pending edits at start"}
@@ -2810,6 +2811,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			}
 			checkout = work.Checkout
 			resp.ProjectHandoffDigest = work.Digest()
+			resp.ProjectPlanSupported = len(work.Plan) > 0
 			resp.ProjectDirectoriesSupported = work.NeedsDirectories()
 			resp.ProjectHandoff = &protocol.ProjectHandoff{Checkout: work.Checkout}
 		}
@@ -2835,6 +2837,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 				return err
 			}
 			params.ReleaseProject = grant
+			resp.ProjectPlanSupported = resp.projectPlanCapable
 			if resp.ProjectHandoff == nil {
 				resp.ProjectHandoff = &protocol.ProjectHandoff{Checkout: checkout}
 			}
@@ -3490,6 +3493,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	resp.projectSparseCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectSparseV1)
 	resp.projectAutopilotCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectAutopilotV1)
 	resp.projectChatCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectChatV1)
+	resp.projectPlanCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectPlanV1)
 	resp.projectDirectoriesCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectDirectoriesV1)
 	resp.projectCreateCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectCreateV1)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
@@ -5578,6 +5582,7 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 		offered.ProjectWork = &protocol.ProjectHandoff{}
 		offered.ProjectAutopilot = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectAutopilotV1)
 		offered.ProjectChat = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectChatV1)
+		offered.ProjectPlan = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectPlanV1)
 		offered.ProjectDirectories = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectDirectoriesV1)
 		offered.ProjectMulti = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectMultiV1)
 		offered.ProjectSparse = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectSparseV1)

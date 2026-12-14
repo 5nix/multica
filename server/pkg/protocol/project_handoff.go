@@ -153,6 +153,7 @@ func (p ProjectCheckout) IncludesFile(name string) bool {
 type ProjectHandoff struct {
 	Checkout ProjectCheckout `json:"checkout"`
 	Files    []ProjectEdit   `json:"files,omitempty"`
+	Plan     ProjectPlan     `json:"plan,omitempty"`
 }
 type ProjectEdit struct {
 	ResourceID string `json:"resource_id,omitempty"`
@@ -228,7 +229,7 @@ func (h *ProjectHandoff) NeedsDirectories() bool {
 }
 
 func (h *ProjectHandoff) Valid() bool {
-	if h == nil || !h.Checkout.Pinned() || len(h.Files) > 64 {
+	if h == nil || !h.Checkout.Pinned() || len(h.Files) > 64 || !h.Plan.Valid() {
 		return false
 	}
 	repos := map[string]ProjectCheckout{}
@@ -277,7 +278,7 @@ func (h *ProjectHandoff) ForRepository(repo ProjectCheckout) ProjectHandoff {
 	return part
 }
 
-// Digest binds the writer receipt to the exact ordered edits and resource.
+// Digest binds the writer receipt to the checkout, ordered edits and reported plan.
 func (h *ProjectHandoff) Digest() string {
 	if !h.Valid() {
 		return ""

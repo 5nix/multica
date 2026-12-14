@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"log/slog"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // fakeTraecliACPScript impersonates the official `traecli acp serve` for unit
@@ -432,6 +434,7 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 		return `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":` + body + `}}`
 	}
 	usage := update(`{"sessionUpdate":"usage_update","used":1,"size":32}`)
+	plan := update(`{"sessionUpdate":"plan","entries":[{"content":"Verify edits","status":"pending","priority":"high"}]}`)
 	start := update(`{"sessionUpdate":"tool_call","toolCallId":"a","status":"in_progress","title":"Bash"}`)
 	done := update(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}`)
 	fake := filepath.Join(t.TempDir(), "traecli")
@@ -441,6 +444,13 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 		resume, holdOpen, crash, want             bool
 		child, retry, changedSession, wantStopped bool
 	}{
+		{name: "project plan", updates: usage + "\n" + plan, want: true, wantStopped: true},
+		{name: "plan without negotiation", updates: usage + "\n" + plan},
+		{name: "project plan and tool", updates: usage + "\n" + plan + "\n" + start},
+		{name: "project plan after response", updates: usage, trailing: plan},
+		{name: "project plan unknown data", updates: usage + "\n" + strings.Replace(plan, `"entries"`, `"toolCallId":"1","entries"`, 1)},
+		{name: "project plan invalid status", updates: usage + "\n" + strings.Replace(plan, "pending", "unknown", 1)},
+		{name: "project plan no turn", updates: plan},
 		{name: "verified clean turn", updates: usage, want: true, wantStopped: true},
 		{name: "leader exited with live child", updates: usage, child: true, want: true},
 		{name: "multiple stream attempts", updates: usage, retry: true, want: true},
@@ -465,6 +475,13 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 			t.Parallel()
 			env := map[string]string{"TRAE_TEST_ERROR": failure, "TRAE_TEST_UPDATES": tc.updates, "TRAE_TEST_TRAILING": tc.trailing}
 			opts := ExecOptions{}
+			recorded := make(chan protocol.ProjectPlan, 1)
+			if strings.HasPrefix(tc.name, "project plan") {
+				opts.RecordProjectPlan = func(p protocol.ProjectPlan) bool {
+					recorded <- p
+					return true
+				}
+			}
 			if tc.resume {
 				opts.ResumeSessionID = "ses_loaded"
 				env["TRAE_TEST_HISTORY"] = strings.Replace(start, "ses_new", "ses_loaded", 1)
@@ -513,6 +530,16 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 				}
 				if err := child.Kill(); err != nil {
 					t.Fatalf("expected live child: %v", err)
+				}
+			}
+			if tc.name == "project plan" {
+				select {
+				case p := <-recorded:
+					if len(p) != 1 || p[0].Content != "Verify edits" {
+						t.Fatal("unexpected plan")
+					}
+				default:
+					t.Fatal("explicit project plan was not captured")
 				}
 			}
 			if result.ProcessTreeStopped != tc.wantStopped {

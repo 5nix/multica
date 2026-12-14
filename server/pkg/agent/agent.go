@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // Backend is the unified interface for executing prompts via coding agents.
@@ -25,9 +27,10 @@ type Backend interface {
 
 // ExecOptions configures a single execution.
 type ExecOptions struct {
-	// These callbacks mediate ACP text access in a pinned project checkout.
-	ReadProjectText  func(context.Context, string) ([]byte, error) `json:"-"`
-	WriteProjectText func(context.Context, string, []byte) error   `json:"-"`
+	// These callbacks mediate ACP text access and plan updates in a pinned project checkout.
+	ReadProjectText   func(context.Context, string) ([]byte, error) `json:"-"`
+	WriteProjectText  func(context.Context, string, []byte) error   `json:"-"`
+	RecordProjectPlan func(protocol.ProjectPlan) bool               `json:"-"`
 	// SkillInvocation is set only for validated member-authored skill selections.
 	SkillInvocation *SkillInvocation
 	// EnableTaskSupplement installs provider hooks only for runs whose daemon/server

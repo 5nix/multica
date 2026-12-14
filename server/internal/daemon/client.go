@@ -230,6 +230,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityProjectAutopilotV1,
 		protocol.DaemonCapabilityProjectChatV1,
 		protocol.DaemonCapabilityProjectDirectoriesV1,
+		protocol.DaemonCapabilityProjectPlanV1,
 		protocol.DaemonCapabilityProjectSparseV1,
 		protocol.DaemonCapabilityProjectMultiV1,
 		protocol.DaemonCapabilityJoinedWakeupsV1,
@@ -554,6 +555,9 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 		if task.ChatSessionID != "" {
 			capabilities = append(capabilities, protocol.DaemonCapabilityProjectChatV1)
 		}
+		if task.ProjectPlanSupported {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectPlanV1)
+		}
 		if task.ProjectDirectoriesSupported {
 			capabilities = append(capabilities, protocol.DaemonCapabilityProjectDirectoriesV1)
 		}
@@ -586,6 +590,7 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 		}
 		if task.ProjectHandoffDigest != "" {
 			if task.ProjectHandoff == nil || task.ProjectHandoffDigest != response.ProjectHandoff.Digest() || !task.ProjectHandoff.Checkout.Equal(response.ProjectHandoff.Checkout) ||
+				(len(response.ProjectHandoff.Plan) > 0 && !task.ProjectPlanSupported) ||
 				(response.ProjectHandoff.NeedsDirectories() && !task.ProjectDirectoriesSupported) {
 				return fmt.Errorf("%w: missing or mismatched project work at start", errInvalidResponseBody)
 			}

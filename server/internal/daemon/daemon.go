@@ -10161,6 +10161,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if projectEditor != nil {
 		execOpts.ReadProjectText = projectEditor.Read
 		execOpts.WriteProjectText = projectEditor.Write
+		if originalTask.ProjectPlanSupported {
+			execOpts.RecordProjectPlan = projectEditor.RecordPlan
+		}
 	}
 	d.registerActiveRepoCheckoutTask(agentToken, activeRepoCheckoutTask{
 		ProjectTask:          projectTask,

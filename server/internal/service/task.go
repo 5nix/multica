@@ -5008,6 +5008,7 @@ type TaskStartCapabilities struct {
 	ProjectAutopilot   bool
 	ProjectChat        bool
 	ProjectDirectories bool
+	ProjectPlan        bool
 	Supplement         bool
 	ProcessCleanup     bool
 }
@@ -5087,6 +5088,7 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 				return nil, err
 			}
 			if (task.AutopilotRunID.Valid && !capabilities[0].ProjectAutopilot) || (task.ChatSessionID.Valid && !capabilities[0].ProjectChat) ||
+				(len(work.Plan) > 0 && !capabilities[0].ProjectPlan) ||
 				(work.NeedsDirectories() && !capabilities[0].ProjectDirectories) ||
 				(work.Checkout.Sparse() && !capabilities[0].ProjectSparse) || (len(work.Checkout.Repositories) > 0 && !capabilities[0].ProjectMulti) {
 				return nil, errFallbackDenied

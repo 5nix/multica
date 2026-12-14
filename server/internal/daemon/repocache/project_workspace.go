@@ -3,6 +3,7 @@ package repocache
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -13,6 +14,7 @@ import (
 type ProjectWorkspace struct {
 	mu       sync.Mutex
 	checkout protocol.ProjectCheckout
+	plan     protocol.ProjectPlan
 	editors  []*ProjectEditor
 	closed   bool
 }
@@ -30,7 +32,7 @@ func RestoreProjectWorkspace(ctx context.Context, trees []ProjectTree, work *pro
 	if !work.Valid() || len(trees) != len(work.Checkout.Members()) {
 		return nil, errProjectHandoff
 	}
-	w := &ProjectWorkspace{checkout: work.Checkout}
+	w := &ProjectWorkspace{checkout: work.Checkout, plan: slices.Clone(work.Plan)}
 	for i, repo := range work.Checkout.Members() {
 		part := work.ForRepository(repo)
 		tree := trees[i]
@@ -84,8 +86,20 @@ func (w *ProjectWorkspace) Write(ctx context.Context, name string, data []byte) 
 	return e.write(ctx, name, data, func(next protocol.ProjectHandoff) bool { return w.snapshot(e, next).Valid() })
 }
 
+// RecordPlan replaces the work list across all repositories. An explicit
+// empty list clears it; a turn with no plan preserves the previous list.
+func (w *ProjectWorkspace) RecordPlan(plan protocol.ProjectPlan) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || plan == nil || !plan.Valid() {
+		return false
+	}
+	w.plan = slices.Clone(plan)
+	return true
+}
+
 func (w *ProjectWorkspace) snapshot(changing *ProjectEditor, next protocol.ProjectHandoff) *protocol.ProjectHandoff {
-	out := &protocol.ProjectHandoff{Checkout: w.checkout}
+	out := &protocol.ProjectHandoff{Checkout: w.checkout, Plan: w.plan}
 	for _, e := range w.editors {
 		part := e.expected
 		if e == changing {

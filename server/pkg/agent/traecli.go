@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -215,7 +216,7 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		},
 	}
 
-	var history traePromptHistory
+	history := traePromptHistory{recordPlan: opts.RecordProjectPlan}
 	var readerErr error
 	readerDone := make(chan struct{})
 	go func() {
@@ -510,6 +511,7 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 // The ACP reader owns this state. Observe frames before the lossy display stream,
 // from session/prompt through EOF, so an orphan update or a late tool start counts.
 type traePromptHistory struct {
+	recordPlan    func(protocol.ProjectPlan) bool
 	sawTurn       bool
 	sawResponse   bool
 	singleAttempt bool
@@ -620,6 +622,19 @@ func (h *traePromptHistory) observe(sessionID string, frame map[string]json.RawM
 			Kind string `json:"sessionUpdate"`
 		}
 		_ = json.Unmarshal(params.Update, &meta)
+		if meta.Kind == "plan" && method == "session/update" && !h.sawResponse && h.recordPlan != nil {
+			// A complete plan replaces the previous one. A plan alone never
+			// establishes a clean turn or clears earlier tool activity.
+			var plan struct {
+				Kind    string               `json:"sessionUpdate"`
+				Entries protocol.ProjectPlan `json:"entries"`
+			}
+			decoder := json.NewDecoder(bytes.NewReader(params.Update))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&plan) == nil && plan.Entries != nil && plan.Entries.Valid() && h.recordPlan(plan.Entries) {
+				return
+			}
+		}
 		if meta.Kind == "available_commands_update" || meta.Kind == "session_info_update" {
 			return
 		}

@@ -183,3 +183,37 @@ func TestProjectCreatedParents(t *testing.T) {
 		t.Fatal("file is also a directory")
 	}
 }
+
+func TestProjectPlanTransfer(t *testing.T) {
+	h := ProjectHandoff{Checkout: ProjectCheckout{ProjectID: "p", ResourceID: "r", URL: "https://example.invalid/repo", Ref: strings.Repeat("b", 40)}}
+	original := h.Digest()
+	h.Plan = ProjectPlan{}
+	if original == "" || h.Digest() != original {
+		t.Fatal("empty plan changed the handoff digest")
+	}
+	entry := ProjectPlanEntry{Content: "Check formatter", Status: "pending", Priority: "medium"}
+	h.Plan = ProjectPlan{entry}
+	first := h.Digest()
+	h.Plan[0].Status = "completed"
+	if first == "" || first == original || first == h.Digest() || h.Digest() == "" {
+		t.Fatal("plan state was not bound to the handoff")
+	}
+	for _, s := range []string{" ", "two\nlines", strings.Repeat("a", 513), "AKIA" + strings.Repeat("A", 16)} {
+		h.Plan[0].Content = s
+		if h.Digest() != "" {
+			t.Fatal("accepted invalid plan text")
+		}
+	}
+	h.Plan[0] = entry
+	h.Plan[0].Priority = "urgent"
+	if h.Valid() {
+		t.Fatal("accepted unknown priority")
+	}
+	h.Plan = nil
+	for range 17 {
+		h.Plan = append(h.Plan, entry)
+	}
+	if h.Valid() {
+		t.Fatal("accepted too many entries")
+	}
+}
