@@ -734,9 +734,19 @@ func gitCloneBareContext(ctx context.Context, url, dest string) error {
 	return gitCloneBareWithOptionsContext(ctx, url, dest, false, nil)
 }
 
+func bareCloneArgs(url string) []string {
+	args := append(caCloneArgs(), "clone", "--bare")
+	// On macOS a local directory copy can intermittently miss loose
+	// objects on an external volume. Transfer reachable objects through Git.
+	if runtime.GOOS == "darwin" && filepath.IsAbs(url) {
+		args = append(args, "--no-local")
+	}
+	return args
+}
+
 func gitCloneBareWithOptionsContext(ctx context.Context, url, dest string, partialClone bool, logger *slog.Logger) error {
 	if partialClone {
-		args := append(caCloneArgs(), "clone", "--bare", "--filter="+partialCloneFilter, url, dest)
+		args := append(bareCloneArgs(url), "--filter="+partialCloneFilter, url, dest)
 		out, err := runGitCombinedOutputContext(ctx, args...)
 		if err != nil {
 			os.RemoveAll(dest)
@@ -764,7 +774,7 @@ func gitCloneBareWithOptionsContext(ctx context.Context, url, dest string, parti
 }
 
 func gitCloneBareFullContext(ctx context.Context, url, dest string) error {
-	args := append(caCloneArgs(), "clone", "--bare", url, dest)
+	args := append(bareCloneArgs(url), url, dest)
 	if out, err := runGitCombinedOutputContext(ctx, args...); err != nil {
 		// Clean up partial clone.
 		os.RemoveAll(dest)
