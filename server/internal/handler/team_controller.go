@@ -5,8 +5,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/teamfiles"
 	"github.com/multica-ai/multica/server/internal/teammanaged"
+	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // PersonalSession belongs to the trusted controller, never the signing
@@ -46,7 +49,7 @@ func (h *Handler) ControlPersonalRun(ctx context.Context, c teammanaged.Claim, v
 	return h.controlPersonalRun(ctx, c, version, prove, use, ticker.C)
 }
 
-func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim, version int64, prove teammanaged.Prover, use func(context.Context, *PersonalSession) error, ticks <-chan time.Time) error {
+func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim, version int64, prove teammanaged.Prover, use func(context.Context, *PersonalSession) error, ticks <-chan time.Time) (result error) {
 	runs := h.personalRuns
 	if runs == nil || version < 0 || prove == nil || use == nil || parent == nil || parent.Err() != nil {
 		return teamfiles.ErrDenied
@@ -58,7 +61,37 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 		return teamfiles.ErrDenied
 	}
 	defer p.Release()
-	run, err := h.openPersonalRun(parent, c, p, version)
+	// Keep a durable, task-wide reservation across cancellation and
+	// signature renewal. Losing a process or its connection is not evidence of
+	// exit. An abandoned reservation therefore needs explicit reconciliation.
+	ws, err := util.ParseUUID(c.Workspace)
+	if err != nil {
+		return teamfiles.ErrDenied
+	}
+	task, err := util.ParseUUID(c.Task)
+	if err != nil {
+		return teamfiles.ErrDenied
+	}
+	stamp, err := h.Queries.ReservePersonalController(parent, db.ReservePersonalControllerParams{WorkspaceID: ws, TaskID: task})
+	if err != nil || !stamp.Valid {
+		return teamfiles.ErrDenied
+	}
+	canRelease := true
+	defer func() {
+		if !canRelease {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), personalCheckInterval)
+		defer cancel()
+		n, err := h.Queries.ReleasePersonalController(cleanup, db.ReleasePersonalControllerParams{
+			WorkspaceID: ws, TaskID: task, Stamp: stamp,
+		})
+		if (err != nil || n != 1) && result == nil {
+			result = teamfiles.ErrDenied
+		}
+	}()
+	authority := personalAuthority{workspace: ws, resources: []pgtype.UUID{task}, stamps: []pgtype.UUID{stamp}}
+	run, err := h.openPersonalSession(parent, c, p, version, authority)
 	if err != nil {
 		return err
 	}
@@ -95,7 +128,11 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 	if ctx.Err() != nil {
 		return teamfiles.ErrDenied
 	}
-	if err := use(ctx, session); err != nil {
+	// Panic and Goexit unwind defers without confirming a child joined.
+	canRelease = false
+	err = use(ctx, session)
+	canRelease = true
+	if err != nil {
 		return err
 	}
 	if !session.operation.TryLock() {

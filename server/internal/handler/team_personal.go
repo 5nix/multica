@@ -60,11 +60,7 @@ type PersonalRun struct {
 	repos                map[repoChoice]*repoConsent
 }
 
-func (h *Handler) OpenPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit) (*PersonalRun, error) {
-	return h.openPersonalRun(ctx, c, p, 0)
-}
-
-func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit, reviewVersion int64) (*PersonalRun, error) {
+func (h *Handler) openPersonalSession(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit, reviewVersion int64, authority personalAuthority) (*PersonalRun, error) {
 	runs := h.personalRuns
 	if runs == nil || !runs.identity.Valid(p, c) {
 		return nil, teamfiles.ErrDenied
@@ -77,7 +73,7 @@ func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *t
 	if err != nil {
 		return nil, teamfiles.ErrDenied
 	}
-	run := &PersonalRun{h: h, reviewVersion: reviewVersion, claim: c, user: uuidToString(t.InitiatorUserID), agent: uuidToString(t.AgentID), session: uuidToString(t.ChatSessionID), version: rand.Text(), files: make(map[string]runFile)}
+	run := &PersonalRun{authority: authority, h: h, reviewVersion: reviewVersion, claim: c, user: uuidToString(t.InitiatorUserID), agent: uuidToString(t.AgentID), session: uuidToString(t.ChatSessionID), version: rand.Text(), files: make(map[string]runFile)}
 	run.permit.Store(p)
 	if err := run.watchAuthority(ctx, t); err != nil {
 		return nil, err

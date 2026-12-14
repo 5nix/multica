@@ -8,7 +8,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/teamfallback"
 	"github.com/multica-ai/multica/server/internal/teamfiles"
-	"github.com/multica-ai/multica/server/internal/teammanaged"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -23,15 +22,6 @@ type ReviewedTemplate struct {
 
 func templateInstance(workspace, user, source string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte("personal-template-v1\x00"+workspace+"\x00"+user+"\x00"+source)))
-}
-
-// OpenReviewedPersonalRun keeps the native source task and its concurrency slot.
-// It never grants the author access to the requester's resources.
-func (h *Handler) OpenReviewedPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit, version int64) (*PersonalRun, error) {
-	if version <= 0 {
-		return nil, teamfiles.ErrDenied
-	}
-	return h.openPersonalRun(ctx, c, p, version)
 }
 
 func (r *PersonalRun) ReviewedTemplate(ctx context.Context) (ReviewedTemplate, error) {

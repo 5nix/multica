@@ -116,3 +116,78 @@ func TestTeamControllerNativeAdmission(t *testing.T) {
 		requireNativeControlDenied(t, x, 1)
 	})
 }
+
+func TestTeamControllerAcrossInstances(t *testing.T) {
+	x := personalChatFixture(t, false)
+	h := testHandler
+	other := &Handler{Queries: h.Queries, DB: h.DB, TxStarter: h.TxStarter, TeamManaged: h.TeamManaged, TaskService: h.TaskService}
+	if err := other.ConfigurePersonalRuns(x.id); err != nil {
+		t.Fatal(err)
+	}
+	try := func() bool {
+		entered := false
+		err := other.ControlPersonalRun(t.Context(), x.claim, 0, x.prove, func(context.Context, *PersonalSession) error { entered = true; return nil })
+		if entered != (err == nil) {
+			t.Fatalf("inconsistent admission: %v %v", entered, err)
+		}
+		return entered
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := h.ControlPersonalRun(ctx, x.claim, 0, x.prove, func(context.Context, *PersonalSession) error {
+		if try() {
+			t.Error("second instance admitted while first was active")
+		}
+		cancel()
+		if try() {
+			t.Error("second instance admitted before canceled controller returned")
+		}
+		return nil
+	})
+	if err == nil {
+		t.Fatal("canceled controller returned success")
+	}
+	if !try() {
+		t.Fatal("second instance could not acquire after confirmed exit")
+	}
+}
+
+func TestTeamControllerReservation(t *testing.T) {
+	for _, scenario := range []string{"interrupted callback", "replaced reservation"} {
+		t.Run(scenario, func(t *testing.T) {
+			x := personalChatFixture(t, false)
+			ws, task := x.claim.Workspace, x.claim.Task
+			const condition = "workspace_id=$1 AND resource_id=$2 AND kind='controller' AND subject_id=$2"
+			t.Cleanup(func() { dbfx.Exec(t, "DELETE FROM team_personal_watch WHERE "+condition, ws, task) })
+			invoke := func() error {
+				return testHandler.ControlPersonalRun(t.Context(), x.claim, 0, x.prove, func(ctx context.Context, s *PersonalSession) error {
+					if scenario == "interrupted callback" {
+						panic("interrupted")
+					}
+					dbfx.Exec(t, "UPDATE team_personal_watch SET stamp=gen_random_uuid() WHERE "+condition, ws, task)
+					if s.WithResources(func(context.Context, PersonalResources) error { return nil }) == nil {
+						t.Fatal("replaced reservation allowed access")
+					}
+					return nil
+				})
+			}
+			if scenario == "interrupted callback" {
+				func() {
+					defer func() {
+						if recover() != "interrupted" {
+							t.Fatal("missing interruption")
+						}
+					}()
+					_ = invoke()
+				}()
+			} else if invoke() == nil {
+				t.Fatal("stale controller published")
+			}
+			requireNativeControlDenied(t, x, 0)
+			var count int
+			if err := testHandler.DB.QueryRow(t.Context(), "SELECT count(*) FROM team_personal_watch WHERE "+condition, ws, task).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("lost reservation: %d %v", count, err)
+			}
+		})
+	}
+}

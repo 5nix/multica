@@ -251,3 +251,22 @@ func TestTeamPersonalGrantBoundary(t *testing.T) {
 	dbfx.Exec(t, "UPDATE chat_session SET project_id=$2 WHERE id=$1", x.chat.session, project)
 	openDenied()
 }
+
+// Low-level tests drive permit rotation and withdrawal one step at a time.
+// Only ControlPersonalRun should open a resource handle outside tests.
+func (h *Handler) OpenPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit) (*PersonalRun, error) {
+	return h.openPersonalRun(ctx, c, p, 0)
+}
+
+func (h *Handler) openPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit, reviewVersion int64) (*PersonalRun, error) {
+	return h.openPersonalSession(ctx, c, p, reviewVersion, personalAuthority{})
+}
+
+// OpenReviewedPersonalRun keeps the native source task and its concurrency slot.
+// It never grants the author access to the requester's resources.
+func (h *Handler) OpenReviewedPersonalRun(ctx context.Context, c teammanaged.Claim, p *teammanaged.Permit, version int64) (*PersonalRun, error) {
+	if version <= 0 {
+		return nil, teamfiles.ErrDenied
+	}
+	return h.openPersonalRun(ctx, c, p, version)
+}

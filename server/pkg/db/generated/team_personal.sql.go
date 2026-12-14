@@ -31,6 +31,47 @@ func (q *Queries) PersonalAuthorityCurrent(ctx context.Context, arg PersonalAuth
 	return current, err
 }
 
+const releasePersonalController = `-- name: ReleasePersonalController :execrows
+DELETE FROM team_personal_watch
+WHERE workspace_id = $1 AND resource_id = $2
+  AND kind = 'controller' AND subject_id = $2 AND stamp = $3
+`
+
+type ReleasePersonalControllerParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+	Stamp       pgtype.UUID `json:"stamp"`
+}
+
+func (q *Queries) ReleasePersonalController(ctx context.Context, arg ReleasePersonalControllerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releasePersonalController, arg.WorkspaceID, arg.TaskID, arg.Stamp)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reservePersonalController = `-- name: ReservePersonalController :one
+INSERT INTO team_personal_watch (workspace_id, resource_id, kind, subject_id)
+VALUES ($1, $2, 'controller', $2)
+ON CONFLICT DO NOTHING
+RETURNING stamp
+`
+
+type ReservePersonalControllerParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+}
+
+// Unlike shared permission watches, one task has exactly one controller.
+// A lost connection cannot prove the previous controller has stopped.
+func (q *Queries) ReservePersonalController(ctx context.Context, arg ReservePersonalControllerParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, reservePersonalController, arg.WorkspaceID, arg.TaskID)
+	var stamp pgtype.UUID
+	err := row.Scan(&stamp)
+	return stamp, err
+}
+
 const watchPersonalAuthority = `-- name: WatchPersonalAuthority :one
 INSERT INTO team_personal_watch (workspace_id,resource_id,kind,subject_id)
 VALUES ($1,$2,$3,$4)
