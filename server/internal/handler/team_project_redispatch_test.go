@@ -14,6 +14,7 @@ func TestTeamProjectRedispatch(t *testing.T) {
 		for _, scenario := range []string{"recovered before request", "offline at enqueue", "offline before claim", "revoked before claim"} {
 			t.Run(entry+"/"+scenario, func(t *testing.T) {
 				f := newFallbackChat(t, true)
+				f.capabilities = "task-scoped-repos-v1"
 				user := uuidToString(f.member.UserID)
 				project := dbfx.Project(t, "Redispatch", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
 				addProjectMemberRow(t, project, testUserID)

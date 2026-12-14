@@ -2871,6 +2871,9 @@ func (h *Handler) finalizeClaimDelivery(
 			response.RequestingUserProfileDescription = owner.ProfileDescription
 		}
 		if service.IsTeamFallbackTask(*task) {
+			if agent.RuntimeID != task.RuntimeID && !response.taskScopedRepos && slices.ContainsFunc(response.ProjectResources, func(resource ProjectResourceData) bool { return resource.ResourceType == "github_repo" }) {
+				return &service.ClaimDeliveryAuthzError{Reason: "error_team_fallback_changed", Detail: "backup runtime must support task-scoped repository checkout"}
+			}
 			if err := recordFallbackReleaseGrant(ctx, qtx, *task, agent, locked, response); err != nil {
 				return err
 			}
@@ -3349,6 +3352,7 @@ func claimResponseAgentIdentityMatches(resp AgentTaskResponse) bool {
 func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQueue, runtime db.AgentRuntime, runtimeID, runtimeWorkspaceID string) (resp AgentTaskResponse, deliveredCommentIDs []pgtype.UUID, issueSnapshot []byte, agentSkillCount, builtinSkillCount int, failure *claimBuildFailure) {
 	// Build response with fresh agent data (name + skills + custom_env + custom_args).
 	resp = taskToResponse(*task, runtimeWorkspaceID)
+	resp.taskScopedRepos = requestHasClientCapability(r, protocol.DaemonCapabilityTaskScopedReposV1)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
 	// squad-leader signal (daemon/prompt.go:taskIsSquadLeader). Clear the row's
 	// attribution SquadID here so non-leader squad member runs are never promoted

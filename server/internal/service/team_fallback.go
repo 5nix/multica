@@ -93,6 +93,12 @@ func checkFallbackSource(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 		if err != nil {
 			return err
 		}
+		var input struct {
+			ProjectID *string `json:"autopilot_project_id"`
+		}
+		if json.Unmarshal(t.Context, &input) != nil || input.ProjectID == nil || *input.ProjectID != util.UUIDToString(ap.ProjectID) {
+			return errFallbackDenied
+		}
 		if ap.WorkspaceID != workspace || ap.AssigneeType != "agent" || ap.AssigneeID != t.AgentID ||
 			ap.ExecutionMode != "run_only" || (run.TaskID.Valid && run.TaskID != t.ID) {
 			return errFallbackDenied

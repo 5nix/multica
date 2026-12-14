@@ -88,6 +88,9 @@ func TestTeamProjectEntryClaim(t *testing.T) {
 		for _, scenario := range []string{"primary", "offline at enqueue", "offline before claim", "workspace default", "not a member", "revoked before claim", "revoked before start", "all offline", "fallback disabled"} {
 			t.Run(entry+"/"+scenario, func(t *testing.T) {
 				f := newFallbackChat(t, scenario != "fallback disabled")
+				if scenario != "fallback disabled" {
+					f.capabilities = "task-scoped-repos-v1"
+				}
 				user := uuidToString(f.member.UserID)
 				setHandlerTestWorkspaceRepos(t, []map[string]string{{"url": entryWorkspaceRepo}})
 				denied := scenario == "not a member"
@@ -197,6 +200,45 @@ func TestTeamProjectEntryClaim(t *testing.T) {
 					if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id=$1 AND started_at IS NOT NULL", run.id) != 0 {
 						t.Fatal("revoked project task started")
 					}
+				}
+			})
+		}
+	}
+}
+
+func TestTeamProjectDeliveryBoundary(t *testing.T) {
+	for _, entry := range []string{"chat", "run_only", "create_issue"} {
+		for _, scenario := range []string{"legacy backup", "replace project", "detach project"} {
+			if entry == "create_issue" && scenario != "legacy backup" {
+				continue
+			}
+			t.Run(entry+"/"+scenario, func(t *testing.T) {
+				f := newFallbackChat(t, true)
+				f.capabilities = "task-scoped-repos-v1"
+				project := dbfx.Project(t, "Original", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
+				addProjectMemberRow(t, project, testUserID)
+				addProjectMemberRow(t, project, uuidToString(f.member.UserID))
+				dbfx.Insert(t, "project_resource", testutil.Cols{"project_id": project, "workspace_id": testWorkspaceID, "position": 0, "resource_type": "github_repo", "resource_ref": `{"url":"` + entryProjectRepo + `"}`})
+				run := startProjectEntry(t, &f, entry, project, false)
+				capabilities := ""
+				if scenario != "legacy backup" {
+					capabilities = "task-scoped-repos-v1"
+					var next any
+					if scenario == "replace project" {
+						next = dbfx.Project(t, "Other")
+					}
+					if entry == "chat" {
+						dbfx.Exec(t, "UPDATE chat_session SET project_id=$2 WHERE id=$1", f.session, next)
+					} else {
+						dbfx.Exec(t, "UPDATE autopilot SET project_id=$2 WHERE id=$1", run.autopilot, next)
+					}
+				}
+				resp := decodeBatchClaim(t, postBatchClaimWithCapabilities(t, testWorkspaceID, []string{f.backup.RuntimeID}, 1, capabilities))
+				if len(resp.Tasks) != 0 || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", run.id) != 0 {
+					t.Fatal("unexpected project delivery or token")
+				}
+				if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id=$1 AND status='failed'", run.id) != 1 || dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", run.id) != 0 {
+					t.Fatal("unsafe claim did not stop the original run")
 				}
 			})
 		}

@@ -424,14 +424,9 @@ var (
 
 // workspaceState tracks registered runtimes for a single workspace.
 //
-// allowedRepoURLs covers the workspace-level repo bindings; it gets rebuilt on
-// every refresh from the server. taskRepoURLs covers repos that the server
-// surfaced through a per-task claim (project github_repo resources today,
-// possibly other typed sources later) — those don't show up in
-// GetWorkspaceRepos, so they would be wiped on refresh if we shared one map.
-// taskRepoRefs tracks optional checkout refs for the specific task that
-// surfaced each project repo so two projects using the same URL don't leak refs
-// into each other.
+// Workspace bindings are refreshed from the server. Only taskRepoRefs
+// authorizes additional project repositories, keyed by the active task.
+// taskRepoURLs retains cache entries across refreshes for garbage collection.
 type workspaceState struct {
 	workspaceID              string
 	runtimeIDs               []string
@@ -3729,6 +3724,25 @@ func (d *Daemon) resolveTaskManagedGitHubToken(ctx context.Context, task Task) (
 		return "", true
 	}
 	return resp.Token, true
+}
+
+func taskProjectRepos(task Task) []RepoData {
+	urls := make(map[string]bool)
+	for _, resource := range task.ProjectResources {
+		var ref struct {
+			URL string `json:"url"`
+		}
+		if resource.ResourceType == "github_repo" && json.Unmarshal(resource.ResourceRef, &ref) == nil && strings.TrimSpace(ref.URL) != "" {
+			urls[ref.URL] = true
+		}
+	}
+	var repos []RepoData
+	for _, repo := range task.Repos {
+		if urls[repo.URL] {
+			repos = append(repos, repo)
+		}
+	}
+	return repos
 }
 
 // The cache can be shared, but only this claim may use its project bindings.
@@ -8778,12 +8792,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 
 	// Workspace-only claims must follow live workspace removals. Only project
 	// resources grant additional repositories for the lifetime of a task.
-	for _, resource := range task.ProjectResources {
-		if resource.ResourceType == "github_repo" {
-			d.registerTaskRepos(task.WorkspaceID, task.ID, task.Repos)
-			defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
-			break
-		}
+	if repos := taskProjectRepos(task); len(repos) > 0 {
+		d.registerTaskRepos(task.WorkspaceID, task.ID, repos)
+		defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
 	}
 
 	entry, ok := d.agents()[provider]

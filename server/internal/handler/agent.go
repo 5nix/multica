@@ -406,6 +406,7 @@ type AgentTaskResponse struct {
 	// cannot see (MUL-8472): only identity, status, timing and usage remain.
 	Restricted bool `json:"restricted,omitempty"`
 
+	taskScopedRepos           bool
 	ExecutionReleaseSupported bool                   `json:"execution_release_supported,omitempty"`
 	StartClaimSupported       bool                   `json:"start_claim_supported,omitempty"`
 	CancelledByCommentChange  bool                   `json:"cancelled_by_comment_change,omitempty"`

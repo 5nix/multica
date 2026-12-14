@@ -85,6 +85,7 @@ func boardCheckout(t *testing.T, got AgentTaskResponse, base string) func() stri
 
 func TestTeamBoardCheckout(t *testing.T) {
 	f := newFallbackChat(t, true)
+	f.capabilities = "task-scoped-repos-v1"
 	f.recoverPrimary(t)
 	project := dbfx.Project(t, "Shared code")
 	base := linkBoardRepository(t, project)

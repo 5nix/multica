@@ -1081,12 +1081,8 @@ func (s *AutopilotService) canQueueOfflineRun(ctx context.Context, ap db.Autopil
 
 // dispatchRunOnly enqueues a direct agent task without creating an issue.
 //
-// For squad autopilots, the executing agent is the squad leader resolved at
-// trigger time (Path A from MUL-2429). The same archived / runtime-bound /
-// runtime-online gates that the upstream admission check (shouldSkipDispatch)
-// applies also run here as belt-and-braces: if the leader changed between
-// admission and dispatch, or the runtime went offline in the gap, we still
-// fail closed instead of enqueueing a doomed task.
+// Recheck the leader at dispatch. Only directly assigned agents with an
+// ordered route can queue work while the primary is offline.
 func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot, run *db.AutopilotRun, actorUserID pgtype.UUID) error {
 	agent, _, err := s.resolveAutopilotLeader(ctx, ap)
 	if err != nil {
@@ -1163,12 +1159,16 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 	var task db.AgentTaskQueue
 	var notices inbox.Deferred
 	if ap.AssigneeType == "agent" && s.TaskSvc.fallbackEnabled(ctx) {
+		params.Context, err = json.Marshal(map[string]string{"autopilot_project_id": util.UUIDToString(ap.ProjectID)})
+		if err != nil {
+			return err
+		}
 		err = s.TaskSvc.runInTx(ctx, func(q *db.Queries) error {
 			current, err := q.GetAgentForClaimUpdate(ctx, agent.ID)
 			if err != nil {
 				return err
 			}
-			if current.WorkspaceID != ap.WorkspaceID || current.OwnerID != agent.OwnerID || current.RuntimeID != agent.RuntimeID {
+			if current.ArchivedAt.Valid || current.WorkspaceID != ap.WorkspaceID || current.OwnerID != agent.OwnerID || current.RuntimeID != agent.RuntimeID {
 				return errFallbackDenied
 			}
 			task, err = q.CreateAutopilotTask(ctx, params)
@@ -1183,6 +1183,9 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 		})
 	} else {
 		task, err = s.Queries.CreateAutopilotTask(ctx, params)
+	}
+	if errors.Is(err, errFallbackDenied) || errors.Is(err, pgx.ErrNoRows) {
+		return &errDispatchSkipped{reason: formatAdmissionReason(ap, "assignee no longer available"), code: dispatch.ReasonTargetUnavailable}
 	}
 	if err != nil {
 		return fmt.Errorf("create autopilot task: %w", err)
@@ -1661,8 +1664,7 @@ func (s *AutopilotService) failRun(ctx context.Context, runID pgtype.UUID, reaso
 // shouldSkipDispatch is the pre-flight admission check from MUL-1899.
 // Returns (reason, true) when dispatching now would only enqueue a doomed
 // task — i.e. the assignee (or, for squad autopilots, the squad leader) is
-// gone, archived, has no runtime bound, or its runtime is not currently
-// online. Returns ("", false) on the happy path.
+// gone, archived, unbound, or offline without a supported waiting route.
 //
 // Errors are split into two classes:
 //   - pgx.ErrNoRows / errSquadArchived (the row truly doesn't exist or is

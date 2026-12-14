@@ -29,3 +29,10 @@ func TestTeamProjectCheckoutColdCache(t *testing.T) {
 	h.d.workspaces["ws-1"].taskRepoRefs = map[string]map[string]string{"task-1": {repo: ""}}
 	h.mustCheckout(t, repo, h.root)
 }
+
+func TestTeamProjectCheckoutInvalidResource(t *testing.T) {
+	task := Task{Repos: []RepoData{{URL: "https://example.invalid/workspace"}}, ProjectResources: []ProjectResourceData{{ResourceType: "github_repo", ResourceRef: []byte(`{"url":""}`)}}}
+	if len(taskProjectRepos(task)) != 0 {
+		t.Fatal("workspace repository was given task-only authorization")
+	}
+}

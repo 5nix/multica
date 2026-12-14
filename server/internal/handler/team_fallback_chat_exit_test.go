@@ -6,7 +6,7 @@ import (
 )
 
 func TestTeamFallbackChatExitNativeClaim(t *testing.T) {
-	for _, exit := range []string{"single row", "project"} {
+	for _, exit := range []string{"single row", "single row after attaching project"} {
 		for _, turn := range []string{"session and directory", "directory only", "cancelled before start"} {
 			t.Run(exit+"/"+turn, func(t *testing.T) {
 				f := newFallbackChat(t, true)
@@ -48,7 +48,7 @@ func TestTeamFallbackChatExitNativeClaim(t *testing.T) {
 				}
 
 				var projectID string
-				if exit == "project" {
+				if exit == "single row after attaching project" {
 					projectID = createChatProjectTestProject(t, testWorkspaceID, "Chat exit", "")
 					dbfx.Exec(t, "UPDATE chat_session SET project_id=$2 WHERE id=$1", f.session, projectID)
 				}
@@ -58,7 +58,7 @@ func TestTeamFallbackChatExitNativeClaim(t *testing.T) {
 				if dbfx.Count(t, "SELECT count(*) FROM team_task_fallback WHERE task_id=$1", next.id) != 0 {
 					t.Fatal("next turn unexpectedly enrolled in fallback")
 				}
-				got := f.deliver(t, next, f.primary, exit == "project")
+				got := f.deliver(t, next, f.primary, exit == "single row after attaching project")
 				if got.ChatSessionID != f.session || got.ProjectID != projectID {
 					t.Fatalf("native claim chat=%q project=%q, want %q %q", got.ChatSessionID, got.ProjectID, f.session, projectID)
 				}

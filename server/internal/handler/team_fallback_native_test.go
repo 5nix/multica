@@ -14,6 +14,7 @@ import (
 )
 
 type nativeFallbackFixture struct {
+	capabilities    string
 	agent           string
 	primary, backup teamfallback.Row
 }
@@ -68,7 +69,7 @@ func (f nativeFallbackFixture) deliver(t *testing.T, task nativeFallbackTask, wa
 	t.Helper()
 	var got *AgentTaskResponse
 	if batch {
-		w := postBatchClaim(t, testWorkspaceID, []string{want.RuntimeID}, 1)
+		w := postBatchClaimWithCapabilities(t, testWorkspaceID, []string{want.RuntimeID}, 1, f.capabilities)
 		var resp struct {
 			Tasks []AgentTaskResponse `json:"tasks"`
 		}
@@ -78,6 +79,7 @@ func (f nativeFallbackFixture) deliver(t *testing.T, task nativeFallbackTask, wa
 		got = &resp.Tasks[0]
 	} else {
 		req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+want.RuntimeID+"/tasks/claim", nil)
+		req.Header.Set("X-Client-Capabilities", f.capabilities)
 		var resp struct {
 			Task *AgentTaskResponse `json:"task"`
 		}
