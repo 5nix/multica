@@ -578,6 +578,13 @@ type fallbackRetry struct {
 	fireAt  pgtype.Timestamptz
 }
 
+// CanReleaseFallbackRerun keeps a manual rerun tied to its source unless
+// the user explicitly chose a new checkout. ForceFreshSession alone is set
+// even on reruns that resume the previous workdir.
+func CanReleaseFallbackRerun(t db.AgentTaskQueue, projectCheckout bool) bool {
+	return !t.RerunOfTaskID.Valid || (projectCheckout && t.ForceFreshSession && IsFreshRerun(t))
+}
+
 func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, prelaunch bool) (*fallbackRetry, error) {
 	direct := prelaunch && !t.IssueID.Valid && t.ChatSessionID.Valid && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid
 	discussion := prelaunch && t.DocID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
@@ -633,7 +640,7 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 			!f.ReleaseDispatchedAt.Time.Equal(t.DispatchedAt.Time) || report.WorkDir == "" ||
 			report.ExecutionRelease.ScratchTaskID != util.UUIDToString(t.ID) ||
 			rt.Provider != "traecli" || rt.ProfileID.Valid || code != taskfailure.ReasonAgentProviderNetwork.String() ||
-			!taskfailure.IsSingleTraePromptDisconnect(report.Error) || t.RerunOfTaskID.Valid ||
+			!taskfailure.IsSingleTraePromptDisconnect(report.Error) || !CanReleaseFallbackRerun(t, len(f.ReleaseProject) > 0) ||
 			t.ChatSessionID.Valid || t.DocID.Valid || t.SquadID.Valid || t.RuleVersionID.Valid ||
 			t.ChannelContextRevision.Valid || report.RetiredSessionID != "" || report.SessionRolloutMissing {
 			return nil, nil

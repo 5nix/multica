@@ -2793,7 +2793,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 	}
 	resp.ExecutionReleaseSupported = resp.StartClaimSupported && task.DispatchedAt.Valid &&
 		rt.Provider == "traecli" && !rt.ProfileID.Valid && !fallbackHasOverrides(agent) &&
-		task.IssueID.Valid && !task.RerunOfTaskID.Valid && !task.ChatSessionID.Valid && !task.AutopilotRunID.Valid &&
+		task.IssueID.Valid && service.CanReleaseFallbackRerun(task, checkout.Grant()) && !task.ChatSessionID.Valid && !task.AutopilotRunID.Valid &&
 		!task.DocID.Valid && !task.SquadID.Valid && !task.RuleVersionID.Valid && !task.ChannelContextRevision.Valid &&
 		(scratch || checkout.Pinned() || (resp.projectBranchCapable && checkout.Grant())) && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
 		len(resp.ConnectedApps)+len(resp.RemoteMCPConnections)+len(resp.PluginHookTools) == 0 &&
