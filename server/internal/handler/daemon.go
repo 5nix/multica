@@ -33,6 +33,7 @@ import (
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
+	"github.com/multica-ai/multica/server/internal/qoderruntime"
 	"github.com/multica-ai/multica/server/internal/runtimeapps"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -2688,6 +2689,21 @@ func claimPollHintDelay(now, fireAt time.Time) time.Duration {
 	return delay
 }
 
+// The selected worker may differ from the one checked on submission.
+func supportsQuickCreateClaim(response *AgentTaskResponse, locked db.AgentRuntime) bool {
+	if response == nil || response.QuickCreatePrompt == "" {
+		return true
+	}
+	if locked.Provider == qoderruntime.Provider {
+		return len(response.QuickCreateAttachmentIDs) == 0
+	}
+	minimum := agent.MinQuickCreateCLIVersion
+	if response.QuickCreatePriority != "" || response.QuickCreateDueDate != "" {
+		minimum = agent.MinQuickCreateFieldsCLIVersion
+	}
+	return agent.CheckMinCLIVersionFor(readRuntimeCLIVersion(locked.Metadata), minimum) == nil
+}
+
 func (h *Handler) rejectFallbackDelivery(ctx context.Context, task *db.AgentTaskQueue) *claimBuildFailure {
 	return h.failClaimedTaskBeforeLaunch(ctx, task,
 		"The selected fallback is no longer available. Check the agent settings and retry the task.",
@@ -2857,6 +2873,9 @@ func (h *Handler) finalizeClaimDelivery(
 			return fmt.Errorf("re-read agent for delivery authorization: %w", aerr)
 		}
 		if service.IsTeamFallbackTask(*task) {
+			if !supportsQuickCreateClaim(response, locked) {
+				return &service.ClaimDeliveryAuthzError{Reason: "error_team_fallback_changed", Detail: "selected worker cannot run quick-create"}
+			}
 			resolved, err := h.resolveFallbackDelivery(ctx, qtx, *task, agent, locked)
 			if err != nil || locked.Provider != runtime.Provider || !fallbackDeliveryMatches(response, resolved, locked) {
 				return &service.ClaimDeliveryAuthzError{
@@ -2864,6 +2883,11 @@ func (h *Handler) finalizeClaimDelivery(
 					Detail: "fallback execution settings changed before delivery",
 				}
 			}
+		} else if err := h.TaskService.CheckEntryProjectAccess(ctx, qtx, *task); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			return &service.ClaimDeliveryAuthzError{Reason: "error_entry_project_changed", Detail: "project access changed before delivery"}
 		} else if agent.RuntimeID != task.RuntimeID {
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_agent_runtime_changed",
@@ -2927,6 +2951,8 @@ func (h *Handler) finalizeClaimDelivery(
 	switch authzErr.Reason {
 	case "error_task_starter_not_member":
 		return nil, h.cancelClaimedTaskBeforeLaunch(ctx, task, authzErr.Reason, authzErr.Detail), nil
+	case "error_entry_project_changed":
+		return nil, h.failClaimedTaskBeforeLaunch(ctx, task, "Project access changed before delivery.", taskfailure.ReasonInvalidTaskIdentity, "error_entry_project_changed", http.StatusConflict, "project unavailable"), nil
 	case "error_team_worker_version", "error_team_project_handoff":
 		return nil, h.failClaimedTaskBeforeLaunch(ctx, task,
 			"This worker cannot safely resume project work. Check its version and the original project repository before retrying.",

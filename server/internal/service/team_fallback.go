@@ -109,7 +109,7 @@ func checkFallbackSource(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 		if ap.ProjectID.Valid {
 			projects = append(projects, ap.ProjectID)
 		}
-	} else if t.IssueID.Valid {
+	} else {
 		var err error
 		projects, err = projectaccess.TaskProjects(ctx, q, t)
 		if err != nil {
@@ -189,6 +189,16 @@ func (s *TaskService) ResolveTeamFallback(ctx context.Context, q *db.Queries, t 
 	a.Model = pgtype.Text{String: row.Model, Valid: row.Model != ""}
 	a.ThinkingLevel = pgtype.Text{String: row.ThinkingLevel, Valid: row.ThinkingLevel != ""}
 	return a, nil
+}
+
+// CanQueueOffline allows a waitable primary to enter ordered scheduling.
+// Permission or provider failures must still be rejected at admission.
+func (s *TaskService) CanQueueOffline(ctx context.Context, a db.Agent, verdict AgentVerdict) bool {
+	if s == nil || verdict.Availability != AgentWaitable || !s.fallbackEnabled(ctx) {
+		return false
+	}
+	_, rows, err := fallbackConfig(ctx, s.Queries, a)
+	return err == nil && len(rows) > 1 && primaryMatches(a, rows)
 }
 
 func fallbackConfig(ctx context.Context, q *db.Queries, a db.Agent) (db.TeamAgentFallback, []teamfallback.Row, error) {
@@ -753,7 +763,29 @@ func releasedForClaim(t db.AgentTaskQueue, release *protocol.TaskExecutionReleas
 // then settle the exact dispatch without holding the start transaction open.
 var ErrFallbackUnavailable = fmt.Errorf("selected runtime unavailable: %w", pgx.ErrNoRows)
 
+// CheckEntryProjectAccess revalidates quick-create and wakeup principals
+// even on agents with no ordered runtime configuration.
+func (s *TaskService) CheckEntryProjectAccess(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
+	if t.TriggerEvidenceKind.String != "issue_wakeup" {
+		qc, ok := s.parseQuickCreateContext(t)
+		if !ok || (qc.ProjectID == "" && qc.ParentIssueID == "") {
+			return nil
+		}
+	}
+	a, err := q.GetAgent(ctx, t.AgentID)
+	if err != nil {
+		return err
+	}
+	return checkFallbackSource(ctx, q, t, a.WorkspaceID, a.OwnerID)
+}
+
 func (s *TaskService) checkFallbackLaunch(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
+	if err := s.CheckEntryProjectAccess(ctx, q, t); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrFallbackUnavailable
+		}
+		return err
+	}
 	if !IsTeamFallbackTask(t) {
 		return nil
 	}
@@ -815,7 +847,17 @@ func (s *TaskService) fallbackLaunchBlock(ctx context.Context, q *db.Queries, t 
 // SettleUnavailableFallback closes only an unstarted claim. A failed compare
 // against its generation never authorizes a successor.
 func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentTaskQueue) (bool, error) {
-	if t.Status != "dispatched" || !IsTeamFallbackTask(t) || !s.fallbackEnabled(ctx) {
+	if t.Status != "dispatched" {
+		return false, nil
+	}
+	if err := s.CheckEntryProjectAccess(ctx, s.Queries, t); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+		_, err = s.FailClaimedTask(ctx, t, "Project access changed before launch.", taskfailure.ReasonInvalidTaskIdentity.String())
+		return err == nil, err
+	}
+	if !IsTeamFallbackTask(t) || !s.fallbackEnabled(ctx) {
 		return false, nil
 	}
 	reason, err := s.fallbackLaunchBlock(ctx, s.Queries, t)

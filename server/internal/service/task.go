@@ -1863,7 +1863,27 @@ func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, r
 		TriggerEvidenceRefID: attrEvidenceRef,
 	}
 	var task db.AgentTaskQueue
-	if capture == nil {
+	if capture == nil && !squadID.Valid && s.fallbackEnabled(ctx) {
+		var notices inbox.Deferred
+		err = s.runInTx(ctx, func(q *db.Queries) error {
+			locked, err := q.GetAgentForClaimUpdate(ctx, agentID)
+			if err != nil {
+				return err
+			}
+			if locked.RuntimeID != agent.RuntimeID || locked.WorkspaceID != workspaceID || locked.OwnerID != agent.OwnerID || locked.ArchivedAt.Valid {
+				return errFallbackDenied
+			}
+			task, err = q.CreateQuickCreateTask(ctx, createParams)
+			if err != nil {
+				return err
+			}
+			task, err = s.routeNewFallback(ctx, q, task, locked, &notices)
+			return err
+		})
+		if err == nil {
+			notices.Flush(s.Bus)
+		}
+	} else if capture == nil {
 		task, err = s.Queries.CreateQuickCreateTask(ctx, createParams)
 	} else {
 		tx, beginErr := s.TxStarter.Begin(ctx)
@@ -5851,10 +5871,15 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		// failed status.
 		createRetry := wantRetry
 		var plan *fallbackRetry
-		if IsTeamFallbackTask(t) {
+		routed := IsTeamFallbackTask(t)
+		// A fenced prelaunch rejection must also invalidate the original
+		// worker's token when the agent has only one runtime.
+		if routed || fence != nil {
 			if err := qtx.DeleteTaskTokensByTask(ctx, t.ID); err != nil {
 				return fmt.Errorf("retire previous dispatch token: %w", err)
 			}
+		}
+		if routed {
 			plan, err = s.planFallbackRetry(ctx, qtx, t, report, fence != nil)
 			if err != nil && !errors.Is(err, errFallbackDenied) && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("resolve failure route: %w", err)

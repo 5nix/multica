@@ -1071,12 +1071,7 @@ type errDispatchSkipped struct {
 func (e *errDispatchSkipped) Error() string { return e.reason }
 
 func (s *AutopilotService) canQueueOfflineRun(ctx context.Context, ap db.Autopilot, agent db.Agent, verdict AgentVerdict) bool {
-	if verdict.Availability != AgentWaitable || ap.AssigneeType != "agent" || ap.ExecutionMode != "run_only" ||
-		s.TaskSvc == nil || !s.TaskSvc.fallbackEnabled(ctx) {
-		return false
-	}
-	_, rows, err := fallbackConfig(ctx, s.Queries, agent)
-	return err == nil && len(rows) > 1 && primaryMatches(agent, rows)
+	return ap.AssigneeType == "agent" && ap.ExecutionMode == "run_only" && s.TaskSvc.CanQueueOffline(ctx, agent, verdict)
 }
 
 // dispatchRunOnly enqueues a direct agent task without creating an issue.

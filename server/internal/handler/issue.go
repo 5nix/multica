@@ -3090,14 +3090,11 @@ func (h *Handler) QuickCreateIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "agent not found")
 		return
 	}
-	// Quick-create needs the agent to run NOW, so any non-ready verdict refuses
-	// — but with the verdict's own code, so "CLI cannot run" no longer arrives
-	// as "runtime is offline" and sends the user to reconnect a machine that is
-	// already connected (MUL-6164).
+	// Direct assignments may wait for ordered routing when only the primary is offline.
 	if verdict, err := service.AgentReadiness(r.Context(), h.runtimeLookup(obsmetrics.RuntimeLookupSourceIssue), agent); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to check agent runtime")
 		return
-	} else if !verdict.Ready() {
+	} else if !verdict.Ready() && (squadUUID.Valid || !h.TaskService.CanQueueOffline(r.Context(), agent, verdict)) {
 		writeAgentUnavailable(w, verdict.Detail, verdict.Reason)
 		return
 	}
