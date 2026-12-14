@@ -23,6 +23,7 @@ import { useWorkspacePaths } from "@multica/core/paths";
 import { useActorName } from "@multica/core/workspace/hooks";
 import type { Autopilot } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
+import { isMemberStop } from "./run-status";
 import { WorkspaceWakeups } from "./workspace-wakeups";
 import { useNavigation } from "../../navigation";
 import { ActorAvatar } from "../../common/actor-avatar";
@@ -157,7 +158,7 @@ function LastRunCell({ autopilot }: { autopilot: Autopilot }) {
   const timeAgo = useTimeAgo();
   if (!autopilot.last_run_at) return <CollectionEmptyValue />;
   const status = autopilot.last_run_status;
-  const stopped = status === "failed" && autopilot.last_run_reason_code === "member_cancelled";
+  const stopped = isMemberStop(status, autopilot.last_run_reason_code);
   const knownStatus =
     status === "issue_created" ||
     status === "running" ||

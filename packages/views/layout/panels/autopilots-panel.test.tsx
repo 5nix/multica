@@ -66,6 +66,21 @@ beforeEach(() => {
 });
 
 describe("AutopilotsPanel", () => {
+  it("distinguishes member stops from failures in the sidebar", async () => {
+    vi.mocked(api.listAutopilots).mockResolvedValue({
+      autopilots: [
+        { ...autopilot("a1", "Daily sync", "active"), last_run_status: "failed", last_run_reason_code: "member_cancelled" },
+        { ...autopilot("a2", "Weekly report", "active"), last_run_status: "failed" },
+      ],
+      total: 2,
+    });
+    mount("/ws/autopilots/a1");
+    const stopped = await screen.findByRole("link", { name: /Daily sync/ });
+    expect(within(stopped).getByText("Cancelled")).toBeVisible();
+    const failed = screen.getByRole("link", { name: /Weekly report/ });
+    expect(within(failed).getByText("Failed")).toHaveClass("text-destructive");
+  });
+
   it("links the list and the wakeups with their counts, the list active", async () => {
     mount("/ws/autopilots");
     await screen.findByRole("link", { name: /Daily sync/ });

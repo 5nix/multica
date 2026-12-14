@@ -56,6 +56,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@multica/ui/components/ui/alert-dialog";
+import { isMemberStop } from "./run-status";
 import { ScheduleEditor } from "./schedule-editor/schedule-editor";
 import { WebhookUrlField } from "./webhook-url-field";
 import { WebhookEventFilterSummary } from "./webhook-event-filter-section";
@@ -208,8 +209,7 @@ function RunRow({
   const wsPaths = useWorkspacePaths();
   const issueRef = useIssueRouteRef(useWorkspaceId(), run.issue_id ?? "");
   const status = (RUN_VISUAL[run.status as RunStatus] ? (run.status as RunStatus) : "issue_created");
-  // Older servers only provide free-form failure text. Never infer a stop from it.
-  const stopped = status === "failed" && !!run.task_id && !run.issue_id && run.reason_code === "member_cancelled";
+  const stopped = !!run.task_id && !run.issue_id && isMemberStop(status, run.reason_code);
   const visual = stopped ? RUN_VISUAL.skipped : RUN_VISUAL[status];
   const StatusIcon = visual.icon;
   const statusLabel = stopped
