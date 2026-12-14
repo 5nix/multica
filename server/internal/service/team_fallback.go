@@ -883,6 +883,15 @@ func checkWakeupDispatch(ctx context.Context, q *db.Queries, task db.AgentTaskQu
 // CheckEntryProjectAccess revalidates quick-create and wakeup principals
 // even on agents with no ordered runtime configuration.
 func (s *TaskService) CheckEntryProjectAccess(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
+	if t.ChatSessionID.Valid && !IsTeamFallbackTask(t) {
+		var grant struct {
+			Revoked bool `json:"chat_invocation_revoked"`
+		}
+		if json.Unmarshal(t.Context, &grant) == nil && grant.Revoked {
+			return errFallbackDenied
+		}
+		return nil
+	}
 	if t.TriggerEvidenceKind.String == "issue_wakeup" {
 		if err := checkWakeupDispatch(ctx, q, t); err != nil {
 			return err

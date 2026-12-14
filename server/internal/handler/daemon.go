@@ -2983,7 +2983,7 @@ func (h *Handler) finalizeClaimDelivery(
 				return err
 			}
 			if n != 1 {
-				return errFallbackInvalid
+				return &service.ClaimDeliveryAuthzError{Reason: "error_entry_project_changed", Detail: "chat checkout changed before delivery"}
 			}
 		}
 		// The runtime row is locked for the duration of FinalizeTaskClaim. Use
@@ -3313,17 +3313,14 @@ func chatSessionResumeFallbackNeeded(priorSessionID, priorWorkDir string) bool {
 // GetLastChatTaskSession skips unsafe and sessionless turns. Even a healthy
 // candidate on this runtime can predate a turn on another node. Only the
 // latest terminal turn can vouch for both the session and its directory.
-func (h *Handler) currentFallbackChatSession(ctx context.Context, cs db.ChatSession, task db.AgentTaskQueue, prior db.GetLastChatTaskSessionRow, checkout string) (db.GetLastChatTaskSessionRow, error) {
+func (h *Handler) currentFallbackChatSession(ctx context.Context, cs db.ChatSession, task db.AgentTaskQueue, prior db.GetLastChatTaskSessionRow, checkout string) (db.GetLastChatTaskSessionRow, bool, error) {
 	// A foreign pointer can outlive the task that wrote it. Never search
-	// behind it for an older session on the returning node.
-	if cs.ProjectID.Valid && (checkout == "" || !cs.RuntimeID.Valid) {
-		return db.GetLastChatTaskSessionRow{}, nil
-	}
-	if cs.RuntimeID.Valid && cs.RuntimeID != task.RuntimeID {
-		return db.GetLastChatTaskSessionRow{}, nil
-	}
-	if prior.SessionID.Valid && (prior.RuntimeID != task.RuntimeID || prior.SessionID.String == "") {
-		return db.GetLastChatTaskSessionRow{}, nil
+	// behind it for an older session on the returning node. Project chats
+	// still need the last turn to decide whether to send visible history.
+	stale := (cs.RuntimeID.Valid && cs.RuntimeID != task.RuntimeID) ||
+		(prior.SessionID.Valid && (prior.RuntimeID != task.RuntimeID || prior.SessionID.String == ""))
+	if (!cs.ProjectID.Valid && stale) || (cs.ProjectID.Valid && checkout == "") {
+		return db.GetLastChatTaskSessionRow{}, false, nil
 	}
 	latest, err := h.Queries.LatestTeamFallbackChatTurn(ctx, db.LatestTeamFallbackChatTurnParams{
 		ChatSessionID: cs.ID, WorkspaceID: cs.WorkspaceID, AgentID: task.AgentID,
@@ -3332,16 +3329,27 @@ func (h *Handler) currentFallbackChatSession(ctx context.Context, cs db.ChatSess
 		// A legacy chat can have only a pointer. A missing safe candidate
 		// alone is insufficient: a newer poisoned turn must veto it.
 		if !cs.ProjectID.Valid && cs.RuntimeID == task.RuntimeID && cs.SessionID.Valid && cs.SessionID.String != "" {
-			return db.GetLastChatTaskSessionRow{SessionID: cs.SessionID, WorkDir: cs.WorkDir, RuntimeID: cs.RuntimeID}, nil
+			return db.GetLastChatTaskSessionRow{SessionID: cs.SessionID, WorkDir: cs.WorkDir, RuntimeID: cs.RuntimeID}, false, nil
 		}
-		return db.GetLastChatTaskSessionRow{}, nil
+		return db.GetLastChatTaskSessionRow{}, false, nil
 	}
-	if err != nil || latest.ProjectID != uuidToString(cs.ProjectID) || latest.Checkout != checkout || latest.Rejoined ||
+	if err != nil {
+		return db.GetLastChatTaskSessionRow{}, false, err
+	}
+	// Only visible messages can bridge an interruption in the creator's
+	// access. Never resume the previous provider or its local directory.
+	if latest.InvocationRevoked && cs.ProjectID.Valid && latest.ProjectID == uuidToString(cs.ProjectID) {
+		return db.GetLastChatTaskSessionRow{}, true, nil
+	}
+	if stale || (cs.ProjectID.Valid && !cs.RuntimeID.Valid) {
+		return db.GetLastChatTaskSessionRow{}, false, nil
+	}
+	if latest.ProjectID != uuidToString(cs.ProjectID) || latest.Checkout != checkout || latest.Rejoined ||
 		latest.Superseded || latest.SessionRolloutMissing || !prior.SessionID.Valid || latest.RuntimeID != task.RuntimeID ||
 		latest.SessionID != prior.SessionID || latest.WorkDir != prior.WorkDir {
-		return db.GetLastChatTaskSessionRow{}, err
+		return db.GetLastChatTaskSessionRow{}, false, nil
 	}
-	return prior, nil
+	return prior, false, nil
 }
 
 // Use the same visible transcript and cursor as chat history. Stop before the
@@ -4508,10 +4516,13 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			}
 		}
 
-		if directFallback && slices.ContainsFunc(unanswered, func(m db.ChatMessage) bool { return m.ChatSessionID != cs.ID }) {
+		directProject := guardResume && resp.chatCheckout != "" && task.ChatInputTaskID.Valid && task.InitiatorUserID == cs.CreatorID &&
+			errors.Is(deliveryErr, pgx.ErrNoRows) && !task.RegenerateQuickActionsFor.Valid && resp.WakeupID == ""
+		if (directFallback || directProject) && slices.ContainsFunc(unanswered, func(m db.ChatMessage) bool { return m.ChatSessionID != cs.ID }) {
 			return resp, nil, nil, 0, 0, h.rejectFallbackDelivery(r.Context(), task)
 		}
 
+		var interrupted bool
 		// Input ownership is the claim's fail-closed boundary. Resume-history
 		// reads belong after it: a task that cannot load its input is preserved
 		// for redelivery and must not spend two more queries before returning.
@@ -4535,7 +4546,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				})
 				h.Metrics.ObserveChatClaimLastSessionQuery(time.Since(started).Seconds())
 				if guardResume && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
-					prior, err = h.currentFallbackChatSession(r.Context(), cs, *task, prior, resp.chatCheckout)
+					prior, interrupted, err = h.currentFallbackChatSession(r.Context(), cs, *task, prior, resp.chatCheckout)
 					if err != nil {
 						return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount,
 							h.rejectClaimSourceLoad(r.Context(), task, err, "chat session history", uuidToString(cs.ID))
@@ -4689,7 +4700,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 		// Keep the native input validation, skill selection, title and attachments
 		// scoped to this turn. History must never stand in for missing input.
-		if directFallback && resp.PriorSessionID == "" && len(unanswered) > 0 && !resp.ChatIntro {
+		if (directFallback || (directProject && interrupted)) && resp.PriorSessionID == "" && len(unanswered) > 0 && !resp.ChatIntro {
 			if err := h.prependFallbackChatHistory(r.Context(), unanswered[0], &resp); err != nil {
 				return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount,
 					h.rejectClaimSourceLoad(r.Context(), task, err, "chat history", uuidToString(cs.ID))

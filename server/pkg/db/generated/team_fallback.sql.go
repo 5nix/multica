@@ -433,6 +433,7 @@ const latestTeamFallbackChatTurn = `-- name: LatestTeamFallbackChatTurn :one
 SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing,
     COALESCE(t.context->>'chat_project_id','')::text AS project_id,
     COALESCE(t.context->>'chat_checkout','')::text AS checkout,
+    COALESCE(t.context ? 'chat_invocation_revoked', false)::boolean AS invocation_revoked,
     EXISTS (
         SELECT 1 FROM agent a
         JOIN member m ON m.workspace_id = c.workspace_id AND m.user_id IN (a.owner_id, c.creator_id)
@@ -468,6 +469,7 @@ type LatestTeamFallbackChatTurnRow struct {
 	SessionRolloutMissing bool        `json:"session_rollout_missing"`
 	ProjectID             string      `json:"project_id"`
 	Checkout              string      `json:"checkout"`
+	InvocationRevoked     bool        `json:"invocation_revoked"`
 	Rejoined              bool        `json:"rejoined"`
 	Superseded            bool        `json:"superseded"`
 }
@@ -483,6 +485,7 @@ func (q *Queries) LatestTeamFallbackChatTurn(ctx context.Context, arg LatestTeam
 		&i.SessionRolloutMissing,
 		&i.ProjectID,
 		&i.Checkout,
+		&i.InvocationRevoked,
 		&i.Rejoined,
 		&i.Superseded,
 	)
@@ -690,6 +693,7 @@ SET context = COALESCE(t.context, '{}'::jsonb) || jsonb_build_object('chat_check
 FROM chat_session c
 WHERE t.id = $2 AND t.agent_id = $3 AND t.chat_session_id = c.id
   AND c.workspace_id = $4 AND c.project_id = $5 AND c.agent_id = t.agent_id
+  AND NOT COALESCE(t.context ? 'chat_invocation_revoked', false)
   AND t.status = 'dispatched' AND t.dispatched_at = $6 AND t.runtime_id = $7
 `
 
@@ -744,6 +748,47 @@ func (q *Queries) ReplaceTeamFallbackChatPointer(ctx context.Context, arg Replac
 		arg.ID,
 		arg.AgentID,
 	)
+	return err
+}
+
+const retireProjectChatCheckouts = `-- name: RetireProjectChatCheckouts :exec
+WITH withdrawn AS (
+    SELECT t.id
+    FROM agent a
+    JOIN chat_session c ON c.workspace_id = a.workspace_id AND c.agent_id = a.id
+    JOIN agent_task_queue t ON t.chat_session_id = c.id AND t.agent_id = a.id
+    WHERE a.workspace_id = $1 AND a.id = $2
+      AND c.creator_id <> a.owner_id AND t.channel_context_revision IS NULL
+      AND t.context ? 'chat_project_id'
+      -- A routed retry inherits its parent's context before it runs. The
+      -- route's revocation flag already fences that pending dispatch.
+      AND ((t.context ? 'chat_checkout' AND (t.started_at IS NOT NULL OR t.status='completed')) OR
+           (t.status IN ('queued','deferred','dispatched','waiting_local_directory')
+            AND NOT (t.context ? 'team_fallback') AND NOT (t.context ? 'chat_invocation_revoked')))
+      AND NOT EXISTS (
+          SELECT 1 FROM agent_invocation_target target
+          WHERE target.agent_id = a.id AND a.permission_mode = 'public_to'
+            AND ((target.target_type='workspace' AND target.target_id=a.workspace_id)
+              OR (target.target_type='member' AND target.target_id=c.creator_id))
+      )
+    ORDER BY t.id
+    FOR NO KEY UPDATE OF t NOWAIT
+)
+UPDATE agent_task_queue q
+SET context = (q.context - 'chat_checkout') || '{"chat_invocation_revoked":true}'::jsonb
+FROM withdrawn WHERE q.id = withdrawn.id
+`
+
+type RetireProjectChatCheckoutsParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	AgentID     pgtype.UUID `json:"agent_id"`
+}
+
+// The last resumable turn can be completed, still running or on a native
+// route. Retire only its checkout authority, keeping the transcript intact.
+// Never wait on a task lock while holding the agent in permission updates.
+func (q *Queries) RetireProjectChatCheckouts(ctx context.Context, arg RetireProjectChatCheckoutsParams) error {
+	_, err := q.db.Exec(ctx, retireProjectChatCheckouts, arg.WorkspaceID, arg.AgentID)
 	return err
 }
 

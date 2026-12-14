@@ -2888,6 +2888,12 @@ func (h *Handler) updateAgentWithFallback(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusInternalServerError, "failed to update invocation targets")
 			return
 		}
+		if err := updateQueries.RetireProjectChatCheckouts(ctx, db.RetireProjectChatCheckoutsParams{
+			AgentID: updated.ID, WorkspaceID: updated.WorkspaceID,
+		}); err != nil {
+			fallbackAccessError(w, err)
+			return
+		}
 		revoked, err = updateQueries.RevokeTeamProjectInvocations(ctx, db.RevokeTeamProjectInvocationsParams{
 			AgentID: updated.ID, WorkspaceID: updated.WorkspaceID,
 		})
