@@ -159,16 +159,16 @@ type ProjectEdit struct {
 	Content    []byte `json:"content"`
 }
 
-// ErrProjectFileAbsent means a permitted draft path was absent both from
+// ErrProjectFileAbsent means a permitted read path was absent both from
 // the pinned tree and on disk. Generic filesystem failures do not qualify.
 var ErrProjectFileAbsent = errors.New("project file not found")
 
 const MaxProjectEditBytes = 256 << 10
 
-func (edit ProjectEdit) validText() bool {
+func (edit ProjectEdit) validText(limit int) bool {
 	name := edit.Path
 	if !fs.ValidPath(name) || len(name) > 512 || strings.ContainsAny(name, "\\:\r\n\x00") ||
-		len(name)+len(edit.Content) > MaxProjectEditBytes || !utf8.Valid(edit.Content) || strings.IndexByte(string(edit.Content), 0) >= 0 {
+		len(name)+len(edit.Content) > limit || !utf8.Valid(edit.Content) || strings.IndexByte(string(edit.Content), 0) >= 0 {
 		return false
 	}
 	for _, part := range strings.Split(name, "/") {
@@ -190,23 +190,32 @@ func (edit ProjectEdit) editable() bool {
 	return false
 }
 
+// ReadLimit bounds local reads before allocation. Dependency locks can be
+// much larger than the total edit budget, but never enter a handoff.
+func (edit ProjectEdit) ReadLimit() int {
+	switch path.Base(edit.Path) {
+	case "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock",
+		"go.sum", "go.work.sum", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock":
+		return 4 << 20
+	case "Makefile", "go.mod", "go.work", "package.json", "pnpm-workspace.yaml", "pyproject.toml", "Cargo.toml", "Pipfile":
+		return MaxProjectEditBytes
+	}
+	if edit.editable() || path.Ext(edit.Path) == ".awk" {
+		return MaxProjectEditBytes
+	}
+	return 0
+}
+
 // Readable permits tracked build inputs without allowing them in a handoff.
 // The caller must still verify the content against the pinned checkout.
 func (edit ProjectEdit) Readable() bool {
-	if !edit.validText() {
-		return false
-	}
-	if edit.editable() {
-		return true
-	}
-	if edit.Created {
-		return false
-	}
-	switch path.Base(edit.Path) {
-	case "Makefile", "go.mod", "go.sum", "package.json", "pyproject.toml", "Cargo.toml":
-		return true
-	}
-	return path.Ext(edit.Path) == ".awk"
+	return edit.validText(edit.ReadLimit()) && (!edit.Created || edit.editable())
+}
+
+// CanReportAbsence allows probing optional build inputs. The caller must
+// first confirm the path is absent from both the pinned tree and disk.
+func (edit ProjectEdit) CanReportAbsence() bool {
+	return edit.Created && len(edit.Content) == 0 && edit.validText(edit.ReadLimit())
 }
 
 func (h *ProjectHandoff) Valid() bool {
@@ -228,7 +237,7 @@ func (h *ProjectHandoff) Valid() bool {
 		repo, ok := repos[edit.ResourceID]
 		key := location{edit.ResourceID, edit.Path}
 		remaining -= len(edit.Path) + len(edit.Content)
-		if !ok || remaining < 0 || seen[key] || !edit.validText() || !edit.editable() || !repo.IncludesFile(edit.Path) {
+		if !ok || remaining < 0 || seen[key] || !edit.validText(MaxProjectEditBytes) || !edit.editable() || !repo.IncludesFile(edit.Path) {
 			return false
 		}
 		seen[key] = true

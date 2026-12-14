@@ -339,7 +339,7 @@ func TestTeamProjectNewFiles(t *testing.T) {
 	redirectTestHome(t, t.TempDir())
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	repo := createNamedDaemonTestRepo(t, "base")
-	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("local.txt\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("local.txt\nyarn.lock\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"go.mod", "package.json", "Makefile", "format.awk", "settings.json", ".env", "private.key"} {
@@ -350,13 +350,17 @@ func TestTeamProjectNewFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "run.sh"), []byte("echo base"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	lock := "lockfileVersion: '9.0'\n" + strings.Repeat("# pinned dependency\n", 50000)
 	for name, content := range map[string]string{
-		".gitattributes": "windows.txt text eol=crlf\nunix.txt text eol=lf\nraw.txt -text\ntext.txt text\n",
-		"windows.txt":    "one\ntwo\n",
-		"unix.txt":       "one\ntwo\n",
-		"raw.txt":        "one\ntwo\n",
-		"auto.txt":       "one\ntwo\n",
-		"text.txt":       "one\ntwo\n",
+		"pnpm-lock.yaml":      lock,
+		"pnpm-workspace.yaml": "packages: []",
+		".npmrc":              "local-config",
+		".gitattributes":      "windows.txt text eol=crlf\nunix.txt text eol=lf\nraw.txt -text\ntext.txt text\n",
+		"windows.txt":         "one\ntwo\n",
+		"unix.txt":            "one\ntwo\n",
+		"raw.txt":             "one\ntwo\n",
+		"auto.txt":            "one\ntwo\n",
+		"text.txt":            "one\ntwo\n",
 	} {
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0600); err != nil {
 			t.Fatal(err)
@@ -387,6 +391,42 @@ func TestTeamProjectNewFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Run("read only dependencies", func(t *testing.T) {
+		dir := checkout()
+		editor := repocache.NewProjectEditor(bare, dir, input, true)
+		for name, want := range map[string]string{"pnpm-lock.yaml": lock, "pnpm-workspace.yaml": "packages: []"} {
+			file := filepath.Join(dir, name)
+			if data, err := editor.Read(ctx, file); err != nil || string(data) != want {
+				t.Errorf("read %s: %d bytes, %v", name, len(data), err)
+			}
+			if editor.Write(ctx, file, []byte("replace")) == nil {
+				t.Fatalf("modified %s", name)
+			}
+		}
+		for _, name := range []string{"package-lock.json", "Cargo.toml", "uv.lock"} {
+			file := filepath.Join(dir, name)
+			if data, err := editor.Read(ctx, file); data != nil || err != protocol.ErrProjectFileAbsent {
+				t.Errorf("missing %s: %v", name, err)
+			}
+			if editor.Write(ctx, file, []byte("created")) == nil {
+				t.Fatalf("created %s", name)
+			}
+		}
+		if work, err := editor.Finish(ctx); err != nil || len(work.Files) != 0 {
+			t.Fatalf("read added pending work: %v", err)
+		}
+		editor = repocache.NewProjectEditor(bare, dir, input, true)
+		put(filepath.Join(dir, "pnpm-lock.yaml"), "local modification")
+		put(filepath.Join(dir, "package-lock.json"), "not tracked")
+		if err := os.Remove(filepath.Join(dir, "pnpm-workspace.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"pnpm-lock.yaml", "pnpm-workspace.yaml", "package-lock.json", "yarn.lock", ".npmrc", "private.lock", "config.yaml"} {
+			if data, err := editor.Read(ctx, filepath.Join(dir, name)); data != nil || err == nil || err == protocol.ErrProjectFileAbsent {
+				t.Errorf("unverified dependency %s: %v", name, err)
+			}
+		}
+	})
 	t.Run("checkout line endings", func(t *testing.T) {
 		const original = "one\r\ntwo\r\n"
 		const pending = original + "three\r\n"

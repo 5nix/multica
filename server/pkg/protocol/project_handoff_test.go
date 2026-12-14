@@ -119,3 +119,38 @@ func TestProjectMultiHandoff(t *testing.T) {
 		t.Fatal("file budget multiplied by repositories")
 	}
 }
+
+func TestProjectDependencyReads(t *testing.T) {
+	base := strings.Repeat("b", 40)
+	grant := ProjectCheckout{ProjectID: "project", ResourceID: "repo", URL: "https://example.invalid/repo", Ref: base}
+	large := []byte(strings.Repeat("x", MaxProjectEditBytes+1))
+	for _, name := range []string{"package-lock.json", "app/pnpm-lock.yaml", "yarn.lock", "bun.lock", "npm-shrinkwrap.json", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "go.work.sum"} {
+		edit := ProjectEdit{Path: name, BaseBlob: base, Content: large}
+		if !edit.Readable() {
+			t.Errorf("cannot read %s", name)
+		}
+		edit.Content = []byte("small")
+		work := ProjectHandoff{Checkout: grant, Files: []ProjectEdit{edit}}
+		if work.Valid() {
+			t.Errorf("accepted %s as a change", name)
+		}
+		edit.Created = true
+		edit.BaseBlob = ""
+		if edit.Readable() {
+			t.Errorf("read untracked %s", name)
+		}
+	}
+	for _, name := range []string{".cache/pnpm-lock.yaml", "other.lock", "private.json", ".npmrc", "a/.env", "key.yaml", "pnpm-lock.yaml.bak"} {
+		if (ProjectEdit{Path: name, BaseBlob: base}).Readable() {
+			t.Errorf("read %s", name)
+		}
+	}
+	for _, data := range [][]byte{{0}, {0xff}, []byte(strings.Repeat("x", 5<<20))} {
+		if (ProjectEdit{Path: "pnpm-lock.yaml", BaseBlob: base, Content: data}).Readable() {
+			t.Error("read invalid lockfile")
+		}
+	}
+	if (ProjectEdit{Path: "app.ts", BaseBlob: base, Content: large}).Readable() {
+		t.Error("changed source limit")
+	}
+}

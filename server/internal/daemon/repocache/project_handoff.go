@@ -184,7 +184,8 @@ func projectFile(root *os.Root, entries map[string]string, name string, recorded
 	if out.Created && errors.Is(err, os.ErrNotExist) {
 		return out, os.ErrNotExist
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > protocol.MaxProjectEditBytes || (out.Created && !recorded) {
+	limit := out.ReadLimit()
+	if err != nil || limit == 0 || !info.Mode().IsRegular() || info.Size() > int64(limit) || (out.Created && !recorded) {
 		return out, errProjectHandoff
 	}
 	// The editor transfers text only. An executable-bit change belongs to
@@ -198,8 +199,8 @@ func projectFile(root *os.Root, entries map[string]string, name string, recorded
 		return out, errProjectHandoff
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, protocol.MaxProjectEditBytes+1))
-	if err != nil || len(data) > protocol.MaxProjectEditBytes {
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil || len(data) > limit {
 		return out, errProjectHandoff
 	}
 	out.Content = data
@@ -380,11 +381,11 @@ func (e *ProjectEditor) Read(ctx context.Context, path string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
+	if index < 0 && file.CanReportAbsence() {
+		return nil, protocol.ErrProjectFileAbsent
+	}
 	if !file.Readable() {
 		return nil, errProjectHandoff
-	}
-	if file.Created && index < 0 {
-		return nil, protocol.ErrProjectFileAbsent
 	}
 	return file.Content, nil
 }
