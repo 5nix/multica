@@ -140,3 +140,40 @@ func TestAutopilotRecoveryWithoutDispatchLink(t *testing.T) {
 		t.Fatal("lost the original dispatch")
 	}
 }
+
+func TestAutopilotRecoveryIssueCancellation(t *testing.T) {
+	ctx := t.Context()
+	const custom = "withdrawn_by_owner"
+	fx := dbfx.New(testPool, testWorkspaceID, testUserID)
+	fx.Exec(t, `INSERT INTO issue_status (workspace_id, key, name, description, category, color, is_system, position)
+		VALUES ($1, $2, 'Withdrawn by owner', '', 'closed', '#717171', false, 1)`, testWorkspaceID, custom)
+	t.Cleanup(func() {
+		fx.Exec(t, "DELETE FROM issue_status WHERE workspace_id=$1 AND key=$2", testWorkspaceID, custom)
+	})
+	for _, status := range []string{"cancelled", custom} {
+		t.Run(status, func(t *testing.T) {
+			f := dispatchCreateIssueAutopilot(t, "Missed issue cancellation")
+			runTaskWithBudget(t, f.queries, f.taskID, 1)
+			fx.Exec(t, "UPDATE issue SET status=$2 WHERE id=$1", f.run.IssueID, status)
+			requireRunStatus(t, f, "issue_created")
+			var after pgtype.UUID
+			for {
+				next, err := f.autopilotSvc.ReconcileAutopilotRuns(ctx, after, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !next.Valid {
+					break
+				}
+				after = next
+			}
+			requireRunStatus(t, f, "failed")
+			if _, err := f.taskSvc.CompleteTask(ctx, f.taskID, []byte(`{"output":"late"}`), "", "", "", false, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := requireRunStatus(t, f, "failed"); got.FailureReason.String != "issue "+status {
+				t.Fatalf("lost cancellation reason: %+v", got.FailureReason)
+			}
+		})
+	}
+}

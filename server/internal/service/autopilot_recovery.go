@@ -62,16 +62,15 @@ func (s *AutopilotService) reconcileAutopilotRun(ctx context.Context, row db.Lis
 	if err != nil {
 		return err
 	}
-	if chain.active() {
-		return nil
-	}
 	// The root may have failed before a retry or been cancelled by a
 	// transfer. Only the final linked attempt decides execution success.
-	if last, ok := chain.last(); ok && (last.Status == "completed" || last.Status == "failed") {
+	if last, ok := chain.last(); ok && !chain.active() && (last.Status == "completed" || last.Status == "failed") {
 		s.settleRunFromDispatchTask(ctx, run, last)
 		return nil
 	}
-	// A stopped dispatch or a human assignee can still deliver the issue.
+	// Cancellation can settle a run while its dispatch is active. The issue
+	// listener also accepts human delivery after a stopped dispatch and
+	// rejects early delivery while a retry is still in progress.
 	issue, err := s.Queries.GetIssue(ctx, run.IssueID)
 	if err != nil {
 		return err

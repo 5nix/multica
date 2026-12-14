@@ -487,7 +487,13 @@ WHERE ar.status IN ('issue_created', 'running')
     (ar.issue_id IS NULL AND ar.status = 'running' AND t.autopilot_run_id = ar.id
       AND t.status IN ('completed', 'failed', 'cancelled'))
     OR (i.origin_type = 'autopilot' AND i.origin_id = a.id AND (
-      (t.issue_id = ar.issue_id AND t.status IN ('completed', 'failed', 'cancelled'))
+      -- An issue cancellation ends the run even if its task is still active.
+      i.status = 'cancelled' OR EXISTS (
+        SELECT 1 FROM issue_status st
+        WHERE st.workspace_id = i.workspace_id AND st.key = i.status
+          AND st.category = 'closed' AND NOT st.is_system
+      )
+      OR (t.issue_id = ar.issue_id AND t.status IN ('completed', 'failed', 'cancelled'))
       OR (ar.task_id IS NULL AND (
         -- Leave custom keys to the workspace status resolver. Ordinary
         -- open issues need no recovery unless the dispatch lost its link.
