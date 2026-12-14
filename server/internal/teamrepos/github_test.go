@@ -182,7 +182,7 @@ func TestGitHubPages(t *testing.T) {
 	}
 	last, next, err := c.Search(ctx, p.Principal, "ADD", next)
 	want(t, err, nil)
-	if len(last) != 1 || last[0].ID != 101 || next != "" {
+	if len(last) != 1 || last[0].ID != 101 || last[0].ProjectURL != "https://github.com/alice/Added" || next != "" {
 		t.Fatal(last, next)
 	}
 	_, _, err = c.Search(ctx, p.Principal, "", "02")

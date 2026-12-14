@@ -60,8 +60,9 @@ type Installation struct {
 
 type Repository struct {
 	Scope
-	ID   int64
-	Name string
+	ID         int64
+	Name       string
+	ProjectURL string
 }
 
 // GitHub checks current effective permissions for every request. Only ErrDenied
@@ -218,9 +219,13 @@ func (s *Service) Search(ctx context.Context, scope Scope, query, cursor string)
 	if err != nil {
 		return nil, "", err
 	}
-	for _, r := range page {
+	policy := s.snapshot(p)
+	for i, r := range page {
 		if r.Scope != scope || r.ID <= 0 {
 			return nil, "", ErrDenied
+		}
+		if scope.Source != Personal || (!policy.All && !slices.Contains(policy.Selected, r.ID)) {
+			page[i].ProjectURL = ""
 		}
 	}
 	if !s.currentGrant(p, gen) {

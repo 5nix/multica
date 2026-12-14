@@ -25,8 +25,18 @@ const installations = z.object({
   installations: z.array(installation.nullable().catch(null))
     .transform((items) => items.filter((item) => item !== null)),
 }).catch({ installations: [] });
+const repo = z.object({
+  id,
+  name: z.string().min(1),
+  project_url: z.string().regex(/^https:\/\/github\.com\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/).optional().catch(undefined),
+}).transform(({ id, name, project_url }): { id: number; name: string; project_url?: string } =>
+  project_url && name !== "." && name !== ".." && project_url.split("/")[4] === name
+    ? { id, name, project_url }
+    : { id, name },
+);
+
 const page = z.object({
-  repositories: z.array(z.object({ id, name: z.string().min(1) }).nullable().catch(null))
+  repositories: z.array(repo.nullable().catch(null))
     .transform((items) => items.filter((item) => item !== null)),
   next_cursor: z.string().catch(""),
 }).catch({ repositories: [], next_cursor: "" });

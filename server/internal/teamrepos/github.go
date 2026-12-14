@@ -413,7 +413,11 @@ func (c *GitHubCatalog) Search(ctx context.Context, p Principal, q, cursor strin
 	defer c.releaseRead(p, token)
 	next, err := c.walkWithToken(ctx, p, token, page, func(r githubRepository) {
 		if strings.Contains(strings.ToLower(r.Name), q) {
-			result = append(result, Repository{Scope: p.Scope, ID: r.ID, Name: r.Name})
+			repo := Repository{Scope: p.Scope, ID: r.ID, Name: r.Name}
+			if p.Source == Personal && r.Permissions != nil && r.Permissions.Pull {
+				repo.ProjectURL = "https://github.com/" + r.FullName
+			}
+			result = append(result, repo)
 		}
 	})
 	if err != nil {

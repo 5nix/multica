@@ -115,3 +115,14 @@ it("cancels private repository searches with their picker and never replays a de
   expect(request).toHaveBeenCalledTimes(1);
   expect(request.mock.calls[0]?.[1]).toMatchObject({ signal, cache: "no-store", redirect: "error" });
 });
+
+it("offers only matching credential-free GitHub URLs for project links", async () => {
+  const valid = "https://github.com/alice/sample";
+  const urls = [valid, null, 42, "https://example.org/alice/sample", "https://name@github.com/alice/sample", valid + "?secret", valid + "/other", valid + "#ref", "https://github.com/alice/.."];
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    repositories: urls.map((project_url, i) => ({ id: i + 1, name: "sample", project_url })),
+  })));
+  const page = await client.listTeamRepositories("w", 12);
+  expect(page.repositories).toHaveLength(urls.length);
+  expect(page.repositories.map((r) => r.project_url)).toEqual(urls.map((_, i) => i === 0 ? valid : undefined));
+});

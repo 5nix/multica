@@ -32,7 +32,9 @@ func setup() *fixture {
 	f.add(3)
 	return f
 }
-func (f *fixture) add(id int64)                                               { f.repos[id] = Repository{f.install.Scope, id, "sample"} }
+func (f *fixture) add(id int64) {
+	f.repos[id] = Repository{Scope: f.install.Scope, ID: id, Name: "sample"}
+}
 func (f *fixture) Current(context.Context, Scope) (Actor, error)              { return f.actor, nil }
 func (f *fixture) Resolve(context.Context, Claim, Operation) (Binding, error) { return f.binding, nil }
 func (f *fixture) Installation(_ context.Context, p Principal) (Installation, error) {
@@ -142,7 +144,7 @@ func TestManagerAndPicker(t *testing.T) {
 	}
 	foreign := scope
 	foreign.Workspace = "other"
-	f.repos[2] = Repository{foreign, 2, "other"}
+	f.repos[2] = Repository{Scope: foreign, ID: 2, Name: "other"}
 	_, _, err = f.Service.Search(ctx, scope, "sample", "cursor")
 	want(t, err, ErrDenied)
 	_, _, err = f.Settings(ctx, foreign)
@@ -291,4 +293,31 @@ func TestEmptySelectionAndScopedPolicy(t *testing.T) {
 	f.actor.Workspace = "other"
 	f.install.Workspace = "other"
 	f.verify(t, 0, false)
+}
+
+func TestProjectURLRequiresCurrentPersonalSelection(t *testing.T) {
+	f := setup()
+	const url = "https://github.com/alice/sample"
+	repo := f.repos[2]
+	repo.ProjectURL = url
+	f.repos[2] = repo
+	check := func(expected string) {
+		t.Helper()
+		page, _, err := f.Service.Search(t.Context(), f.install.Scope, "sample", "cursor")
+		if err != nil || len(page) != 1 || page[0].ProjectURL != expected {
+			t.Fatalf("unexpected project link: %v, %v", page, err)
+		}
+	}
+	check("")
+	f.change(t, 0, Select, 3)
+	check("")
+	f.install.All = true
+	f.change(t, 1, Enable)
+	check(url)
+	f.change(t, 2, Disable)
+	check("")
+	f.change(t, 3, Select, 2)
+	check(url)
+	f.change(t, 4, Select)
+	check("")
 }

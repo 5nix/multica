@@ -146,9 +146,14 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 			teamRepoError(w, err)
 			return
 		}
-		repos := make([]teamrepos.Candidate, 0, len(page))
+		type candidate struct {
+			ID         int64  `json:"id"`
+			Name       string `json:"name"`
+			ProjectURL string `json:"project_url,omitempty"`
+		}
+		repos := make([]candidate, 0, len(page))
 		for _, repo := range page {
-			repos = append(repos, teamrepos.Candidate{ID: repo.ID, Name: repo.Name})
+			repos = append(repos, candidate{ID: repo.ID, Name: repo.Name, ProjectURL: repo.ProjectURL})
 		}
 		writeJSON(w, 200, map[string]any{"repositories": repos, "next_cursor": next})
 	case http.MethodPut:
