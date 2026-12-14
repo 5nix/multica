@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@multica/core/api";
@@ -11,13 +11,14 @@ vi.mock("@multica/core/api", () => ({ api: { getTeamFallbackTrace: vi.fn() } }))
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.mocked(api.getTeamFallbackTrace).mockReset();
 });
 
-function details(client: QueryClient, userId: string, wsId = "ws") {
+function details(client: QueryClient, userId: string, wsId = "ws", status: "queued" | "deferred" = "queued") {
   return (
     <QueryClientProvider client={client}>
-      <TeamFallbackTrace wsId={wsId} userId={userId} task={{ id: "run", status: "queued" }}>
+      <TeamFallbackTrace wsId={wsId} userId={userId} task={{ id: "run", status }}>
         <span>Native</span>
       </TeamFallbackTrace>
     </QueryClientProvider>
@@ -81,4 +82,24 @@ it("shows only the visible failed attempt's reason once", async () => {
   expect(await screen.findByText("Waiting for an available runtime")).toBeInTheDocument();
   expect(screen.getByText("Temporary service issue").closest("li")).toHaveTextContent("Attempt 1");
   expect(screen.queryByText(/quota exhausted|Daemon offline/)).not.toBeInTheDocument();
+});
+
+it.each(["queued", "deferred"] as const)("refreshes a %s attempt until it starts", async (status) => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  vi.mocked(api.getTeamFallbackTrace)
+    .mockResolvedValueOnce({ attempts: [{ attempt: 2, status, waiting: true }] })
+    .mockResolvedValueOnce({
+      attempts: [{
+        attempt: 2, status: "running", waiting: false,
+        selection: { row: 2, name: "Backup", model: "next", thinking_level: "" },
+      }],
+    });
+  renderWithI18n(details(client, "member", "ws", status));
+  await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+  expect(screen.getByText("Waiting for an available runtime")).toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(screen.getByText(/Backup/)).toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(api.getTeamFallbackTrace).toHaveBeenCalledTimes(2);
 });

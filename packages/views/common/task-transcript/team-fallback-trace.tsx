@@ -25,6 +25,10 @@ export function TeamFallbackTrace(props: Props) {
   return <Trace {...props} />;
 }
 
+function canChangeRuntime(status: string | undefined) {
+  return status === "queued" || status === "deferred";
+}
+
 function Trace({ wsId, userId, task, children }: Props) {
   const { t } = useT("agents");
   const query = useQuery({
@@ -34,7 +38,7 @@ function Trace({ wsId, userId, task, children }: Props) {
     gcTime: 0,
     staleTime: 0,
     refetchInterval: ({ state }) =>
-      state.status === "success" && state.data?.attempts[0]?.status === "queued" ? 15_000 : false,
+      state.status === "success" && canChangeRuntime(state.data?.attempts[0]?.status) ? 15_000 : false,
   });
   if (query.isPending || query.isError || !query.data) return null;
   if (!query.data.attempts.length) return children;
@@ -64,7 +68,7 @@ function Trace({ wsId, userId, task, children }: Props) {
           </div>
           <div className="text-muted-foreground">
             {waiting ? (
-              (status === "queued" || status === "deferred") && t(($) => $.transcript.trace_waiting)
+              canChangeRuntime(status) && t(($) => $.transcript.trace_waiting)
             ) : selection ? (
               <>
                 <div>{t(($) => $.transcript.trace_row, { row: selection.row })} · {runtimeDisplayName(selection)}</div>
