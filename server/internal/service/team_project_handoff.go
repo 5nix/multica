@@ -38,7 +38,7 @@ func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQ
 		Ref    string   `json:"ref"`
 		Sparse []string `json:"sparse_paths"`
 	}
-	if json.Unmarshal(resources[0].ResourceRef, &ref) != nil || ref.URL != expected.URL || ref.Ref != expected.Ref || len(ref.Sparse) != 0 {
+	if json.Unmarshal(resources[0].ResourceRef, &ref) != nil || ref.URL != expected.URL || ref.Ref != expected.Ref || !util.SparsePathsEqual(ref.Sparse, expected.SparsePaths) {
 		return errFallbackDenied
 	}
 	return nil
@@ -51,7 +51,7 @@ func checkProjectHandoff(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 	}
 	if len(f.ProjectHandoff) > 0 {
 		var handoff protocol.ProjectHandoff
-		if json.Unmarshal(f.ProjectHandoff, &handoff) != nil || !handoff.Valid() || (len(f.ReleaseProject) > 0 && handoff.Checkout != expected) {
+		if json.Unmarshal(f.ProjectHandoff, &handoff) != nil || !handoff.Valid() || (len(f.ReleaseProject) > 0 && !handoff.Checkout.Equal(expected)) {
 			return errFallbackDenied
 		}
 		expected = handoff.Checkout

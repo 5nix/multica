@@ -4990,6 +4990,7 @@ type TaskStartCapabilities struct {
 	// Filled under the generation lock. Only the successful start response
 	// may carry the previously authorized edits.
 	ProjectWork    *protocol.ProjectHandoff
+	ProjectSparse  bool
 	Supplement     bool
 	ProcessCleanup bool
 }
@@ -5064,9 +5065,14 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 			if err := s.checkFallbackStart(ctx, qtx, task, route); err != nil {
 				return nil, err
 			}
-			if err := json.Unmarshal(route.ProjectHandoff, capabilities[0].ProjectWork); err != nil {
+			var work protocol.ProjectHandoff
+			if err := json.Unmarshal(route.ProjectHandoff, &work); err != nil {
 				return nil, err
 			}
+			if len(work.Checkout.SparsePaths) > 0 && !capabilities[0].ProjectSparse {
+				return nil, errFallbackDenied
+			}
+			*capabilities[0].ProjectWork = work
 		}
 	}
 	if !replay {

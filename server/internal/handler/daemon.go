@@ -2765,8 +2765,10 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 	scratch := resp.ProjectID == "" && len(resp.Repos)+len(resp.ProjectResources) == 0
 	var checkout protocol.ProjectCheckout
 	if resp.projectHandoffCapable && resp.taskScopedRepos && len(resp.ProjectResources) == 1 && len(resp.Repos) == 1 &&
-		resp.ProjectResources[0].ResourceType == "github_repo" && len(resp.Repos[0].SparsePaths) == 0 {
-		checkout = protocol.ProjectCheckout{ProjectID: resp.ProjectID, ResourceID: resp.ProjectResources[0].ID, URL: resp.Repos[0].URL, Ref: resp.Repos[0].Ref}
+		resp.ProjectResources[0].ResourceType == "github_repo" && (len(resp.Repos[0].SparsePaths) == 0 || resp.projectSparseCapable) {
+		paths := slices.Clone(resp.Repos[0].SparsePaths)
+		slices.Sort(paths)
+		checkout = protocol.ProjectCheckout{ProjectID: resp.ProjectID, ResourceID: resp.ProjectResources[0].ID, URL: resp.Repos[0].URL, Ref: resp.Repos[0].Ref, SparsePaths: paths}
 	}
 	if task.RetryOfTaskID.Valid {
 		route, err := q.GetTeamTaskFallback(ctx, db.GetTeamTaskFallbackParams{TaskID: task.ID, AgentID: task.AgentID})
@@ -2780,7 +2782,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			}
 			needsCreate := slices.ContainsFunc(work.Files, func(edit protocol.ProjectEdit) bool { return edit.Created })
 			if !resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.Commit != "" && !resp.projectBranchCapable) ||
-				(needsCreate && !resp.projectCreateCapable) {
+				(len(work.Checkout.SparsePaths) > 0 && !resp.projectSparseCapable) || (needsCreate && !resp.projectCreateCapable) {
 				return &service.ClaimDeliveryAuthzError{Reason: "error_project_worker_upgrade", Detail: "worker cannot receive pending edits at start"}
 			}
 			if !checkout.Accepts(work.Checkout) || resp.PriorSessionID != "" || resp.PriorWorkDir != "" {
@@ -3431,6 +3433,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	resp.taskScopedRepos = requestHasClientCapability(r, protocol.DaemonCapabilityTaskScopedReposV1)
 	resp.projectHandoffCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectHandoffV2)
 	resp.projectBranchCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectBranchV1)
+	resp.projectSparseCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectSparseV1)
 	resp.projectCreateCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectCreateV1)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
 	// squad-leader signal (daemon/prompt.go:taskIsSquadLeader). Clear the row's
@@ -5510,6 +5513,7 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if !legacy && slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectHandoffV2) {
 		offered.ProjectWork = &protocol.ProjectHandoff{}
+		offered.ProjectSparse = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectSparseV1)
 	}
 	var task *db.AgentTaskQueue
 	var err error

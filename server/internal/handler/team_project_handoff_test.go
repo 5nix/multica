@@ -17,7 +17,7 @@ func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskRe
 	t.Helper()
 	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtime+"/tasks/claim", nil)
 	if supported {
-		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1")
+		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1")
 	}
 	var out struct {
 		Task *AgentTaskResponse `json:"task"`
@@ -143,9 +143,12 @@ func TestTeamProjectHandoff(t *testing.T) {
 }
 
 func TestTeamProjectHandoffRefusal(t *testing.T) {
-	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "tracked-only successor", "cancelled"} {
+	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "tracked-only successor", "non-sparse successor", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, project, base, _, _ := newProjectWork(t)
+			if scenario == "non-sparse successor" {
+				setHandoffDirectory(t, project, "app")
+			}
 			if scenario == "v2 branch successor" {
 				dbfx.Exec(t, "UPDATE project_resource SET resource_ref=jsonb_build_object('url',$2::text,'ref','main') WHERE project_id=$1", project, boardRepoURL)
 			}
@@ -158,6 +161,9 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 					t.Fatal("legacy worker received project release grant")
 				}
 				return
+			}
+			if got.ProjectHandoff == nil {
+				t.Fatal("missing project work")
 			}
 			report := startTraeDisconnect(t, *got, testUserID)
 			report.ExecutionRelease.ProjectHandoff = got.ProjectHandoff
@@ -210,7 +216,7 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 				}
 				dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
 				var invalid *AgentTaskResponse
-				if scenario == "v1 successor" || scenario == "v2 branch successor" || scenario == "tracked-only successor" {
+				if scenario == "v1 successor" || scenario == "v2 branch successor" || scenario == "tracked-only successor" || scenario == "non-sparse successor" {
 					req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+f.primary.RuntimeID+"/tasks/claim", nil)
 					caps := "project-handoff-v1,task-scoped-repos-v1"
 					if scenario == "v2 branch successor" {
@@ -218,6 +224,9 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 					}
 					if scenario == "tracked-only successor" {
 						caps = "project-handoff-v2,task-scoped-repos-v1,project-branch-v1"
+					}
+					if scenario == "non-sparse successor" {
+						caps = "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1"
 					}
 					req.Header.Set("X-Client-Capabilities", caps)
 					var response struct {
@@ -248,6 +257,75 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 			if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID) != 0 {
 				t.Fatal("unsafe successor created")
 			}
+		})
+	}
+}
+
+func setHandoffDirectory(t *testing.T, project, directory string) {
+	t.Helper()
+	dbfx.Exec(t, "UPDATE project_resource SET resource_ref=jsonb_set(resource_ref,'{sparse_paths}',jsonb_build_array($2::text)) WHERE project_id=$1", project, directory)
+}
+
+func TestTeamProjectSparseHandoff(t *testing.T) {
+	for _, when := range []string{"before failure", "before claim", "before start", "old worker"} {
+		t.Run(when, func(t *testing.T) {
+			f, project, _, _, _ := newProjectWork(t)
+			setHandoffDirectory(t, project, "app")
+			if when == "old worker" {
+				req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+f.primary.RuntimeID+"/tasks/claim", nil)
+				req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1")
+				var out struct {
+					Task *AgentTaskResponse `json:"task"`
+				}
+				testutil.Call(t, testHandler.ClaimTaskByRuntime, withURLParam(req, "runtimeId", f.primary.RuntimeID)).Want(http.StatusOK).JSON(&out)
+				if out.Task == nil || out.Task.ProjectHandoff != nil || out.Task.ExecutionReleaseSupported {
+					t.Fatal("legacy worker must retain ordinary checkout only")
+				}
+				return
+			}
+			got := claimProjectWork(t, f.primary.RuntimeID, true)
+			if got == nil || !got.ProjectHandoff.Valid() || !got.ExecutionReleaseSupported {
+				t.Fatal("missing sparse checkout grant")
+			}
+			report := startTraeDisconnect(t, *got, testUserID)
+			report.ExecutionRelease.ProjectHandoff = got.ProjectHandoff
+			got.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "app/draft.md", Created: true, Content: []byte("keep work")}}
+			report.ExecutionRelease.ProjectEditDigest = got.ProjectHandoff.Digest()
+			if when == "before failure" {
+				setHandoffDirectory(t, project, "other")
+			}
+			fail := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+got.ID+"/fail", report)
+			testutil.Call(t, testHandler.FailTask, withURLParam(fail, "taskId", got.ID)).Want(http.StatusOK)
+			if when == "before failure" {
+				if taskCount := dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID); taskCount != 0 {
+					t.Fatal("changed directories allowed a retry")
+				}
+				return
+			}
+			var child string
+			dbfx.QueryRow(t, "SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID).Scan(&child)
+			dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
+			if when == "before claim" {
+				setHandoffDirectory(t, project, "other")
+			}
+			next := claimProjectWork(t, f.primary.RuntimeID, true)
+			if when == "before claim" {
+				if next != nil || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", child) != 0 {
+					t.Fatal("changed directories allowed delivery")
+				}
+				return
+			}
+			if next == nil || next.ID != child || next.ProjectHandoff == nil || len(next.ProjectHandoff.Files) != 0 {
+				t.Fatal("expected a pending sparse handoff")
+			}
+			legacy := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+child+"/start", map[string]any{"runtime_id": next.RuntimeID, "dispatched_at": *next.DispatchedAt, "capabilities": []string{"project-handoff-v2"}})
+			testutil.Call(t, testHandler.StartTask, withURLParam(legacy, "taskId", child)).Want(http.StatusConflict)
+			if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id=$1 AND status='dispatched'", child) != 1 {
+				t.Fatal("legacy start consumed the sparse claim")
+			}
+			setHandoffDirectory(t, project, "other")
+			start := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+child+"/start", map[string]any{"runtime_id": next.RuntimeID, "dispatched_at": *next.DispatchedAt, "capabilities": []string{"project-handoff-v2", "project-sparse-v1"}})
+			testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", child)).Want(http.StatusConflict)
 		})
 	}
 }

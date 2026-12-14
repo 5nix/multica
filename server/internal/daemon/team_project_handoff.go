@@ -9,6 +9,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/internal/util"
 )
 
 func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *execenv.Environment, reused bool) (string, error) {
@@ -22,7 +23,7 @@ func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *exec
 		task.PriorWorkDir != "" || task.PriorSessionID != "" || task.IssueID == "" || env.WorkDir != filepath.Join(env.RootDir, "workdir") ||
 		task.ProjectID != work.Checkout.ProjectID || len(task.ProjectResources) != 1 || task.ProjectResources[0].ID != work.Checkout.ResourceID ||
 		len(task.Repos) != 1 || len(taskProjectRepos(task)) != 1 || task.Repos[0].URL != work.Checkout.URL ||
-		task.Repos[0].Ref != work.Checkout.Ref || len(task.Repos[0].SparsePaths) > 0 {
+		task.Repos[0].Ref != work.Checkout.Ref || !util.SparsePathsEqual(task.Repos[0].SparsePaths, work.Checkout.SparsePaths) {
 		return "", invalid
 	}
 	cache, ok := d.repoCache.(interface {
@@ -37,7 +38,7 @@ func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *exec
 	}
 	checkout, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{
 		WorkspaceID: task.WorkspaceID, RepoURL: repo, Ref: work.Checkout.Base(), WorkDir: env.WorkDir, TaskID: task.ID,
-		AgentName: task.Agent.Name, IsolatedGitMetadata: true, IsolateDependencies: true,
+		SparsePaths: work.Checkout.SparsePaths, AgentName: task.Agent.Name, IsolatedGitMetadata: true, IsolateDependencies: true,
 		CoAuthoredByEnabled: d.workspaceCoAuthoredByEnabled(task.WorkspaceID),
 	})
 	if err != nil || filepath.Dir(checkout.Path) != env.WorkDir {

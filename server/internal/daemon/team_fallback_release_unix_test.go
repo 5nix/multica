@@ -321,7 +321,7 @@ func TestTeamProjectBranchHistory(t *testing.T) {
 	}
 	bind(pinned, false)
 	git("checkout", "--detach", start)
-	if bind(pinned, true) != pinned {
+	if !bind(pinned, true).Equal(pinned) {
 		t.Fatal("changed snapshot during a fast-forward")
 	}
 	bind(grant, false)
@@ -496,5 +496,50 @@ func TestTeamProjectResumePrompt(t *testing.T) {
 	task.ProjectHandoff.Files[0].Content = []byte(strings.Repeat("- [X] marker\n", 10000))
 	if got := projectResumePrompt(dir, task); len(got) > 1024 || !strings.Contains(got, "checked on line 1") {
 		t.Fatalf("unbounded or missing checklist summary (%d bytes)", len(got))
+	}
+}
+
+func TestTeamProjectSparseCheckout(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	repo := createNamedDaemonTestRepo(t, "base")
+	for _, dir := range []string{"docs", "docs/guide", "other", "資料"} {
+		if err := os.MkdirAll(filepath.Join(repo, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, dir, "notes.md"), []byte("notes"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runDaemonTestGit(t, "-C", repo, "add", ".")
+	runDaemonTestGit(t, "-C", repo, "commit", "-m", "Add guides")
+	base := runDaemonTestGit(t, "-C", repo, "rev-parse", "HEAD")
+	input := &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{ProjectID: "project", ResourceID: "resource", URL: repo, Ref: base, SparsePaths: []string{"docs", "docs/guide", "資料"}}}
+	ctx := t.Context()
+	cache := repocache.New(t.TempDir(), slog.Default())
+	if err := cache.SyncContext(ctx, "workspace", []repocache.RepoInfo{{URL: repo}}); err != nil {
+		t.Fatal(err)
+	}
+	bare := cache.Lookup("workspace", repo)
+	r, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{WorkspaceID: "workspace", RepoURL: repo, Ref: base, WorkDir: t.TempDir(), TaskID: "test", AgentName: "test", IsolatedGitMetadata: true, SparsePaths: input.Checkout.SparsePaths})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editor := repocache.NewProjectEditor(bare, r.Path, input, true)
+	if err := editor.Write(ctx, filepath.Join(r.Path, "資料", "notes.md"), []byte("updated")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(r.Path, "other"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if editor.Write(ctx, filepath.Join(r.Path, "other", "new.md"), []byte("outside")) == nil {
+		t.Fatal("created a file outside the selected directories")
+	}
+	runDaemonTestGit(t, "-C", r.Path, "sparse-checkout", "disable")
+	if work, err := editor.Finish(ctx); err == nil || work != nil {
+		t.Fatal("released edits after checkout expanded")
+	}
+	if repocache.RestoreProjectWork(ctx, bare, r.Path, input) == nil {
+		t.Fatal("accepted a full checkout for sparse work")
 	}
 }

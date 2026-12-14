@@ -6,22 +6,25 @@ import (
 	"encoding/json"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
 const DaemonCapabilityProjectHandoffV2 = "project-handoff-v2"
 const DaemonCapabilityProjectCreateV1 = "project-create-v1"
+const DaemonCapabilityProjectSparseV1 = "project-sparse-v1"
 const DaemonCapabilityProjectBranchV1 = "project-branch-v1"
 
 // Ref is the configured project resource. For a branch the first worker
 // binds it to the actual checkout commit before reporting any edits.
 type ProjectCheckout struct {
-	ProjectID  string `json:"project_id"`
-	ResourceID string `json:"resource_id"`
-	URL        string `json:"url"`
-	Ref        string `json:"ref"`
-	Commit     string `json:"commit,omitempty"`
+	ProjectID   string   `json:"project_id"`
+	ResourceID  string   `json:"resource_id"`
+	URL         string   `json:"url"`
+	Ref         string   `json:"ref"`
+	Commit      string   `json:"commit,omitempty"`
+	SparsePaths []string `json:"sparse_paths,omitempty"`
 }
 
 func projectCommit(ref string) bool {
@@ -42,6 +45,11 @@ func (p ProjectCheckout) Base() string {
 func (p ProjectCheckout) Grant() bool {
 	if p.ProjectID == "" || p.ResourceID == "" || p.URL == "" {
 		return false
+	}
+	for _, dir := range p.SparsePaths {
+		if !fs.ValidPath(dir) || dir == "." || strings.ContainsAny(dir, "\\\r\n\x00") || strings.Contains("/"+dir+"/", "/.git/") {
+			return false
+		}
 	}
 	if projectCommit(p.Ref) {
 		return p.Commit == ""
@@ -65,7 +73,27 @@ func (p ProjectCheckout) Accepts(bound ProjectCheckout) bool {
 	if p.Commit == "" {
 		bound.Commit = ""
 	}
-	return p == bound
+	return p.Equal(bound)
+}
+
+func (p ProjectCheckout) Equal(other ProjectCheckout) bool {
+	return p.ProjectID == other.ProjectID && p.ResourceID == other.ResourceID && p.URL == other.URL &&
+		p.Ref == other.Ref && p.Commit == other.Commit && slices.Equal(p.SparsePaths, other.SparsePaths)
+}
+
+// Git cone mode includes files in the root and in each ancestor of a
+// selected directory, along with the entire selected subtree.
+func (p ProjectCheckout) IncludesFile(name string) bool {
+	dir := path.Dir(name)
+	if len(p.SparsePaths) == 0 || dir == "." {
+		return true
+	}
+	for _, selected := range p.SparsePaths {
+		if dir == selected || strings.HasPrefix(dir, selected+"/") || strings.HasPrefix(selected, dir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // Receivers verify the original blob, or the absence of a newly created
@@ -135,7 +163,7 @@ func (h *ProjectHandoff) Valid() bool {
 	remaining := MaxProjectEditBytes
 	for _, edit := range h.Files {
 		remaining -= len(edit.Path) + len(edit.Content)
-		if remaining < 0 || seen[edit.Path] || !edit.validText() || !edit.editable() {
+		if remaining < 0 || seen[edit.Path] || !edit.validText() || !edit.editable() || !h.Checkout.IncludesFile(edit.Path) {
 			return false
 		}
 		seen[edit.Path] = true

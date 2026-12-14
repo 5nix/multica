@@ -227,6 +227,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityProjectHandoffV2,
 		protocol.DaemonCapabilityProjectBranchV1,
 		protocol.DaemonCapabilityProjectCreateV1,
+		protocol.DaemonCapabilityProjectSparseV1,
 		protocol.DaemonCapabilityJoinedWakeupsV1,
 		protocol.DaemonCapabilityWorkflowStatusRulesV1,
 		protocol.DaemonCapabilityWorkflowStatusMapV1,
@@ -543,6 +544,9 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 	var negotiated bool
 	if task.ProjectHandoffDigest != "" {
 		capabilities = append(capabilities, protocol.DaemonCapabilityProjectHandoffV2)
+		if task.ProjectHandoff != nil && len(task.ProjectHandoff.Checkout.SparsePaths) > 0 {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectSparseV1)
+		}
 	}
 	var decodeResponse responseDecoder = func(r io.Reader) error {
 		data, err := io.ReadAll(io.LimitReader(r, maxStartTaskResponseBytes+1))
@@ -565,7 +569,7 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 			}
 		}
 		if task.ProjectHandoffDigest != "" {
-			if task.ProjectHandoff == nil || task.ProjectHandoffDigest != response.ProjectHandoff.Digest() || task.ProjectHandoff.Checkout != response.ProjectHandoff.Checkout {
+			if task.ProjectHandoff == nil || task.ProjectHandoffDigest != response.ProjectHandoff.Digest() || !task.ProjectHandoff.Checkout.Equal(response.ProjectHandoff.Checkout) {
 				return fmt.Errorf("%w: missing or mismatched project work at start", errInvalidResponseBody)
 			}
 			*task.ProjectHandoff = *response.ProjectHandoff

@@ -9,11 +9,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -57,6 +59,23 @@ func PinProjectBranch(ctx context.Context, bare, dir string, p protocol.ProjectC
 	return p, nil
 }
 
+// Git lists only the outermost selected directories. Keep the complete
+// configured list in the grant so changing the resource still invalidates it.
+func projectCones(paths []string) []string {
+	selected := make(map[string]bool, len(paths))
+	for _, dir := range paths {
+		selected[dir] = true
+	}
+	return slices.DeleteFunc(slices.Clone(paths), func(dir string) bool {
+		for parent := path.Dir(dir); parent != "."; parent = path.Dir(parent) {
+			if selected[parent] {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func openProjectCheckout(ctx context.Context, bare, dir string, p protocol.ProjectCheckout) (*os.Root, error) {
 	if !p.Pinned() || bare == "" || filepath.Base(dir) != repoNameFromURL(p.URL) {
 		return nil, errProjectHandoff
@@ -73,6 +92,12 @@ func openProjectCheckout(ctx context.Context, bare, dir string, p protocol.Proje
 	head, err := runGitOutputContext(ctx, "-C", dir, "rev-parse", "HEAD")
 	if err != nil || strings.TrimSpace(string(head)) != p.Base() {
 		return nil, errProjectHandoff
+	}
+	if len(p.SparsePaths) > 0 {
+		active, err := readSparseCheckoutPathsContext(ctx, dir)
+		if err != nil || !util.SparsePathsEqual(active, projectCones(p.SparsePaths)) {
+			return nil, errProjectHandoff
+		}
 	}
 	return os.OpenRoot(dir)
 }
@@ -263,6 +288,9 @@ func (e *ProjectEditor) current(ctx context.Context, path string, allowCreate bo
 		return nil, empty, -1, errProjectHandoff
 	}
 	name := filepath.ToSlash(rel)
+	if !e.expected.Checkout.IncludesFile(name) {
+		return nil, empty, -1, errProjectHandoff
+	}
 	files := e.expected.Files
 	index := slices.IndexFunc(files, func(file protocol.ProjectEdit) bool { return file.Path == name })
 	created := index >= 0 && files[index].Created
