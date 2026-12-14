@@ -5770,11 +5770,22 @@ func (s *TaskService) FailTaskWithTransition(ctx context.Context, taskID pgtype.
 func (s *TaskService) FailClaimedTask(ctx context.Context, task db.AgentTaskQueue, errMsg, failureReason string) (*db.AgentTaskQueue, error) {
 	failed, _, err := s.failTaskWithTransition(ctx, task.ID, protocol.TaskFailRequest{
 		Error: errMsg, FailureReason: failureReason,
-	}, claimGenerationOf(task))
+	}, &claimRejection{generation: claimGenerationOf(task)})
 	return failed, err
 }
 
-func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.UUID, report protocol.TaskFailRequest, fence *ClaimGenerationFence) (*db.AgentTaskQueue, bool, error) {
+// Only a server-side rejection can carry the quota evidence observed for
+// an unstarted dispatch. Worker failure reports cannot supply this state.
+type claimRejection struct {
+	generation *ClaimGenerationFence
+	quotaWait  []byte
+}
+
+func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.UUID, report protocol.TaskFailRequest, rejection *claimRejection) (*db.AgentTaskQueue, bool, error) {
+	var fence *ClaimGenerationFence
+	if rejection != nil {
+		fence = rejection.generation
+	}
 	// Strip bytes PostgreSQL cannot store before anything else reads errMsg, so
 	// the classifier, the transaction and every downstream consumer see the one
 	// text we will actually persist (GH #7098). Kept at the service boundary
@@ -5963,7 +5974,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 			}
 		}
 		if routed {
-			plan, err = s.planFallbackRetry(ctx, qtx, t, report, fence != nil)
+			plan, err = s.planFallbackRetry(ctx, qtx, t, report, rejection)
 			if err != nil && !errors.Is(err, errFallbackDenied) && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("resolve failure route: %w", err)
 			}

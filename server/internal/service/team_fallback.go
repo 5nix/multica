@@ -257,6 +257,16 @@ const (
 	fallbackAdvance
 )
 
+func fallbackQuotaHolds(raw []byte) (map[int][]teamquota.QuotaHold, error) {
+	var holds map[int][]teamquota.QuotaHold
+	if len(raw) > 0 && !bytes.Equal(raw, []byte("{}")) {
+		if json.Unmarshal(raw, &holds) != nil || holds == nil {
+			return nil, errFallbackDenied
+		}
+	}
+	return holds, nil
+}
+
 // Choose only before dispatch. Native claim locks serialize capacity, so a
 // busy runtime keeps its place. An unavailable row can only move forward.
 func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Agent, f *db.TeamTaskFallback, targets []fallbackTarget, live []teamfallback.Row, mode fallbackSelection) (pgtype.UUID, error) {
@@ -272,11 +282,9 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 	}
 	now := time.Now()
 	start := int(f.RowIndex)
-	var holds map[int][]teamquota.QuotaHold
-	if len(f.QuotaWait) > 0 && !bytes.Equal(f.QuotaWait, []byte("{}")) {
-		if json.Unmarshal(f.QuotaWait, &holds) != nil || holds == nil {
-			return pgtype.UUID{}, errFallbackDenied
-		}
+	holds, err := fallbackQuotaHolds(f.QuotaWait)
+	if err != nil {
+		return pgtype.UUID{}, err
 	}
 	dirty := false
 	// Revocation must retire a pending slot even if probe storage is unavailable.
@@ -631,7 +639,8 @@ func CanReleaseFallbackRerun(t db.AgentTaskQueue, projectCheckout bool) bool {
 	return !t.RerunOfTaskID.Valid || (projectCheckout && t.ForceFreshSession && IsFreshRerun(t))
 }
 
-func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, prelaunch bool) (*fallbackRetry, error) {
+func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, rejection *claimRejection) (*fallbackRetry, error) {
+	prelaunch := rejection != nil
 	direct := !t.IssueID.Valid && t.ChatSessionID.Valid && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid
 	automation := t.AutopilotRunID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
 	discussion := prelaunch && t.DocID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
@@ -777,17 +786,13 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		mode = fallbackAdvance
 		f.RowIndex++
 		if code == string(taskfailure.ReasonAgentProviderQuotaLimit) || code == "provider_quota_limit" {
-			// A later model on the same exhausted subscription needs positive
-			// recovery evidence. Keep its identity for history but fence it out.
-			for i := int(f.RowIndex); i < len(targets); i++ {
-				if targets[i].RuntimeID == targets[previous].RuntimeID {
-					targets[i].Blocked = true
-				}
+			// A model-specific limit can leave the next model on this
+			// runtime available. Reuse the observed holds even if the
+			// runtime's snapshot has disappeared since the start check.
+			if !prelaunch || len(rejection.quotaWait) == 0 {
+				return nil, nil
 			}
-			f.Candidates, err = json.Marshal(targets)
-			if err != nil {
-				return nil, err
-			}
+			f.QuotaWait = rejection.quotaWait
 		}
 		for int(f.RowIndex) < len(targets) && targets[f.RowIndex].Blocked {
 			f.RowIndex++
@@ -919,7 +924,7 @@ func (s *TaskService) checkFallbackLaunch(ctx context.Context, q *db.Queries, t 
 	if !IsTeamFallbackTask(t) {
 		return nil
 	}
-	reason, err := s.fallbackLaunchBlock(ctx, q, t)
+	reason, _, err := s.fallbackLaunchBlock(ctx, q, t)
 	if err != nil {
 		return err
 	}
@@ -932,49 +937,77 @@ func (s *TaskService) checkFallbackLaunch(ctx context.Context, q *db.Queries, t 
 // Read the selected model and quota inside the claim transaction. Native
 // readings apply even when there is no configured collector. A replay of an
 // already running claim never goes through this gate.
-func (s *TaskService) fallbackLaunchBlock(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) (taskfailure.Reason, error) {
+func (s *TaskService) fallbackLaunchBlock(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) (taskfailure.Reason, []byte, error) {
 	if !s.fallbackEnabled(ctx) {
-		return "", errFallbackDenied
+		return "", nil, errFallbackDenied
 	}
 	f, targets, err := loadFallback(ctx, q, t)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if f.InvocationRevoked {
-		return "", errProjectInvocationRevoked
+		return "", nil, errProjectInvocationRevoked
 	}
 	rt, err := q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: t.RuntimeID, WorkspaceID: f.WorkspaceID})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if rt.Status == "offline" {
-		return taskfailure.ReasonRuntimeOffline, nil
+		return taskfailure.ReasonRuntimeOffline, nil, nil
 	}
 	if err := s.checkFallbackStart(ctx, q, t, f); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	expired, err := s.loginExpired(ctx, q, rt)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if expired {
-		return "login_expired", nil
+		return "login_expired", nil, nil
 	}
 	sample, err := q.GetRuntimeRateLimit(ctx, rt.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
+		return "", nil, err
 	}
 	if sample.WorkspaceID != f.WorkspaceID {
 		sample = db.RuntimeRateLimit{}
 	}
 	view, err := s.routingQuota(ctx, q, f.WorkspaceID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if view.Exhausted(f.WorkspaceID, rt.ID, rt.Provider, targets[f.RowIndex].Model, sample.Snapshot, sample.UpdatedAt.Time, time.Now()) {
-		return taskfailure.ReasonAgentProviderQuotaLimit, nil
+	now := time.Now()
+	pending := func(i int, prior []teamquota.QuotaHold) []teamquota.QuotaHold {
+		return view.PendingQuota(f.WorkspaceID, rt.ID, rt.Provider, targets[i].Model, sample.Snapshot, sample.UpdatedAt.Time, now, prior)
 	}
-	return "", nil
+	start := int(f.RowIndex)
+	current := pending(start, nil)
+	if len(current) == 0 {
+		return "", nil, nil
+	}
+	// Freeze all affected rows from this single observation. A weekly
+	// account limit applies to every model, while a family or group limit
+	// applies only to matching rows. Keep existing holds on other runtimes.
+	holds, err := fallbackQuotaHolds(f.QuotaWait)
+	if err != nil {
+		return "", nil, err
+	}
+	if holds == nil {
+		holds = make(map[int][]teamquota.QuotaHold)
+	}
+	holds[start] = current
+	for i := start + 1; i < len(targets); i++ {
+		if targets[i].Blocked || targets[i].RuntimeID != targets[start].RuntimeID {
+			continue
+		}
+		if active := pending(i, holds[i]); len(active) > 0 {
+			holds[i] = active
+		} else {
+			delete(holds, i)
+		}
+	}
+	wait, err := json.Marshal(holds)
+	return taskfailure.ReasonAgentProviderQuotaLimit, wait, err
 }
 
 // SettleUnavailableFallback closes only an unstarted claim. A failed compare
@@ -997,7 +1030,7 @@ func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentT
 	if !IsTeamFallbackTask(t) || !s.fallbackEnabled(ctx) {
 		return false, nil
 	}
-	reason, err := s.fallbackLaunchBlock(ctx, s.Queries, t)
+	reason, quotaWait, err := s.fallbackLaunchBlock(ctx, s.Queries, t)
 	if errors.Is(err, errProjectInvocationRevoked) {
 		_, err = s.FailClaimedTask(ctx, t, "Agent access changed before launch.", taskfailure.ReasonInvalidTaskIdentity.String())
 		return err == nil, err
@@ -1005,6 +1038,8 @@ func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentT
 	if err != nil || reason == "" {
 		return false, err
 	}
-	_, err = s.FailClaimedTask(ctx, t, "Selected runtime became unavailable before launch.", reason.String())
+	_, _, err = s.failTaskWithTransition(ctx, t.ID, protocol.TaskFailRequest{
+		Error: "Selected runtime became unavailable before launch.", FailureReason: reason.String(),
+	}, &claimRejection{generation: claimGenerationOf(t), quotaWait: quotaWait})
 	return err == nil, err
 }
