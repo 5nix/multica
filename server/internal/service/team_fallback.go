@@ -603,7 +603,17 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	direct := !t.IssueID.Valid && t.ChatSessionID.Valid && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid
 	automation := t.AutopilotRunID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
 	discussion := prelaunch && t.DocID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
-	if !s.fallbackEnabled(ctx) || (!t.IssueID.Valid && !direct && !discussion && !automation) || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || (t.AutopilotRunID.Valid && !automation) || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
+	// A quick-create command may already have filed an issue once started.
+	// Only a server-fenced, unstarted project dispatch can move to another row.
+	var quickWorkspace string
+	if prelaunch && !t.StartedAt.Valid && !t.DocID.Valid && !t.SquadID.Valid && !t.UsageSquadID.Valid {
+		if qc, ok := parseQuickCreateContext(t); ok && qc.ProjectID != "" && qc.SquadID == "" && qc.SourceContextID == "" &&
+			t.OriginatorUserID.Valid && qc.RequesterID == util.UUIDToString(t.OriginatorUserID) {
+			quickWorkspace = qc.WorkspaceID
+		}
+	}
+	quick := quickWorkspace != ""
+	if !s.fallbackEnabled(ctx) || (!t.IssueID.Valid && !direct && !discussion && !automation && !quick) || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || (t.AutopilotRunID.Valid && !automation) || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
 		return nil, nil
 	}
 	if automation && prelaunch {
@@ -637,7 +647,10 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	if err != nil {
 		return nil, err
 	}
-	if automation && prelaunch {
+	if quick && quickWorkspace != util.UUIDToString(f.WorkspaceID) {
+		return nil, errFallbackDenied
+	}
+	if quick || (automation && prelaunch) {
 		if err := checkFallbackSource(ctx, q, t, f.WorkspaceID, f.OwnerID); err != nil {
 			return nil, err
 		}

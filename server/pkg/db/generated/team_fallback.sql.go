@@ -21,7 +21,12 @@ JOIN team_task_fallback next_route ON next_route.task_id = child.id AND next_rou
 WHERE parent.id = $1 AND parent.status = 'failed'
   AND child.attempt > parent.attempt AND child.retry_of_task_id IS NOT NULL
   AND child.status IN ('queued', 'deferred', 'dispatched', 'running', 'waiting_local_directory')
-  AND (parent.issue_id IS NOT NULL OR parent.chat_session_id IS NOT NULL OR parent.doc_id IS NOT NULL OR parent.autopilot_run_id IS NOT NULL)
+  AND (parent.issue_id IS NOT NULL OR parent.chat_session_id IS NOT NULL OR parent.doc_id IS NOT NULL OR parent.autopilot_run_id IS NOT NULL
+       OR (parent.context->>'type' = 'quick_create' AND child.context->>'type' = 'quick_create'
+           AND parent.context->>'requester_id' = parent.originator_user_id::text
+           AND child.context->>'requester_id' = parent.context->>'requester_id'
+           AND child.originator_user_id = parent.originator_user_id
+           AND child.context->>'project_id' = parent.context->>'project_id'))
   AND child.autopilot_run_id IS NOT DISTINCT FROM parent.autopilot_run_id
   AND child.issue_id IS NOT DISTINCT FROM parent.issue_id
   AND child.chat_session_id IS NOT DISTINCT FROM parent.chat_session_id
