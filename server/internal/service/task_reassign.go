@@ -10,9 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/attribution"
+	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/util"
-	"github.com/multica-ai/multica/server/pkg/dbid"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -176,7 +177,21 @@ func (s *TaskService) ReassignQueuedIssueTask(
 	cancelledBy.Name = util.SanitizeTextForPostgres(cancelledBy.Name)
 
 	var result ReassignQueuedTaskResult
+	var notices inbox.Deferred
+	route := s.fallbackEnabled(ctx)
 	err = s.runInTx(ctx, func(qtx *db.Queries) error {
+		if route {
+			current, err := qtx.GetAgentForClaimUpdate(ctx, targetAgentID)
+			if err != nil {
+				return err
+			}
+			if current.ArchivedAt.Valid || current.WorkspaceID != issue.WorkspaceID || current.RuntimeID != targetAgent.RuntimeID || current.OwnerID != targetAgent.OwnerID {
+				return ErrReassignTargetUnavailable
+			}
+			if canInvoke != nil && !canInvoke(current) {
+				return ErrRerunInvokeNotAllowed
+			}
+		}
 		lockedSource, err := qtx.LockQueuedIssueTaskForReassign(ctx, db.LockQueuedIssueTaskForReassignParams{
 			ID:      sourceTaskID,
 			IssueID: issue.ID,
@@ -291,6 +306,12 @@ func (s *TaskService) ReassignQueuedIssueTask(
 				}
 			}
 			targetTask = created
+			if route {
+				targetTask, err = s.routeNewIssue(ctx, qtx, created, &notices)
+				if err != nil {
+					return fmt.Errorf("route replacement task: %w", err)
+				}
+			}
 		default:
 			return fmt.Errorf("merge into target queued task: %w", mergeErr)
 		}
@@ -349,6 +370,7 @@ func (s *TaskService) ReassignQueuedIssueTask(
 		return nil, err
 	}
 
+	notices.Flush(s.Bus)
 	slog.Info("queued issue task reassigned",
 		"cancelled_task_id", util.UUIDToString(result.CancelledTask.ID),
 		"new_task_id", util.UUIDToString(result.Task.ID),
