@@ -93,9 +93,27 @@ SET reason = CASE WHEN reason = 'project_worker_upgrade' THEN 'initial' ELSE rea
     release_project = sqlc.narg(release_project)
 WHERE task_id = @task_id AND workspace_id = @workspace_id AND agent_id = @agent_id;
 
+-- name: RememberTeamChatCheckout :execrows
+-- Store the identity of the delivered checkout, never a repository URL or file.
+UPDATE agent_task_queue t
+SET context = COALESCE(t.context, '{}'::jsonb) || jsonb_build_object('chat_checkout', @checkout::text)
+FROM chat_session c
+WHERE t.id = @task_id AND t.agent_id = @agent_id AND t.chat_session_id = c.id
+  AND c.workspace_id = @workspace_id AND c.project_id = @project_id AND c.agent_id = t.agent_id
+  AND t.status = 'dispatched' AND t.dispatched_at = @dispatched_at AND t.runtime_id = @runtime_id;
+
 -- name: LatestTeamFallbackChatTurn :one
 -- A sessionless terminal turn must also displace the older resume pointer.
 SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing,
+    COALESCE(t.context->>'chat_project_id','')::text AS project_id,
+    COALESCE(t.context->>'chat_checkout','')::text AS checkout,
+    EXISTS (
+        SELECT 1 FROM agent a
+        JOIN member m ON m.workspace_id = c.workspace_id AND m.user_id IN (a.owner_id, c.creator_id)
+        LEFT JOIN project_member pm ON pm.project_id = c.project_id AND pm.workspace_id = c.workspace_id AND pm.user_id = m.user_id
+        WHERE a.id = t.agent_id AND c.project_id IS NOT NULL
+          AND GREATEST(m.created_at, pm.created_at) > t.dispatched_at
+    ) AS rejoined,
     EXISTS (
         SELECT 1 FROM agent_task_queue child
         WHERE child.retry_of_task_id = t.id AND child.chat_session_id = c.id
@@ -111,13 +129,13 @@ ORDER BY COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) D
 LIMIT 1;
 
 -- name: GetChatSessionForClaim :one
--- Keep the provenance check when a chat returns to native routing. A plain
--- task can follow a routed turn after a configuration or project change.
+-- Keep checking provenance after removing a project or disabling fallback.
+-- A later native turn can still find the old directory in task history.
 SELECT sqlc.embed(c), EXISTS (
     SELECT 1 FROM agent_task_queue t
     WHERE t.chat_session_id = c.id AND t.agent_id = c.agent_id
-      AND t.context ? 'team_fallback'
-) AS routed_history
+      AND (t.context ? 'team_fallback' OR t.context ? 'chat_project_id' OR t.context ? 'chat_checkout')
+) AS scoped_history
 FROM chat_session c WHERE c.id = @id;
 
 -- name: ReplaceTeamFallbackChatPointer :exec

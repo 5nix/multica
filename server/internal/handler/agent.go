@@ -407,6 +407,7 @@ type AgentTaskResponse struct {
 	Restricted bool `json:"restricted,omitempty"`
 
 	taskScopedRepos           bool
+	chatCheckout              string
 	projectHandoffCapable     bool
 	projectBranchCapable      bool
 	projectCreateCapable      bool

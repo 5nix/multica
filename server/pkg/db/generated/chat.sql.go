@@ -3780,7 +3780,10 @@ func (q *Queries) UpdateChatMessageContentForChannelMedia(ctx context.Context, a
 
 const updateChatSessionProject = `-- name: UpdateChatSessionProject :one
 UPDATE chat_session
-SET project_id = $1
+SET project_id = $1,
+    session_id = CASE WHEN project_id IS NOT DISTINCT FROM $1 THEN session_id END,
+    work_dir = CASE WHEN project_id IS NOT DISTINCT FROM $1 THEN work_dir END,
+    runtime_id = CASE WHEN project_id IS NOT DISTINCT FROM $1 THEN runtime_id END
 WHERE id = $2 AND workspace_id = $3
 RETURNING id, workspace_id, agent_id, creator_id, title, session_id, work_dir, status, created_at, updated_at, unread_since, runtime_id, last_read_at, is_agent_intro, pinned_at, project_id, explicitly_created_at
 `

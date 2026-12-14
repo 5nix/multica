@@ -49,6 +49,8 @@ func TestTeamFallbackChatExitNativeClaim(t *testing.T) {
 
 				var projectID string
 				if exit == "single row after attaching project" {
+					// A cancelled backup preserves the previous session only within its original scope.
+					wantSession, wantDir = "", ""
 					projectID = createChatProjectTestProject(t, testWorkspaceID, "Chat exit", "")
 					dbfx.Exec(t, "UPDATE chat_session SET project_id=$2 WHERE id=$1", f.session, projectID)
 				}

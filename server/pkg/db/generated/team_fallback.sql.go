@@ -179,18 +179,18 @@ const getChatSessionForClaim = `-- name: GetChatSessionForClaim :one
 SELECT c.id, c.workspace_id, c.agent_id, c.creator_id, c.title, c.session_id, c.work_dir, c.status, c.created_at, c.updated_at, c.unread_since, c.runtime_id, c.last_read_at, c.is_agent_intro, c.pinned_at, c.project_id, c.explicitly_created_at, EXISTS (
     SELECT 1 FROM agent_task_queue t
     WHERE t.chat_session_id = c.id AND t.agent_id = c.agent_id
-      AND t.context ? 'team_fallback'
-) AS routed_history
+      AND (t.context ? 'team_fallback' OR t.context ? 'chat_project_id' OR t.context ? 'chat_checkout')
+) AS scoped_history
 FROM chat_session c WHERE c.id = $1
 `
 
 type GetChatSessionForClaimRow struct {
 	ChatSession   ChatSession `json:"chat_session"`
-	RoutedHistory bool        `json:"routed_history"`
+	ScopedHistory bool        `json:"scoped_history"`
 }
 
-// Keep the provenance check when a chat returns to native routing. A plain
-// task can follow a routed turn after a configuration or project change.
+// Keep checking provenance after removing a project or disabling fallback.
+// A later native turn can still find the old directory in task history.
 func (q *Queries) GetChatSessionForClaim(ctx context.Context, id pgtype.UUID) (GetChatSessionForClaimRow, error) {
 	row := q.db.QueryRow(ctx, getChatSessionForClaim, id)
 	var i GetChatSessionForClaimRow
@@ -212,7 +212,7 @@ func (q *Queries) GetChatSessionForClaim(ctx context.Context, id pgtype.UUID) (G
 		&i.ChatSession.PinnedAt,
 		&i.ChatSession.ProjectID,
 		&i.ChatSession.ExplicitlyCreatedAt,
-		&i.RoutedHistory,
+		&i.ScopedHistory,
 	)
 	return i, err
 }
@@ -429,6 +429,15 @@ func (q *Queries) InsertTeamTaskFallback(ctx context.Context, arg InsertTeamTask
 
 const latestTeamFallbackChatTurn = `-- name: LatestTeamFallbackChatTurn :one
 SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing,
+    COALESCE(t.context->>'chat_project_id','')::text AS project_id,
+    COALESCE(t.context->>'chat_checkout','')::text AS checkout,
+    EXISTS (
+        SELECT 1 FROM agent a
+        JOIN member m ON m.workspace_id = c.workspace_id AND m.user_id IN (a.owner_id, c.creator_id)
+        LEFT JOIN project_member pm ON pm.project_id = c.project_id AND pm.workspace_id = c.workspace_id AND pm.user_id = m.user_id
+        WHERE a.id = t.agent_id AND c.project_id IS NOT NULL
+          AND GREATEST(m.created_at, pm.created_at) > t.dispatched_at
+    ) AS rejoined,
     EXISTS (
         SELECT 1 FROM agent_task_queue child
         WHERE child.retry_of_task_id = t.id AND child.chat_session_id = c.id
@@ -455,6 +464,9 @@ type LatestTeamFallbackChatTurnRow struct {
 	SessionID             pgtype.Text `json:"session_id"`
 	WorkDir               pgtype.Text `json:"work_dir"`
 	SessionRolloutMissing bool        `json:"session_rollout_missing"`
+	ProjectID             string      `json:"project_id"`
+	Checkout              string      `json:"checkout"`
+	Rejoined              bool        `json:"rejoined"`
 	Superseded            bool        `json:"superseded"`
 }
 
@@ -467,6 +479,9 @@ func (q *Queries) LatestTeamFallbackChatTurn(ctx context.Context, arg LatestTeam
 		&i.SessionID,
 		&i.WorkDir,
 		&i.SessionRolloutMissing,
+		&i.ProjectID,
+		&i.Checkout,
+		&i.Rejoined,
 		&i.Superseded,
 	)
 	return i, err
@@ -663,6 +678,42 @@ func (q *Queries) LockTeamFallbackPending(ctx context.Context, arg LockTeamFallb
 		&i.FirstDispatchedAt,
 	)
 	return i, err
+}
+
+const rememberTeamChatCheckout = `-- name: RememberTeamChatCheckout :execrows
+UPDATE agent_task_queue t
+SET context = COALESCE(t.context, '{}'::jsonb) || jsonb_build_object('chat_checkout', $1::text)
+FROM chat_session c
+WHERE t.id = $2 AND t.agent_id = $3 AND t.chat_session_id = c.id
+  AND c.workspace_id = $4 AND c.project_id = $5 AND c.agent_id = t.agent_id
+  AND t.status = 'dispatched' AND t.dispatched_at = $6 AND t.runtime_id = $7
+`
+
+type RememberTeamChatCheckoutParams struct {
+	Checkout     string             `json:"checkout"`
+	TaskID       pgtype.UUID        `json:"task_id"`
+	AgentID      pgtype.UUID        `json:"agent_id"`
+	WorkspaceID  pgtype.UUID        `json:"workspace_id"`
+	ProjectID    pgtype.UUID        `json:"project_id"`
+	DispatchedAt pgtype.Timestamptz `json:"dispatched_at"`
+	RuntimeID    pgtype.UUID        `json:"runtime_id"`
+}
+
+// Store the identity of the delivered checkout, never a repository URL or file.
+func (q *Queries) RememberTeamChatCheckout(ctx context.Context, arg RememberTeamChatCheckoutParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rememberTeamChatCheckout,
+		arg.Checkout,
+		arg.TaskID,
+		arg.AgentID,
+		arg.WorkspaceID,
+		arg.ProjectID,
+		arg.DispatchedAt,
+		arg.RuntimeID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const replaceTeamFallbackChatPointer = `-- name: ReplaceTeamFallbackChatPointer :exec

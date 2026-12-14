@@ -2973,7 +2973,18 @@ func (h *Handler) finalizeClaimDelivery(
 			if agent.RuntimeID != task.RuntimeID && !response.taskScopedRepos && slices.ContainsFunc(response.ProjectResources, func(resource ProjectResourceData) bool { return resource.ResourceType == "github_repo" }) {
 				return &service.ClaimDeliveryAuthzError{Reason: "error_team_worker_version", Detail: "backup runtime must support task-scoped repository checkout"}
 			}
-
+		}
+		if response != nil && response.chatCheckout != "" {
+			n, err := qtx.RememberTeamChatCheckout(ctx, db.RememberTeamChatCheckoutParams{
+				AgentID: task.AgentID, TaskID: task.ID, WorkspaceID: locked.WorkspaceID, DispatchedAt: task.DispatchedAt,
+				ProjectID: parseUUID(response.ProjectID), RuntimeID: task.RuntimeID, Checkout: response.chatCheckout,
+			})
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return errFallbackInvalid
+			}
 		}
 		// The runtime row is locked for the duration of FinalizeTaskClaim. Use
 		// its current owner as the task-token identity rather than the stale
@@ -3302,9 +3313,12 @@ func chatSessionResumeFallbackNeeded(priorSessionID, priorWorkDir string) bool {
 // GetLastChatTaskSession skips unsafe and sessionless turns. Even a healthy
 // candidate on this runtime can predate a turn on another node. Only the
 // latest terminal turn can vouch for both the session and its directory.
-func (h *Handler) currentFallbackChatSession(ctx context.Context, cs db.ChatSession, task db.AgentTaskQueue, prior db.GetLastChatTaskSessionRow) (db.GetLastChatTaskSessionRow, error) {
+func (h *Handler) currentFallbackChatSession(ctx context.Context, cs db.ChatSession, task db.AgentTaskQueue, prior db.GetLastChatTaskSessionRow, checkout string) (db.GetLastChatTaskSessionRow, error) {
 	// A foreign pointer can outlive the task that wrote it. Never search
 	// behind it for an older session on the returning node.
+	if cs.ProjectID.Valid && (checkout == "" || !cs.RuntimeID.Valid) {
+		return db.GetLastChatTaskSessionRow{}, nil
+	}
 	if cs.RuntimeID.Valid && cs.RuntimeID != task.RuntimeID {
 		return db.GetLastChatTaskSessionRow{}, nil
 	}
@@ -3317,12 +3331,13 @@ func (h *Handler) currentFallbackChatSession(ctx context.Context, cs db.ChatSess
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A legacy chat can have only a pointer. A missing safe candidate
 		// alone is insufficient: a newer poisoned turn must veto it.
-		if cs.RuntimeID == task.RuntimeID && cs.SessionID.Valid && cs.SessionID.String != "" {
+		if !cs.ProjectID.Valid && cs.RuntimeID == task.RuntimeID && cs.SessionID.Valid && cs.SessionID.String != "" {
 			return db.GetLastChatTaskSessionRow{SessionID: cs.SessionID, WorkDir: cs.WorkDir, RuntimeID: cs.RuntimeID}, nil
 		}
 		return db.GetLastChatTaskSessionRow{}, nil
 	}
-	if err != nil || latest.Superseded || latest.SessionRolloutMissing || !prior.SessionID.Valid || latest.RuntimeID != task.RuntimeID ||
+	if err != nil || latest.ProjectID != uuidToString(cs.ProjectID) || latest.Checkout != checkout || latest.Rejoined ||
+		latest.Superseded || latest.SessionRolloutMissing || !prior.SessionID.Valid || latest.RuntimeID != task.RuntimeID ||
 		latest.SessionID != prior.SessionID || latest.WorkDir != prior.WorkDir {
 		return db.GetLastChatTaskSessionRow{}, err
 	}
@@ -4434,7 +4449,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if fallback && (!directFallback || cs.AgentID != task.AgentID || cs.ProjectID != chatProjectID || cs.CreatorID != task.InitiatorUserID) {
 			return resp, nil, nil, 0, 0, h.rejectFallbackDelivery(r.Context(), task)
 		}
-		guardResume := directFallback || (chat.RoutedHistory && !task.ChannelContextRevision.Valid)
+		guardResume := directFallback || ((cs.ProjectID.Valid || chat.ScopedHistory) && !task.ChannelContextRevision.Valid)
+		if guardResume && chatProjectID.Valid && resp.ProjectID != "" {
+			resp.chatCheckout = chatCheckoutDigest(resp)
+		}
 		if !guardResume && !task.ForceFreshSession && !task.ChannelContextRevision.Valid {
 			// Resume chat sessions only when the stored pointer was produced
 			// by the same runtime as the claiming task. When the chat_session
@@ -4517,7 +4535,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				})
 				h.Metrics.ObserveChatClaimLastSessionQuery(time.Since(started).Seconds())
 				if guardResume && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
-					prior, err = h.currentFallbackChatSession(r.Context(), cs, *task, prior)
+					prior, err = h.currentFallbackChatSession(r.Context(), cs, *task, prior, resp.chatCheckout)
 					if err != nil {
 						return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount,
 							h.rejectClaimSourceLoad(r.Context(), task, err, "chat session history", uuidToString(cs.ID))
@@ -4529,7 +4547,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					if resp.PriorSessionID == "" && prior.RuntimeID == task.RuntimeID {
 						resp.PriorSessionID = prior.SessionID.String
 					}
-					if prior.WorkDir.Valid && (!chat.RoutedHistory || prior.RuntimeID == task.RuntimeID) && resp.PriorWorkDir == "" {
+					if prior.WorkDir.Valid && (!chat.ScopedHistory || prior.RuntimeID == task.RuntimeID) && resp.PriorWorkDir == "" {
 						resp.PriorWorkDir = prior.WorkDir.String
 					}
 				case errors.Is(err, pgx.ErrNoRows):

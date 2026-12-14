@@ -238,7 +238,10 @@ RETURNING *;
 -- Project context is user-editable session metadata. Do not touch updated_at:
 -- changing context is not conversation activity and must not reorder history.
 UPDATE chat_session
-SET project_id = sqlc.narg('project_id')
+SET project_id = sqlc.narg('project_id'),
+    session_id = CASE WHEN project_id IS NOT DISTINCT FROM sqlc.narg('project_id') THEN session_id END,
+    work_dir = CASE WHEN project_id IS NOT DISTINCT FROM sqlc.narg('project_id') THEN work_dir END,
+    runtime_id = CASE WHEN project_id IS NOT DISTINCT FROM sqlc.narg('project_id') THEN runtime_id END
 WHERE id = sqlc.arg('id') AND workspace_id = sqlc.arg('workspace_id')
 RETURNING *;
 

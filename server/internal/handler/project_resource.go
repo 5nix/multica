@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -1064,4 +1067,23 @@ func projectResourcesForClaim(rows []db.ProjectResource) ([]ProjectResourceData,
 		}
 	}
 	return resources, repos
+}
+
+// A routed conversation can stay on one runtime while its checkout changes.
+// Ignore display labels and ordering, including for workspace repositories
+// used when a project has no repository resources.
+func chatCheckoutDigest(resp AgentTaskResponse) string {
+	keys := make([]string, 0, len(resp.ProjectResources)+len(resp.Repos))
+	for _, r := range resp.ProjectResources {
+		keys = append(keys, r.ID+"\x00"+r.ResourceType+"\x00"+string(r.ResourceRef))
+	}
+	for _, r := range resp.Repos {
+		r.Description = ""
+		data, _ := json.Marshal(r)
+		keys = append(keys, string(data))
+	}
+	slices.Sort(keys)
+	encoded, _ := json.Marshal(keys)
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:])
 }
