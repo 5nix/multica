@@ -3739,6 +3739,19 @@ export class ApiClient {
     return task;
   }
 
+  async rerunTaskFresh(workspaceId: string, taskId: string): Promise<AgentTask> {
+    const raw = await this.fetch<unknown>(`/api/tasks/${encodeURIComponent(taskId)}/rerun`, {
+      method: "POST",
+      headers: workspaceHeader({ workspaceId }),
+      body: JSON.stringify({ fresh: true }),
+    });
+    const task = parseWithFallback<AgentTask | null>(raw, AgentTaskSchema, null, {
+      endpoint: "POST /api/tasks/:taskId/rerun",
+    });
+    if (!task?.id.trim() || task.id === taskId) throw new Error("Invalid fresh rerun response");
+    return task;
+  }
+
   async rerunIssue(issueId: string, taskId?: string): Promise<AgentTask> {
     return this.fetch(`/api/issues/${issueId}/rerun`, {
       method: "POST",

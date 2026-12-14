@@ -1,5 +1,9 @@
 {
   "web": {
+    "fresh_rerun": "从头重跑",
+    "fresh_rerun_tooltip": "使用新会话和新工作目录，不继承上次运行的修改。",
+    "fresh_rerun_blocked": "项目访问被拒绝，无法从头重跑。",
+    "fresh_rerun_unknown": "无法确认是否已开始新运行。请先查看运行记录，再决定是否重试。",
     "open_in_desktop": "在桌面端打开"
   },
   "desktop": {

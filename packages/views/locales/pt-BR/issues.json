@@ -1,5 +1,9 @@
 {
   "web": {
+    "fresh_rerun": "Executar do zero",
+    "fresh_rerun_tooltip": "Inicia uma nova sessão com um novo diretório de trabalho, sem as alterações anteriores.",
+    "fresh_rerun_blocked": "Não foi possível executar novamente porque o acesso ao projeto foi negado.",
+    "fresh_rerun_unknown": "Não foi possível confirmar a nova execução. Confira o histórico antes de tentar novamente.",
     "open_in_desktop": "Abrir no desktop"
   },
   "desktop": {

@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask } from "@multica/core/types";
+import { toast } from "sonner";
+import { configStore } from "@multica/core/config";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
+import { workspaceKeys } from "@multica/core/workspace/queries";
 import { renderWithI18n } from "../../test/i18n";
 
 const mockState = vi.hoisted(() => ({
@@ -78,6 +82,118 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("fresh project reruns", () => {
+  const fresh = { name: "Rerun from scratch" };
+  const ordinary = { name: "Retry run" };
+  const detail = { id: "issue-1", workspace_id: "ws", project_id: "project" };
+
+  afterEach(() => {
+    cleanup();
+    configStore.getState().setFeatureFlags({});
+    vi.unstubAllGlobals();
+  });
+
+  function renderLog(overrides: Partial<AgentTask> = {}, enabled = true) {
+    vi.useRealTimers();
+    configStore.getState().setFeatureFlags({ team_fallback: enabled });
+    const request = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", request);
+    setApiInstance(new ApiClient("https://api.example.test"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const task = makeTask({ status: "failed", completed_at: "2026-06-08T08:03:00Z", ...overrides });
+    client.setQueryData(workspaceKeys.list(), [{ id: "ws", slug: "team" }]);
+    client.setQueryData(issueKeys.detail("ws", "issue-1"), detail);
+    client.setQueryData(issueKeys.tasks("issue-1"), [task]);
+    client.setQueryData([...issueKeys.tasks("issue-1"), "history"], [task]);
+    renderWithI18n(
+      <QueryClientProvider client={client}>
+        <WorkspaceSlugProvider slug="team">
+          <ExecutionLogSection issueId="issue-1" />
+        </WorkspaceSlugProvider>
+      </QueryClientProvider>,
+    );
+    return { client, request };
+  }
+
+  it.each(["disabled", "desktop"])("keeps only the original retry on %s", async (mode) => {
+    if (mode === "desktop") vi.stubGlobal("desktopAPI", { pickDirectory: vi.fn() });
+    const { request } = renderLog({}, mode === "desktop");
+    expect(screen.queryByRole("button", fresh)).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+    request.mockResolvedValueOnce(Response.json({ id: "new" }));
+    fireEvent.click(screen.getByRole("button", ordinary));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    expect(request.mock.calls[0]?.[0]).toBe("https://api.example.test/api/issues/issue-1/rerun");
+  });
+
+  it.each([{ status: "completed" }, { reassigned_to_task_id: "replacement" }] as const)(
+    "keeps both retries hidden for ineligible runs %j", (task) => {
+      const { request } = renderLog(task);
+      expect(screen.queryByRole("button", ordinary)).toBeNull();
+      expect(screen.queryByRole("button", fresh)).toBeNull();
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("tracks the owning issue only, including removal from a project, without fetching", async () => {
+    const { client, request } = renderLog({ issue_id: "child", status: "cancelled" });
+    expect(screen.getByRole("button", ordinary)).toBeEnabled();
+    expect(screen.queryByRole("button", fresh)).toBeNull();
+    const key = issueKeys.detail("ws", "child");
+    client.setQueryData(key, { ...detail, id: "child" });
+    expect(await screen.findByRole("button", fresh)).toBeEnabled();
+    client.setQueryData(key, { ...detail, id: "child", project_id: null });
+    await waitFor(() => expect(screen.queryByRole("button", fresh)).toBeNull());
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("locks both actions across the log and dialog and reports a refusal once", async () => {
+    const { request } = renderLog();
+    const retry = screen.getByRole("button", ordinary);
+    const error = vi.spyOn(toast, "error");
+    let resolve!: (response: Response) => void;
+    request.mockReturnValueOnce(new Promise<Response>((done) => { resolve = done; }));
+    fireEvent.click(screen.getByRole("button", { name: "Open timeline" }));
+    const dialog = within(screen.getByRole("dialog"));
+    const button = dialog.getByRole("button", fresh);
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry).toBeDisabled());
+    expect(button).toBeDisabled();
+    expect(dialog.getByRole("button", ordinary)).toBeDisabled();
+    expect(request.mock.calls[0]?.[0]).toBe("https://api.example.test/api/tasks/task-1/rerun");
+    resolve(Response.json({ reason_code: "invocation_not_allowed" }, { status: 403 }));
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("permission"));
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores the second click even after a fast response and allows a later retry", async () => {
+    const { request } = renderLog();
+    const error = vi.spyOn(toast, "error");
+    request.mockResolvedValueOnce(Response.json({ id: "new" }));
+    const button = screen.getByRole("button", fresh);
+    await act(async () => { fireEvent.click(button, { detail: 1 }); });
+    await waitFor(() => expect(button).toBeEnabled());
+    await act(async () => { fireEvent.click(button, { detail: 2 }); });
+    expect(request).toHaveBeenCalledTimes(1);
+    request.mockResolvedValueOnce(Response.json({ reason_code: "project_access_blocked" }, { status: 403 }));
+    fireEvent.click(button, { detail: 1 });
+    await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining("project access")));
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("advises checking history when the result is unknown without retrying", async () => {
+    const { request } = renderLog();
+    const error = vi.spyOn(toast, "error");
+    request.mockResolvedValueOnce(Response.json({ unexpected: true }));
+    fireEvent.click(screen.getByRole("button", fresh));
+    await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining("run history")));
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("subtree execution log", () => {
