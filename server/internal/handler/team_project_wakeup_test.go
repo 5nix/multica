@@ -14,7 +14,7 @@ import (
 
 func TestTeamProjectQuickCreateAndWakeup(t *testing.T) {
 	for _, entry := range []string{"quick_create", "issue_wakeup"} {
-		for _, scenario := range []string{"primary", "workspace default", "offline at request", "offline before claim", "not a member", "revoked before claim", "revoked before start", "single row revoked before claim", "single row revoked before start", "incompatible backup"} {
+		for _, scenario := range []string{"primary", "workspace default", "all offline", "revoked before wait", "offline at request", "offline before claim", "not a member", "revoked before claim", "revoked before start", "single row revoked before claim", "single row revoked before start", "incompatible backup"} {
 			if scenario == "incompatible backup" && entry != "quick_create" {
 				continue
 			}
@@ -30,7 +30,9 @@ func TestTeamProjectQuickCreateAndWakeup(t *testing.T) {
 					return req.WithContext(middleware.SetMemberContext(req.Context(), testWorkspaceID, f.member))
 				}
 				dbfx.Exec(t, "UPDATE agent_runtime SET metadata=jsonb_build_object('cli_version',$1::text) WHERE id IN ($2,$3)", agent.MinQuickCreateFieldsCLIVersion, f.primary.RuntimeID, f.backup.RuntimeID)
-				if scenario != "offline at request" {
+				if scenario == "all offline" {
+					waitBackupOffline(t, f.nativeFallbackFixture)
+				} else if scenario != "offline at request" {
 					f.recoverPrimary(t)
 				}
 				project := dbfx.Project(t, "Project review", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
@@ -113,6 +115,25 @@ func TestTeamProjectQuickCreateAndWakeup(t *testing.T) {
 					}
 				}
 				switch scenario {
+				case "all offline", "revoked before wait":
+					if scenario == "revoked before wait" {
+						revoke()
+						waitBackupOffline(t, f.nativeFallbackFixture)
+						dbfx.Exec(t, "UPDATE agent_runtime SET status='offline',last_seen_at=now()-interval '1 hour' WHERE id=$1", f.primary.RuntimeID)
+					}
+					for range 2 {
+						noDelivery(f.primary.RuntimeID, f.backup.RuntimeID)
+					}
+					if dbfx.Count(t, "SELECT count(*) FROM team_task_fallback WHERE task_id=$1 AND waiting", task.id) != 1 {
+						t.Fatal("not waiting")
+					}
+					if scenario == "revoked before wait" {
+						assertWaitNotices(t, task.id, user, 0)
+						return
+					}
+					assertWaitNotices(t, task.id, user, 1)
+					dbfx.Exec(t, "UPDATE agent_runtime SET status='online',last_seen_at=now() WHERE id=$1", f.backup.RuntimeID)
+					target = f.backup
 				case "incompatible backup":
 					dbfx.Exec(t, "UPDATE agent_runtime SET status='offline',last_seen_at=now()-interval '1 hour' WHERE id=$1", f.primary.RuntimeID)
 					dbfx.Exec(t, "UPDATE agent_runtime SET metadata='{}' WHERE id=$1", f.backup.RuntimeID)
@@ -129,6 +150,9 @@ func TestTeamProjectQuickCreateAndWakeup(t *testing.T) {
 					target = f.backup
 				}
 				got := f.deliver(t, task, target, true)
+				if scenario == "all offline" {
+					assertWaitNotices(t, task.id, user, 1)
+				}
 				if got.InitiatorType != "member" || got.InitiatorID != user || got.AccountableUserID != user {
 					t.Fatalf("initiator=%s/%s accountable=%s, want member %s", got.InitiatorType, got.InitiatorID, got.AccountableUserID, user)
 				}

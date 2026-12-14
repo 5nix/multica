@@ -40,7 +40,12 @@ func deliverFallbackWait(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 		return nil
 	}
 	if !t.ChatSessionID.Valid && !t.IssueID.Valid && !t.DocID.Valid && !t.AutopilotRunID.Valid {
-		return nil
+		// Quick create has no issue until the agent files one. Only the
+		// original requester in this workspace can receive its wait notice.
+		qc, ok := parseQuickCreateContext(t)
+		if !ok || source != attribution.SourceDirectHuman || qc.RequesterID != util.UUIDToString(recipient) || qc.WorkspaceID != util.UUIDToString(workspace) {
+			return nil
+		}
 	}
 	if err := checkFallbackSource(ctx, q, t, workspace, a.OwnerID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

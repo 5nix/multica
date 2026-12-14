@@ -1125,7 +1125,7 @@ func (s *TaskService) taskMetricsContext(ctx context.Context, task db.AgentTaskQ
 	case task.DocID.Valid:
 		source = "doc_comment"
 	default:
-		if _, ok := s.parseQuickCreateContext(task); ok {
+		if _, ok := parseQuickCreateContext(task); ok {
 			source = "quick_create"
 		} else if tc.Source != "" {
 			source = tc.Source
@@ -1210,7 +1210,7 @@ func (s *TaskService) taskAnalyticsContext(ctx context.Context, task db.AgentTas
 			}
 		}
 	}
-	if qc, ok := s.parseQuickCreateContext(task); ok {
+	if qc, ok := parseQuickCreateContext(task); ok {
 		tc.WorkspaceID = qc.WorkspaceID
 		tc.UserID = qc.RequesterID
 		tc.Source = analytics.SourceManual
@@ -1976,7 +1976,7 @@ func (s *TaskService) RetrySourceContextQuickCreate(ctx context.Context, workspa
 	if err != nil || parent.Status != "failed" {
 		return nil, ErrSourceContextRetryUnavailable
 	}
-	quickCreate, ok := s.parseQuickCreateContext(parent)
+	quickCreate, ok := parseQuickCreateContext(parent)
 	if !ok || quickCreate.SourceContextID == "" || quickCreate.RequesterID != util.UUIDToString(requesterID) {
 		return nil, ErrSourceContextRetryUnavailable
 	}
@@ -5470,7 +5470,7 @@ func (s *TaskService) CompleteReportedTask(ctx context.Context, taskID pgtype.UU
 	// new issue by querying for the most recent issue this agent created in
 	// the requester's workspace since the task started — more robust than
 	// parsing the agent's stdout for an identifier.
-	if qc, ok := s.parseQuickCreateContext(task); ok {
+	if qc, ok := parseQuickCreateContext(task); ok {
 		s.notifyQuickCreateCompleted(ctx, task, qc, result)
 	}
 
@@ -6187,7 +6187,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 	// without losing their original prompt. Skipped when an auto-retry is
 	// pending — the new attempt will write its own outcome.
 	if retried == nil {
-		if qc, ok := s.parseQuickCreateContext(task); ok {
+		if qc, ok := parseQuickCreateContext(task); ok {
 			attached, attachedErr := s.sourceContextAttachedByTask(ctx, task, qc)
 			switch {
 			case attachedErr != nil:
@@ -8570,7 +8570,7 @@ func (s *TaskService) ResolveTaskScopeChecked(ctx context.Context, task db.Agent
 	// requireDaemonTaskAccess (404 on /start, /progress, /complete, /fail
 	// for the daemon) and silently dropped task:dispatch / task:completed
 	// broadcasts, which is why quick-create tasks appeared stuck queued.
-	if qc, ok := s.parseQuickCreateContext(task); ok {
+	if qc, ok := parseQuickCreateContext(task); ok {
 		return TaskScope{WorkspaceID: qc.WorkspaceID}, nil
 	}
 	// Doc discussion runs carry their workspace in the context too, so a run
@@ -9013,7 +9013,7 @@ func IssueIdentifier(issuePrefix string, number int32) string {
 // false so callers can short-circuit. Tasks linked to an issue / chat /
 // autopilot are never quick-create even if they happen to carry a
 // context blob, so those are filtered up front.
-func (s *TaskService) parseQuickCreateContext(task db.AgentTaskQueue) (QuickCreateContext, bool) {
+func parseQuickCreateContext(task db.AgentTaskQueue) (QuickCreateContext, bool) {
 	if task.IssueID.Valid || task.ChatSessionID.Valid || task.AutopilotRunID.Valid {
 		return QuickCreateContext{}, false
 	}
