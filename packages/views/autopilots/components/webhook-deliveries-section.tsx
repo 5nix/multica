@@ -242,6 +242,8 @@ function DeliveryDetailDialog({
   const { data: detail, isLoading } = useQuery(
     autopilotDeliveryOptions(wsId, autopilotId, delivery.id, { enabled: open }),
   );
+  // A definitive denial also invalidates the summary captured on open.
+  if (detail === null) return null;
   // Use the detail row when loaded, otherwise the slim row from the list.
   // The slim row is missing raw_body / response_body / selected_headers; the
   // dialog renders skeleton placeholders for those sections while detail is
