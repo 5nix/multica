@@ -17,7 +17,7 @@ import (
 // queued follow-up while the prior task is running, the follow-up is cancelled
 // through the user handler, and the prior task completes afterwards.
 func TestCompleteTask_CancelledCommentDoesNotReplayQueuedInput(t *testing.T) {
-	for _, inputType := range []string{"member", "agent"} {
+	for _, inputType := range []string{"member", "agent", "pinned"} {
 		t.Run(inputType, func(t *testing.T) {
 			if testHandler == nil {
 				t.Skip("database not available")
@@ -77,6 +77,10 @@ func TestCompleteTask_CancelledCommentDoesNotReplayQueuedInput(t *testing.T) {
 			}
 			if len(delivered) != 0 {
 				t.Fatalf("explicit cancellation changed delivered_comment_ids = %v", delivered)
+			}
+
+			if inputType == "pinned" {
+				pinCommentCall(t, testHandler, http.MethodPost, queuedCommentID).Want(http.StatusOK)
 			}
 
 			// The old running task completes after the queued successor was cancelled.

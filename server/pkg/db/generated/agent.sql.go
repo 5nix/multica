@@ -4921,7 +4921,7 @@ WITH retired_sessions AS (
       )
 ), latest_per_session AS (
     SELECT DISTINCT ON (t.session_id)
-        t.session_id, t.work_dir, t.runtime_id, t.status, t.failure_reason,
+        t.id, t.session_id, t.work_dir, t.runtime_id, t.status, t.failure_reason,
         COALESCE(t.context ? 'team_fallback', false)::boolean AS routed,
         -- Counts in the adapter summary are not upstream HTTP statuses.
         -- Keep this pattern aligned with taskfailure.WithoutCodebuddyProtocolSummary.
@@ -4941,6 +4941,15 @@ WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
     status IN ('completed', 'cancelled')
     OR (
       status = 'failed'
+      -- A routed retry takes ownership of the work. Even if the successor
+      -- is later cancelled, a new issue turn must not reopen the released
+      -- attempt's session and its stale local checkout.
+      AND (NOT routed OR NOT EXISTS (
+          SELECT 1 FROM agent_task_queue successor
+          WHERE successor.issue_id = $2 AND successor.agent_id = $1
+            AND successor.retry_of_task_id = latest_per_session.id
+            AND successor.context ? 'team_fallback'
+      ))
       AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew')
       -- Older daemons also labeled an explicit provider filter api_invalid_request.
       -- Only override the generic 400 guard; independent history failures still apply.
@@ -6404,7 +6413,7 @@ func (q *Queries) ListNonOwnerAgentsByRuntimeForUpdate(ctx context.Context, arg 
 }
 
 const listPendingDelegatedFailureRecoveries = `-- name: ListPendingDelegatedFailureRecoveries :many
-SELECT recovery.id, recovery.issue_id, recovery.author_type, recovery.author_id, recovery.content, recovery.type, recovery.created_at, recovery.updated_at, recovery.parent_id, recovery.workspace_id, recovery.resolved_at, recovery.resolved_by_type, recovery.resolved_by_id, recovery.source_task_id, recovery.quick_action_id, recovery.via_plugin_id, recovery.revision, recovery.recovery_settled_at, recovery.deleted_at, recovery.suppressed_agent_ids, recovery.pinned_at, recovery.pinned_by_type, recovery.pinned_by_id, recovery.actor_source, recovery.actor_source_label
+SELECT recovery.id, recovery.issue_id, recovery.author_type, recovery.author_id, recovery.content, recovery.type, recovery.created_at, recovery.updated_at, recovery.parent_id, recovery.workspace_id, recovery.resolved_at, recovery.resolved_by_type, recovery.resolved_by_id, recovery.source_task_id, recovery.quick_action_id, recovery.via_plugin_id, recovery.revision, recovery.recovery_settled_at, recovery.deleted_at, recovery.suppressed_agent_ids, recovery.pinned_at, recovery.pinned_by_type, recovery.pinned_by_id, recovery.actor_source, recovery.actor_source_label, recovery.content_edited_at
 FROM comment recovery
 JOIN agent_task_queue failed ON failed.id = recovery.source_task_id
 JOIN agent_task_queue source ON source.id = failed.delegated_from_task_id
@@ -6549,6 +6558,7 @@ func (q *Queries) ListPendingDelegatedFailureRecoveries(ctx context.Context, max
 			&i.PinnedByID,
 			&i.ActorSource,
 			&i.ActorSourceLabel,
+			&i.ContentEditedAt,
 		); err != nil {
 			return nil, err
 		}

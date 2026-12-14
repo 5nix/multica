@@ -809,6 +809,7 @@ type Comment struct {
 	PinnedByID         pgtype.UUID        `json:"pinned_by_id"`
 	ActorSource        pgtype.Text        `json:"actor_source"`
 	ActorSourceLabel   pgtype.Text        `json:"actor_source_label"`
+	ContentEditedAt    pgtype.Timestamptz `json:"content_edited_at"`
 }
 
 type CommentIdempotencyReceipt struct {

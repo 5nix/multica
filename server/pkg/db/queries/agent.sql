@@ -1306,7 +1306,7 @@ WITH retired_sessions AS (
       )
 ), latest_per_session AS (
     SELECT DISTINCT ON (t.session_id)
-        t.session_id, t.work_dir, t.runtime_id, t.status, t.failure_reason,
+        t.id, t.session_id, t.work_dir, t.runtime_id, t.status, t.failure_reason,
         COALESCE(t.context ? 'team_fallback', false)::boolean AS routed,
         -- Counts in the adapter summary are not upstream HTTP statuses.
         -- Keep this pattern aligned with taskfailure.WithoutCodebuddyProtocolSummary.
@@ -1337,6 +1337,15 @@ WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
     status IN ('completed', 'cancelled')
     OR (
       status = 'failed'
+      -- A routed retry takes ownership of the work. Even if the successor
+      -- is later cancelled, a new issue turn must not reopen the released
+      -- attempt's session and its stale local checkout.
+      AND (NOT routed OR NOT EXISTS (
+          SELECT 1 FROM agent_task_queue successor
+          WHERE successor.issue_id = $2 AND successor.agent_id = $1
+            AND successor.retry_of_task_id = latest_per_session.id
+            AND successor.context ? 'team_fallback'
+      ))
       AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew')
       -- Older daemons also labeled an explicit provider filter api_invalid_request.
       -- Only override the generic 400 guard; independent history failures still apply.

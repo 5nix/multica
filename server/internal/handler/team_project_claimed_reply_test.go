@@ -13,11 +13,13 @@ import (
 )
 
 func TestTeamProjectClaimedReply(t *testing.T) {
-	t.Run("complete", func(t *testing.T) { testTeamProjectClaimedReply(t, false) })
-	t.Run("quota advance", func(t *testing.T) { testTeamProjectClaimedReply(t, true) })
+	t.Run("complete", func(t *testing.T) { testTeamProjectClaimedReply(t, false, false) })
+	t.Run("quota advance", func(t *testing.T) { testTeamProjectClaimedReply(t, true, false) })
+	t.Run("edit earlier comment", func(t *testing.T) { testTeamProjectClaimedReply(t, false, true) })
+	t.Run("edit before quota advance", func(t *testing.T) { testTeamProjectClaimedReply(t, true, true) })
 }
 
-func testTeamProjectClaimedReply(t *testing.T, advance bool) {
+func testTeamProjectClaimedReply(t *testing.T, advance, edit bool) {
 	f := newNativeFallback(t, true)
 	f.useTrae(t, &f.primary)
 	if advance {
@@ -51,7 +53,15 @@ func testTeamProjectClaimedReply(t *testing.T, advance bool) {
 		}
 		return c
 	}
-	root := post(requester, "", "Draft the release notes")
+	var earlier CommentResponse
+	if edit {
+		req := newRequestAs(reviewer, http.MethodPost, "/api/issues/"+issue.ID+"/comments", map[string]string{"content": "Release checklist discussion"})
+		testutil.Call(t, testHandler.CreateComment, withURLParam(req, "id", issue.ID)).Want(http.StatusCreated).JSON(&earlier)
+		if taskCountFor(t, issue.ID, f.agent) != 0 {
+			t.Fatal("opening the discussion started work")
+		}
+	}
+	root := post(requester, earlier.ID, "Draft the release notes")
 	first := claimProjectWork(t, f.primary.RuntimeID, true)
 	if first == nil || first.DispatchedAt == nil || !first.ProjectHandoff.Valid() || first.TriggerCommentID == nil || *first.TriggerCommentID != root.ID {
 		t.Fatal("missing initial project mention")
@@ -72,7 +82,18 @@ func testTeamProjectClaimedReply(t *testing.T, advance bool) {
 	}
 
 	const extra = "Include rollback instructions"
-	reply := post(reviewer, root.ID, extra)
+	var reply CommentResponse
+	if edit {
+		req := newRequestAs(reviewer, http.MethodPut, "/api/comments/"+earlier.ID, map[string]any{
+			"content": agentMention("Agent", f.agent) + " " + extra, "expected_revision": earlier.Revision,
+		})
+		testutil.Call(t, testHandler.UpdateComment, withURLParam(req, "commentId", earlier.ID)).Want(http.StatusOK).JSON(&reply)
+		if reply.ID != earlier.ID || reply.AuthorID != reviewer || len(reply.TriggerOutcomes) != 1 {
+			t.Fatalf("unexpected response to edited mention: %+v", reply.TriggerOutcomes)
+		}
+	} else {
+		reply = post(reviewer, root.ID, extra)
+	}
 	if outcome := reply.TriggerOutcomes[0]; outcome.Status != DispatchDeferred || outcome.ReasonCode != ReasonDeferred || len(reply.Supplements) != 0 {
 		t.Fatalf("expected a deferred mention without steering, got %+v and %d supplements", outcome, len(reply.Supplements))
 	}
@@ -138,7 +159,8 @@ func testTeamProjectClaimedReply(t *testing.T, advance bool) {
 	next := claimProjectWork(t, f.primary.RuntimeID, true)
 	if next == nil || next.DispatchedAt == nil || next.RuntimeID != f.primary.RuntimeID || next.ProjectID != project || next.IssueID != issue.ID ||
 		next.TriggerCommentID == nil || *next.TriggerCommentID != reply.ID || !strings.Contains(next.TriggerCommentContent, extra) ||
-		!slices.Equal(next.DeliveredCommentIDs, []string{reply.ID}) || next.ProjectHandoffDigest != "" {
+		!slices.Equal(next.DeliveredCommentIDs, []string{reply.ID}) || next.ProjectHandoffDigest != "" ||
+		next.PriorSessionID != "" || next.PriorWorkDir != "" || !next.ProjectHandoff.Valid() {
 		t.Fatal("primary did not receive the new requirement as an independent request")
 	}
 	if dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE id=$1 AND retry_of_task_id IS NULL

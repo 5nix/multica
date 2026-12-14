@@ -2286,8 +2286,8 @@ func (h *Handler) enqueueCommentAgentTriggers(ctx context.Context, issue db.Issu
 //   - deferred  — an active task's completion reconcile will replay it, either
 //     because a planned-id write landed on a claim-receipt task
 //     (worker reply, or lost enqueue race where the comment may predate the task) or
-//     because the comment is newer than that task and therefore
-//     inside reconcile's `created_at > since` window (AlreadyPending
+//     because the comment was created or edited after that task
+//     and is inside the reconciliation window (AlreadyPending
 //     path for member/explicit-mention routes, where the task existed first).
 //
 // The deferral is not a one-shot prediction: if a replay is later blocked by a
@@ -2346,9 +2346,9 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 			// No same-head QUEUED row to fold into (merge missed). The two paths
 			// resolve differently.
 			if !lostRace && !trigger.NonLeaderAgentReply {
-				// (b) AlreadyPending path: this comment arrived AFTER its task, so
-				// it is newer than the task and completion reconcile covers it by
-				// timestamp; MUL-4195 leaves the claimed task untouched. Defer to
+				// (b) AlreadyPending path: completion reconciliation checks when
+				// the body was created or edited, including edits to older comments.
+				// MUL-4195 leaves the claimed task untouched. Defer to
 				// the active task, or enqueue fresh if it has since finished.
 				active, activeErr := h.hasActiveTaskForIssueAndAgent(ctx, issue.ID, trigger.Agent.ID, triggerCommentID)
 				if status, reason, enqueueFresh := decidePostMergeMiss(active, activeErr); !enqueueFresh {
@@ -2360,7 +2360,7 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 				// mentions, timestamp-only agent replies are not replayed (loop
 				// safety). The same registration also covers a lost INSERT race,
 				// where the losing comment can PREDATE the winner,
-				// which completion reconcile's `created_at > since` window cannot
+				// which completion reconciliation by timestamp cannot
 				// see. Register it as a planned (undelivered) input on a same-head
 				// CLAIM-RECEIPT task (dispatched/running/waiting; queued is excluded
 				// — it must fold through the atomic merge above), turning the drop
