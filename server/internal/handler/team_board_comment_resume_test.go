@@ -15,7 +15,7 @@ import (
 )
 
 func TestTeamBoardCommentResume(t *testing.T) {
-	for _, source := range []string{"mention", "assignment"} {
+	for _, source := range []string{"mention", "assignment", "queued reply", "deferred reply"} {
 		t.Run(source, func(t *testing.T) {
 			f := newNativeFallback(t, true)
 			f.useTrae(t, &f.primary)
@@ -50,11 +50,11 @@ func TestTeamBoardCommentResume(t *testing.T) {
 			}
 			const extra = "Include the rollback instructions"
 			var root CommentResponse
-			if source == "mention" {
+			if source != "assignment" {
 				root = post(testUserID, agentMention("Agent", f.agent)+" "+original)
 			}
 			first := claimProjectWork(t, f.primary.RuntimeID, true)
-			if first == nil || !first.ProjectHandoff.Valid() || (source == "mention" && (first.TriggerCommentID == nil || *first.TriggerCommentID != root.ID)) {
+			if first == nil || !first.ProjectHandoff.Valid() || (source != "assignment" && (first.TriggerCommentID == nil || *first.TriggerCommentID != root.ID)) {
 				t.Fatal("missing project grant or original mention")
 			}
 			report := startTraeDisconnect(t, *first, testUserID)
@@ -66,6 +66,60 @@ func TestTeamBoardCommentResume(t *testing.T) {
 			testutil.Call(t, testHandler.FailTask, withURLParam(fail, "taskId", first.ID)).Want(http.StatusOK)
 			var child string
 			dbfx.QueryRow(t, "SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1 AND status='deferred'", first.ID).Scan(&child)
+			if state, replyDuringRetry := strings.CutSuffix(source, " reply"); replyDuringRetry {
+				if state == "queued" {
+					dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
+					if err := testHandler.TaskService.PromoteDueDeferredTasksForRuntime(t.Context(), parseUUID(first.RuntimeID)); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()+interval '1 minute' WHERE id=$1", child)
+				}
+				before := taskStatus(t, child)
+				if before != state {
+					t.Fatalf("unexpected retry state: %s", before)
+				}
+				if state == "deferred" {
+					t.Run("disabled ignores backoff", func(t *testing.T) {
+						withFeatureFlag(t, testHandler, featureflags.TeamFallback, false)
+						pending, err := testHandler.hasPendingTaskForIssueAndAgent(t.Context(), parseUUID(issue.ID), agent.ID, commentTriggerComputeOptions{ThreadCommentID: parseUUID(root.ID)})
+						if err != nil || pending {
+							t.Fatalf("native comment dispatch treated a deferred retry as queued: %v", err)
+						}
+					})
+				}
+				reply := newRequestAs(member, http.MethodPost, path, map[string]string{
+					"content": agentMention("Agent", f.agent) + " " + extra, "parent_id": root.ID,
+				})
+				var follow CommentResponse
+				testutil.Call(t, testHandler.CreateComment, withURLParam(reply, "id", issue.ID)).Want(http.StatusCreated).JSON(&follow)
+				if len(follow.TriggerOutcomes) != 1 || follow.TriggerOutcomes[0].TargetID != f.agent || follow.TriggerOutcomes[0].Status != DispatchCoalesced {
+					t.Errorf("expected a coalesced receipt, got %+v", follow.TriggerOutcomes)
+				}
+				if n := taskCountFor(t, issue.ID, f.agent); n != 2 || taskStatus(t, child) != before {
+					t.Errorf("reply left %d tasks and retry status %s, want just the original and %s retry", n, taskStatus(t, child), before)
+				}
+				if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id=$1 AND originator_user_id=$2 AND accountable_user_id=$2 AND trigger_comment_id=$3 AND $4=ANY(coalesced_comment_ids)", child, member, follow.ID, root.ID) != 1 {
+					t.Error("reply did not update the pending run and retain the original instructions")
+				}
+				if before == "deferred" {
+					if next := claimProjectWork(t, first.RuntimeID, true); next != nil {
+						t.Fatal("reply bypassed retry delay")
+					}
+					dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
+				}
+				next := claimProjectWork(t, first.RuntimeID, true)
+				if next == nil || next.ID != child || next.ProjectHandoffDigest != h.Digest() || !slices.Contains(next.DeliveredCommentIDs, follow.ID) || !slices.Contains(next.DeliveredCommentIDs, root.ID) {
+					t.Fatal("retry lost project edits or a comment")
+				}
+				start := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+child+"/start", map[string]any{"runtime_id": next.RuntimeID, "dispatched_at": *next.DispatchedAt, "capabilities": []string{protocol.DaemonCapabilityProjectHandoffV2}})
+				var ack AgentTaskResponse
+				testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", child)).Want(http.StatusOK).JSON(&ack)
+				if ack.ProjectHandoff == nil || ack.ProjectHandoff.Digest() != h.Digest() {
+					t.Fatal("reply lost draft")
+				}
+				return
+			}
 			if source == "assignment" {
 				t.Run("disabled retains native preview", func(t *testing.T) {
 					withFeatureFlag(t, testHandler, featureflags.TeamFallback, false)

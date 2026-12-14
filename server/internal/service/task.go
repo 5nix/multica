@@ -4933,7 +4933,8 @@ func (s *TaskService) cancelSupersededDeferredRetries(ctx context.Context, runti
 		slog.Warn("cancel superseded deferred retries failed", "error", err)
 		return
 	}
-	for _, task := range cancelled {
+	for _, row := range cancelled {
+		task := db.AgentTaskQueue(row)
 		slog.Info("deferred auto-retry cancelled: superseded by an active task",
 			"task_id", util.UUIDToString(task.ID),
 			"issue_id", util.UUIDToString(task.IssueID),

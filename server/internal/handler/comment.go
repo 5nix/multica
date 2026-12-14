@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/dbreader"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -2628,6 +2629,7 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 		leaderSquadID = trigger.Squad.ID
 	}
 	row, err := h.Queries.MergeCommentIntoPendingTask(ctx, db.MergeCommentIntoPendingTaskParams{
+		IncludeProjectRetry:     issue.ProjectID.Valid && h.FeatureFlags.IsEnabled(ctx, featureflags.TeamFallback, false),
 		NewLeaderSquadID:        leaderSquadID,
 		IssueID:                 issue.ID,
 		AgentID:                 trigger.Agent.ID,
@@ -3393,20 +3395,13 @@ func (h *Handler) hasPendingTaskForIssueAndAgent(ctx context.Context, issueID, a
 	// Key dedup on the reviewed head so re-pushing to the PR mid-review
 	// invalidates dedup and a fresh run enqueues against the new HEAD (TEN-356).
 	headSha := h.TaskService.ResolveIssueReviewSHAParam(ctx, issueID)
-	if opts.ExcludeTriggerCommentID.Valid {
-		return h.Queries.HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThread(ctx, db.HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThreadParams{
-			ThreadCommentID:         opts.ThreadCommentID,
-			IssueID:                 issueID,
-			AgentID:                 agentID,
-			ExcludeTriggerCommentID: opts.ExcludeTriggerCommentID,
-			HeadSha:                 headSha,
-		})
-	}
 	return h.Queries.HasPendingTaskForIssueAndAgentInThread(ctx, db.HasPendingTaskForIssueAndAgentInThreadParams{
-		ThreadCommentID: opts.ThreadCommentID,
-		IssueID:         issueID,
-		AgentID:         agentID,
-		HeadSha:         headSha,
+		ExcludeTriggerCommentID: opts.ExcludeTriggerCommentID,
+		IncludeProjectRetry:     h.FeatureFlags.IsEnabled(ctx, featureflags.TeamFallback, false),
+		ThreadCommentID:         opts.ThreadCommentID,
+		IssueID:                 issueID,
+		AgentID:                 agentID,
+		HeadSha:                 headSha,
 	})
 }
 

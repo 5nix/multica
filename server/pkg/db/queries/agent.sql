@@ -1938,35 +1938,23 @@ WHERE context->>'wakeup_id' IS NULL AND issue_id = $1 AND agent_id = $2
   );
 
 -- name: HasPendingTaskForIssueAndAgentInThread :one
--- Same pending/head rules as HasPendingTaskForIssueAndAgent, scoped to one
--- root comment and all descendants. NULL selects assignment-level work.
-SELECT count(*) > 0 AS has_pending FROM agent_task_queue
-WHERE context->>'wakeup_id' IS NULL AND issue_id = $1 AND agent_id = $2
-  AND (
-    status IN ('queued', 'dispatched')
-    OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
-  )
-  AND (
-    COALESCE(sqlc.narg('head_sha')::text, '') = ''
-    OR context->>'head_sha' = sqlc.narg('head_sha')::text
-  )
-  AND comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(sqlc.narg('thread_comment_id')::uuid);
-
--- name: HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThread :one
--- Thread-scoped edit preview: ignore the comment whose old run save replaces.
-SELECT count(*) > 0 AS has_pending FROM agent_task_queue
-WHERE context->>'wakeup_id' IS NULL AND issue_id = @issue_id
-  AND agent_id = @agent_id
-  AND (
-    status IN ('queued', 'dispatched')
-    OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
-  )
-  AND trigger_comment_id IS DISTINCT FROM @exclude_trigger_comment_id::uuid
-  AND (
-    COALESCE(sqlc.narg('head_sha')::text, '') = ''
-    OR context->>'head_sha' = sqlc.narg('head_sha')::text
-  )
-  AND comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(sqlc.narg('thread_comment_id')::uuid);
+-- Edit previews exclude the comment whose old run save replaces. Only
+-- comment dispatch treats a pinned project retry as pending during backoff.
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue t
+    WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = @issue_id AND t.agent_id = @agent_id
+      AND (
+          t.status IN ('queued', 'dispatched')
+          OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
+          OR (@include_project_retry::boolean AND t.status = 'deferred' AND t.retry_of_task_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM team_task_fallback f WHERE f.task_id = t.id
+                          AND f.agent_id = t.agent_id AND f.project_handoff IS NOT NULL))
+      )
+      AND (sqlc.narg('exclude_trigger_comment_id')::uuid IS NULL
+           OR t.trigger_comment_id IS DISTINCT FROM sqlc.narg('exclude_trigger_comment_id')::uuid)
+      AND (COALESCE(sqlc.narg('head_sha')::text, '') = '' OR t.context->>'head_sha' = sqlc.narg('head_sha')::text)
+      AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(sqlc.narg('thread_comment_id')::uuid)
+) AS has_pending;
 
 -- name: MergeCommentIntoPendingTask :one
 -- MUL-4195: fold a newly-arrived comment into an existing task for (issue,
@@ -1979,17 +1967,20 @@ WHERE context->>'wakeup_id' IS NULL AND issue_id = @issue_id
 --
 -- Target is restricted to a pre-claim task on purpose (MUL-4195 review rounds
 -- 2–4). This merge is reached when HasPendingTaskForIssueAndAgent matched a
--- 'queued'/'dispatched' task, or the channel-media deferred task described
+-- 'queued'/'dispatched' task, or one of the deferred tasks described
 -- below. 'dispatched' is deliberately NOT a
 -- target: a dispatched / waiting_local_directory / running task has already had
 -- its claim response built. Folding afterward would add a planned id that is
 -- absent from that response's delivered_comment_ids receipt; completion
 -- reconciliation handles it instead. Ordinary 'deferred' rows remain excluded:
 -- assignee-fallback escalations have their own fire_at lifecycle and may coexist
--- with a queued primary. The one exception is a task explicitly marked
+-- with a queued primary. One exception is a task explicitly marked
 -- channel_issue_media_pending. It is the issue's sole assigned-agent task and
 -- has not been claimable yet, so a new comment must merge into it instead of
--- creating a competing queued task. coalesced_comment_ids remains the pre-claim
+-- creating a competing queued task. Likewise, a project retry with a pinned
+-- handoff can take a reply during backoff without losing its edits or delay.
+-- A superseding active run always takes precedence over that retry.
+-- coalesced_comment_ids remains the pre-claim
 -- plan; the claim path records the actual embedded subset in
 -- delivered_comment_ids.
 --
@@ -2053,6 +2044,15 @@ WHERE id = (
       AND (
           t.status = 'queued'
           OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
+          OR (@include_project_retry::boolean AND t.status = 'deferred' AND t.retry_of_task_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM team_task_fallback f WHERE f.task_id = t.id
+                          AND f.agent_id = t.agent_id AND f.project_handoff IS NOT NULL)
+              AND NOT EXISTS (
+                  SELECT 1 FROM agent_task_queue active
+                  WHERE active.issue_id = t.issue_id AND active.agent_id = t.agent_id
+                    AND active.comment_thread_id IS NOT DISTINCT FROM t.comment_thread_id
+                    AND active.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
+              ))
       )
       -- Head-scoped (TEN-356, #5914): never fold across HEADs. The physical
       -- unique index is per (issue_id, agent_id, thread), so an insert-race loser can
@@ -2459,23 +2459,33 @@ ORDER BY atq.priority DESC, atq.created_at ASC;
 -- 'running' and 'waiting_local_directory' count as superseding: the duplicate
 -- fires precisely when the rerun has STARTED, which is when the row would
 -- otherwise no longer look blocked.
-UPDATE agent_task_queue r
-SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
-    cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL
-WHERE r.runtime_id = ANY(@runtime_ids::uuid[])
-  AND r.status = 'deferred'
-  AND r.issue_id IS NOT NULL
-  AND r.retry_of_task_id IS NOT NULL
-  AND COALESCE(r.context->>'channel_issue_media_pending', '') <> 'true'
-  AND EXISTS (
-    SELECT 1 FROM agent_task_queue successor
-    WHERE successor.issue_id = r.issue_id
-      AND successor.agent_id = r.agent_id
-      AND successor.comment_thread_id IS NOT DISTINCT FROM r.comment_thread_id
-      AND successor.id <> r.id
-      AND successor.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
-  )
-RETURNING *;
+-- Clear project data in the same statement as cancellation. The idle
+-- claim path must not open a separate transaction for each poll.
+WITH cancelled AS (
+    UPDATE agent_task_queue r
+    SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
+        cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL
+    WHERE r.runtime_id = ANY(@runtime_ids::uuid[])
+      AND r.status = 'deferred'
+      AND r.issue_id IS NOT NULL
+      AND r.retry_of_task_id IS NOT NULL
+      AND COALESCE(r.context->>'channel_issue_media_pending', '') <> 'true'
+      AND EXISTS (
+        SELECT 1 FROM agent_task_queue successor
+        WHERE successor.issue_id = r.issue_id
+          AND successor.agent_id = r.agent_id
+          AND successor.comment_thread_id IS NOT DISTINCT FROM r.comment_thread_id
+          AND successor.id <> r.id
+          AND successor.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
+      )
+    RETURNING r.*
+), cleared AS (
+    UPDATE team_task_fallback f SET project_handoff = NULL, release_project = NULL
+    FROM cancelled c
+    WHERE f.task_id = c.id AND f.agent_id = c.agent_id
+      AND (f.project_handoff IS NOT NULL OR f.release_project IS NOT NULL)
+)
+SELECT * FROM cancelled;
 
 -- name: PromoteDueDeferredTasksForRuntime :many
 -- Promotion is fenced against the single queued/dispatched slot
