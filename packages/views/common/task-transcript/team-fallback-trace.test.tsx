@@ -3,16 +3,19 @@ import { act, cleanup, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@multica/core/api";
+import { useOptionalWS } from "@multica/core/realtime";
 import { useFeatureEnabled } from "@multica/core/config";
 import { renderWithI18n } from "../../test/i18n";
 import { TeamFallbackTrace } from "./team-fallback-trace";
 
+vi.mock("@multica/core/realtime", () => ({ useOptionalWS: vi.fn(() => null) }));
 vi.mock("@multica/core/config", () => ({ useFeatureEnabled: vi.fn(() => true) }));
 vi.mock("@multica/core/api", () => ({ api: { getTeamFallbackTrace: vi.fn() } }));
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.mocked(useOptionalWS).mockReturnValue(null);
   vi.mocked(api.getTeamFallbackTrace).mockReset();
 });
 
@@ -143,4 +146,62 @@ it("hides upgrade hints for hidden, waiting and non-queued attempts", async () =
   renderWithI18n(details(new QueryClient(), "member"));
   expect(await screen.findByText("Runtime details hidden")).toBeInTheDocument();
   expect(screen.queryByText(/upgrade/i)).not.toBeInTheDocument();
+});
+
+function traceSocket() {
+  const listeners = new Map<string, (payload: unknown) => void>();
+  const subscribe = (event: string, handler: (payload: unknown) => void) => {
+    listeners.set(event, handler);
+    return () => { listeners.delete(event); };
+  };
+  vi.mocked(useOptionalWS).mockReturnValue({
+    collabUrl: "",
+    subscribe,
+    onReconnect: (handler) => subscribe("reconnect", handler),
+    subscribeStatus: () => () => {},
+    getStatus: () => "connected",
+  });
+  return listeners;
+}
+
+it("refreshes an open trace only on its own lifecycle events and reconnects", async () => {
+  const events = traceSocket();
+  const selection = { row: 2, name: "Backup", model: "", thinking_level: "" };
+  const attempt = { attempt: 2, waiting: false, selection };
+  vi.mocked(api.getTeamFallbackTrace)
+    .mockResolvedValueOnce({ attempts: [{ ...attempt, status: "running" }] })
+    .mockResolvedValueOnce({ attempts: [{ ...attempt, status: "completed" }] })
+    .mockResolvedValueOnce({ attempts: [{ attempt: 2, waiting: false, status: "completed" }] });
+  const view = renderWithI18n(details(new QueryClient(), "member"));
+  expect(await screen.findByText(/Backup/)).toBeInTheDocument();
+  await act(async () => {
+    events.get("task:completed")?.({ task_id: "other" });
+    events.get("task:usage")?.({ task_id: "run" });
+    events.get("task:progress")?.({ task_id: "run" });
+  });
+  expect(api.getTeamFallbackTrace).toHaveBeenCalledTimes(1);
+  await act(async () => { events.get("task:completed")?.({ task_id: "run" }); });
+  expect(await screen.findByText(/Attempt 2.*Completed/)).toBeInTheDocument();
+  await act(async () => { events.get("reconnect")?.(undefined); });
+  expect(await screen.findByText("Runtime details hidden")).toBeInTheDocument();
+  expect(screen.queryByText(/Backup/)).not.toBeInTheDocument();
+  expect(api.getTeamFallbackTrace).toHaveBeenCalledTimes(3);
+  view.unmount();
+  expect(events.size).toBe(0);
+});
+
+it("discards a first response started before reconnect", async () => {
+  const events = traceSocket();
+  const late = Promise.withResolvers<Awaited<ReturnType<typeof api.getTeamFallbackTrace>>>();
+  vi.mocked(api.getTeamFallbackTrace)
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce({ attempts: [{ attempt: 1, status: "cancelled", waiting: false }] });
+  renderWithI18n(details(new QueryClient(), "member"));
+  expect(api.getTeamFallbackTrace).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    events.get("reconnect")?.(undefined);
+    late.resolve({ attempts: [] });
+  });
+  expect(await screen.findByText(/Attempt 1.*Cancelled/)).toBeInTheDocument();
+  expect(screen.queryByText("Native")).not.toBeInTheDocument();
 });

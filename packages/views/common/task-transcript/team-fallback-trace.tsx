@@ -1,9 +1,10 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import { useFeatureEnabled } from "@multica/core/config";
+import { useOptionalWS } from "@multica/core/realtime";
 import { runtimeDisplayName } from "@multica/core/runtimes";
 import type { AgentTask } from "@multica/core/types/agent";
 import { useT } from "../../i18n";
@@ -29,10 +30,21 @@ function canChangeRuntime(status: string | undefined) {
   return status === "queued" || status === "deferred";
 }
 
+const lifecycleEvents = [
+  "task:queued", "task:dispatch", "task:waiting_local_directory", "task:running",
+  "task:completed", "task:failed", "task:cancelled",
+] as const;
+
 function Trace({ wsId, userId, task, children }: Props) {
   const { t } = useT("agents");
+  const ws = useOptionalWS();
+  const client = useQueryClient();
+  const queryKey = useMemo(
+    () => ["team-fallback-trace", wsId, userId, task.id, task.status] as const,
+    [wsId, userId, task.id, task.status],
+  );
   const query = useQuery({
-    queryKey: ["team-fallback-trace", wsId, userId, task.id, task.status],
+    queryKey,
     queryFn: ({ signal }) => api.getTeamFallbackTrace(wsId, task.id, signal),
     retry: false,
     gcTime: 0,
@@ -40,6 +52,25 @@ function Trace({ wsId, userId, task, children }: Props) {
     refetchInterval: ({ state }) =>
       state.status === "success" && canChangeRuntime(state.data?.attempts[0]?.status) ? 15_000 : false,
   });
+  useEffect(() => {
+    if (!ws) return;
+    // The transcript can keep a snapshot of the task even after it finishes.
+    const refresh = async () => {
+      const filters = { queryKey, exact: true, type: "active" } as const;
+      // A plain refetch can reuse the first request sent before the event.
+      await client.cancelQueries(filters);
+      await client.refetchQueries(filters);
+    };
+    const onTask = (payload: unknown) => {
+      if (payload && typeof payload === "object" && "task_id" in payload && payload.task_id === task.id) {
+        void refresh();
+      }
+    };
+    const unsubscribe = lifecycleEvents.map((event) => ws.subscribe(event, onTask));
+    unsubscribe.push(ws.onReconnect(refresh));
+    return () => unsubscribe.forEach((off) => off());
+  }, [client, queryKey, task.id, ws]);
+
   if (query.isPending || query.isError || !query.data) return null;
   if (!query.data.attempts.length) return children;
   const reasons = {
