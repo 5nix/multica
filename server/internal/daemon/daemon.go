@@ -34,6 +34,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/internal/daemon/worktreemat"
 	"github.com/multica-ai/multica/server/internal/selfexec"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/pkg/agent"
@@ -9603,6 +9604,13 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		}
 	}()
 
+	projectTask := originalTask.ProjectID != "" || len(originalTask.ProjectResources) != 0
+	if (projectTask || d.managedBuild) && env.RootDir != "" && env.WorkDir == filepath.Join(env.RootDir, "workdir") {
+		if err := worktreemat.ExcludeDonor(env.RootDir); err != nil {
+			return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("isolate task dependencies: %w", err))
+		}
+	}
+
 	// Issue #3999 race A: now that env.WorkDir is on disk, transition the
 	// server-side state machine dispatched (or waiting_local_directory) →
 	// running. Calling StartTask before Prepare/Reuse let any consumer
@@ -10153,6 +10161,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		execOpts.WriteProjectText = projectEditor.Write
 	}
 	d.registerActiveRepoCheckoutTask(agentToken, activeRepoCheckoutTask{
+		ProjectTask:          projectTask,
 		WorkspaceID:          task.WorkspaceID,
 		TaskID:               task.ID,
 		IssueID:              task.IssueID,

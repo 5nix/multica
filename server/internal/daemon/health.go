@@ -322,6 +322,7 @@ type repoCheckoutRequest struct {
 }
 
 type activeRepoCheckoutTask struct {
+	ProjectTask          bool
 	WorkspaceID          string
 	TaskID               string
 	IssueID              string
@@ -937,6 +938,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 			TaskID:              req.TaskID,
 			CoAuthoredByEnabled: d.workspaceCoAuthoredByEnabled(req.WorkspaceID),
 			IsolatedGitMetadata: req.CheckoutMode == repoCheckoutModeIsolated,
+			IsolateDependencies: activeTask.ProjectTask || d.managedBuild,
 			Fresh:               req.Fresh,
 			WorkspacesRoot:      d.cfg.WorkspacesRoot,
 			SparsePaths:         sparsePaths,

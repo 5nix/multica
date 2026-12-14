@@ -961,6 +961,9 @@ type WorktreeParams struct {
 	// lockfile-matched sibling worktree donors for copy-on-write dependency
 	// materialization on newly created checkouts.
 	WorkspacesRoot string
+	// Project and managed tasks must not import ignored files from other
+	// tasks or link to a machine-wide dependency directory.
+	IsolateDependencies bool
 	// SparsePaths optionally restricts the worktree to Git cone-mode sparse
 	// checkout for these repository-relative directories (plus root files).
 	// Empty means a standard full checkout.
@@ -1250,6 +1253,9 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 // the same repository in WorkspacesRoot; explicit shared paths link to the
 // daemon-managed `<barePath>.shared` directory when present.
 func (c *Cache) materializeWorktreeDeps(ctx context.Context, params WorktreeParams, barePath, dirName, worktreePath string) {
+	if params.IsolateDependencies {
+		return
+	}
 	cfg, err := worktreemat.LoadConfig(worktreePath)
 	if err != nil || cfg.IsEmpty() {
 		return

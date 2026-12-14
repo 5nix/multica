@@ -41,11 +41,11 @@ func initTestGitRepo(t *testing.T, dir string) {
 
 func TestNormalizeRelativePath(t *testing.T) {
 	valid := map[string]string{
-		"node_modules":        "node_modules",
-		"node_modules/":       "node_modules",
-		".cache/turbo":        ".cache/turbo",
-		"apps\\web\\.next":    "apps/web/.next",
-		"  .env.local  ":      ".env.local",
+		"node_modules":     "node_modules",
+		"node_modules/":    "node_modules",
+		".cache/turbo":     ".cache/turbo",
+		"apps\\web\\.next": "apps/web/.next",
+		"  .env.local  ":   ".env.local",
 	}
 	for in, want := range valid {
 		got, ok := NormalizeRelativePath(in)
@@ -316,5 +316,13 @@ func TestFindSiblingDonorMatchesLockfile(t *testing.T) {
 	got := FindSiblingDonor(wsRoot, wsID, "multica", dest, []string{"node_modules"})
 	if got != olderMatch {
 		t.Fatalf("FindSiblingDonor() = %q, want %q", got, olderMatch)
+	}
+	for range 2 {
+		if err := ExcludeDonor(filepath.Join(wsDir, "task-old-match")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if donor := FindSiblingDonor(wsRoot, wsID, "multica", dest, []string{"node_modules"}); donor != "" {
+		t.Fatalf("excluded task provided dependencies: %q", donor)
 	}
 }

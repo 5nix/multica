@@ -37,7 +37,7 @@ func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *exec
 	}
 	checkout, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{
 		WorkspaceID: task.WorkspaceID, RepoURL: repo, Ref: work.Checkout.Base(), WorkDir: env.WorkDir, TaskID: task.ID,
-		AgentName: task.Agent.Name, IsolatedGitMetadata: true, WorkspacesRoot: d.cfg.WorkspacesRoot,
+		AgentName: task.Agent.Name, IsolatedGitMetadata: true, IsolateDependencies: true,
 		CoAuthoredByEnabled: d.workspaceCoAuthoredByEnabled(task.WorkspaceID),
 	})
 	if err != nil || filepath.Dir(checkout.Path) != env.WorkDir {
