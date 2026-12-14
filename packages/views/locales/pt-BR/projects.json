@@ -3,7 +3,7 @@
     "personal_repo": {
       "choose": "Meus repositórios do GitHub · {{account}}",
       "confirm": "Vincular ao projeto",
-      "scope": "Os membros e as tarefas do projeto verão apenas a URL do repositório e a branch opcional. Cada Worker precisa de acesso próprio. Sua conta e suas credenciais do GitHub continuam privadas. Você pode remover o vínculo nos recursos do projeto."
+      "scope": "Os membros veem a URL e a branch inicial. As tarefas deles podem baixar o código enquanto o GitHub App tiver acesso. Sua conta do GitHub continua privada. Ler e editar localmente não dá permissão para enviar alterações ao repositório remoto. Remova o repositório dos recursos do projeto para desvinculá-lo."
     }
   },
   "page": {

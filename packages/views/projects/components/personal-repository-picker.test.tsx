@@ -96,7 +96,9 @@ it("requires confirmation and sends only the selected URL and valid branch to th
   expect(screen.queryByText(/second|missing/)).toBeNull();
   fireEvent.click(screen.getByText("octo/first"));
   expect(screen.getByText(url)).toBeTruthy();
-  expect(screen.getByText(/Workers need their own access/)).toBeTruthy();
+  const scope = screen.getByText(/project members.*check out.*GitHub App/i);
+  expect(scope).toHaveTextContent(/remove.*project resources/i);
+  expect(scope).toHaveTextContent(/push/i);
   const branch = screen.getByLabelText("Starting branch");
   fireEvent.change(branch, { target: { value: "bad..branch" } });
   expect(screen.getByText("Link to project")).toBeDisabled();
@@ -104,7 +106,7 @@ it("requires confirmation and sends only the selected URL and valid branch to th
   expect(state.create).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Link to project"));
   await waitFor(() => expect(state.create).toHaveBeenCalledWith("p1", {
-    resource_type: "github_repo", resource_ref: { url, ref: "release/next" },
+    resource_type: "github_repo", personal_repository_id: 1, resource_ref: { url, ref: "release/next" },
   }));
   expect(state.create).toHaveBeenCalledTimes(1);
 });
@@ -122,7 +124,7 @@ it("paginates past unusable results, cancels, and omits an empty branch even wit
   state.create.mockRejectedValueOnce(new Error("Denied"));
   fireEvent.click(screen.getByText("Link to project"));
   await waitFor(() => expect(state.error).toHaveBeenCalledWith("Denied"));
-  expect(state.create).toHaveBeenCalledWith("p1", { resource_type: "github_repo", resource_ref: { url } });
+  expect(state.create).toHaveBeenCalledWith("p1", { resource_type: "github_repo", personal_repository_id: 1, resource_ref: { url } });
   expect(state.create).toHaveBeenCalledTimes(1);
   expect(screen.getByText(url)).toBeTruthy();
 });

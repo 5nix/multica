@@ -111,6 +111,7 @@ func runGitCombinedOutputWithTimeoutContext(parent context.Context, timeout time
 	defer cancel()
 
 	cmd := newGitCommand(args...)
+	applyGitHubRead(ctx, cmd, args)
 	out, err := processtree.CombinedOutput(ctx, cmd, 5*time.Second)
 	if ctx.Err() == context.DeadlineExceeded {
 		return out, fmt.Errorf("git command timed out after %s: %w", timeout, ctx.Err())
@@ -155,6 +156,7 @@ func runGitWithTimeoutContext(parent context.Context, timeout time.Duration, arg
 	defer cancel()
 
 	cmd := newGitCommand(args...)
+	applyGitHubRead(ctx, cmd, args)
 	err := processtree.Run(ctx, cmd, 5*time.Second)
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("git command timed out after %s: %w", timeout, ctx.Err())
@@ -449,7 +451,7 @@ func (c *Cache) SyncContext(ctx context.Context, workspaceID string, repos []Rep
 		} else {
 			// Not cached — bare clone.
 			c.logger.Info("repo cache: cloning", "url", repo.URL, "path", barePath, "partial_clone", c.partialClone.Load())
-			if err := gitCloneBareWithOptionsContext(ctx, repo.URL, barePath, c.partialClone.Load(), c.logger); err != nil {
+			if err := gitCloneBareWithOptionsContext(ctx, repo.URL, barePath, c.partialClone.Load() && ctx.Value(gitHubReadKey{}) == nil, c.logger); err != nil {
 				c.logger.Error("repo cache: clone failed", "url", repo.URL, "error", err)
 				if firstErr == nil {
 					firstErr = err
@@ -1069,6 +1071,9 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 	if err := gitFetchContext(ctx, barePath); err != nil {
 		if ctx.Err() != nil {
 			return nil, context.Cause(ctx)
+		}
+		if ctx.Value(gitHubReadKey{}) != nil {
+			return nil, errors.New("shared repository refresh failed")
 		}
 		// Non-fatal: preserve cached state and continue. The agent will
 		// receive an older snapshot than the remote head, so the result

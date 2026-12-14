@@ -1504,6 +1504,9 @@
     "bot_token_label": "Bot token"
   },
   "team_repos": {
+    "personal_scope": "After you save, direct chats on your own node list the selected repositories by default. Agents check out code as needed. To make a repository available to project members’ issues, link it in project resources.",
+    "personal_access": "Checkout requires GitHub App access. Your GitHub account stays private. Agents can read and edit code locally. Pushing to the remote requires separate permission.",
+    "managed_only": "Managed runs only",
     "task_access": "Select your running managed tasks to give them read-only access. Revoking access only affects future reads.",
     "personal": "Personal repositories",
     "organization": "Organization repositories",

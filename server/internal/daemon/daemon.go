@@ -436,6 +436,7 @@ type workspaceState struct {
 	allowedRepoURLs          map[string]struct{}
 	workspaceRepoSparsePaths map[string][]string // repo URL -> workspace default sparse paths
 	taskRepoURLs             map[string]struct{}
+	taskGitHubReads          map[string]map[string]protocol.TaskCheckoutRequest
 	taskRepoRefs             map[string]map[string]string   // taskID -> repo URL -> checkout ref
 	taskRepoSparsePaths      map[string]map[string][]string // taskID -> repo URL -> sparse paths
 	settings                 json.RawMessage                // workspace settings (JSONB)
@@ -3730,17 +3731,23 @@ func (d *Daemon) resolveTaskManagedGitHubToken(ctx context.Context, task Task) (
 
 func taskProjectRepos(task Task) []RepoData {
 	urls := make(map[string]bool)
+	grants := make(map[string]*protocol.TaskCheckoutRequest)
 	for _, resource := range task.ProjectResources {
 		var ref struct {
-			URL string `json:"url"`
+			URL      string `json:"url"`
+			SharedID int64  `json:"shared_repository_id"`
 		}
 		if resource.ResourceType == "github_repo" && json.Unmarshal(resource.ResourceRef, &ref) == nil && strings.TrimSpace(ref.URL) != "" {
 			urls[ref.URL] = true
+			if ref.SharedID > 0 {
+				grants[ref.URL] = &protocol.TaskCheckoutRequest{RuntimeID: task.RuntimeID, DispatchedAt: task.DispatchedAt, ProjectID: task.ProjectID, ResourceID: resource.ID, URL: ref.URL}
+			}
 		}
 	}
 	var repos []RepoData
 	for _, repo := range task.Repos {
 		if urls[repo.URL] {
+			repo.checkout = grants[repo.URL]
 			repos = append(repos, repo)
 		}
 	}
@@ -3783,7 +3790,9 @@ func (d *Daemon) registerTaskRepos(workspaceID, taskID string, repos []RepoData)
 		// AND the cache already has it.
 		_, inWorkspace := ws.allowedRepoURLs[url]
 		_, inTask := ws.taskRepoURLs[url]
-		ws.taskRepoURLs[url] = struct{}{}
+		if repo.checkout == nil {
+			ws.taskRepoURLs[url] = struct{}{}
+		}
 		if taskID != "" {
 			if ws.taskRepoRefs[taskID] == nil {
 				ws.taskRepoRefs[taskID] = make(map[string]string, len(repos))
@@ -3801,6 +3810,16 @@ func (d *Daemon) registerTaskRepos(workspaceID, taskID string, repos []RepoData)
 					}
 				}
 			}
+		}
+		if repo.checkout != nil {
+			if ws.taskGitHubReads == nil {
+				ws.taskGitHubReads = make(map[string]map[string]protocol.TaskCheckoutRequest)
+			}
+			if ws.taskGitHubReads[taskID] == nil {
+				ws.taskGitHubReads[taskID] = make(map[string]protocol.TaskCheckoutRequest)
+			}
+			ws.taskGitHubReads[taskID][url] = *repo.checkout
+			continue
 		}
 		candidates = append(candidates, repoCandidate{
 			url:     url,
@@ -3897,6 +3916,7 @@ func (d *Daemon) clearTaskRepoRefs(workspaceID, taskID string) {
 	if ws, ok := d.workspaces[workspaceID]; ok {
 		if ws.taskRepoRefs != nil {
 			delete(ws.taskRepoRefs, taskID)
+			delete(ws.taskGitHubReads, taskID)
 		}
 		if ws.taskRepoSparsePaths != nil {
 			delete(ws.taskRepoSparsePaths, taskID)
@@ -9715,6 +9735,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	stopPrepareLease()
 	prepareComplete = true
 	cancelPrepare()
+	var personalPrompt string
+	if originalTask.PersonalRepositories && originalTask.ChatSessionID != "" && originalTask.ProjectID == "" {
+		personalPrompt = d.registerPersonalRepositories(ctx, originalTask)
+		defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
+	}
 	if originalTask.ProjectHandoff != nil {
 		d.registerTaskRepos(task.WorkspaceID, task.ID, taskProjectRepos(originalTask))
 		defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
@@ -10122,6 +10147,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if projectCheckout != nil {
 		prompt += projectWorkspacePrompt(originalTask)
 	}
+	prompt += personalPrompt
 	execOpts := agent.ExecOptions{
 		SkillInvocation:            skillInvocation,
 		EnableTaskSupplement:       taskSupplementNegotiated,
@@ -10376,6 +10402,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			}
 		}
 		freshPrompt, freshSkills := buildRuntimePrompt(task, provider, env.SkillDirectories, promptOptions...)
+		freshPrompt += personalPrompt
 		execOpts.SkillInvocation = freshSkills
 		execOpts.WarmPoolBriefHash = agent.HashWarmBrief(runtimeBrief)
 

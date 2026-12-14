@@ -3,7 +3,7 @@
     "personal_repo": {
       "choose": "Mes dépôts GitHub · {{account}}",
       "confirm": "Lier au projet",
-      "scope": "Les membres et les tâches du projet verront uniquement l’URL du dépôt et la branche facultative. Chaque Worker doit avoir son propre accès. Votre compte et vos identifiants GitHub restent privés. Vous pouvez retirer le lien dans les ressources du projet."
+      "scope": "Les membres voient l’URL et la branche de départ. Leurs tâches peuvent récupérer le code tant que la GitHub App y a accès. Votre compte GitHub reste privé. La lecture et la modification en local ne permettent pas d’envoyer des changements au dépôt distant. Retirez le dépôt des ressources du projet pour le dissocier."
     }
   },
   "page": {

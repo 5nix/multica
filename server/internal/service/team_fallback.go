@@ -78,6 +78,19 @@ func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t d
 	return checkProjectHandoff(ctx, q, t, f)
 }
 
+// CheckRepositorySource reuses the live project and invocation checks for a
+// running task. A later checkout must not rely solely on the original claim.
+func (s *TaskService) CheckRepositorySource(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, workspace pgtype.UUID) error {
+	a, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: t.AgentID, WorkspaceID: workspace})
+	if err != nil || a.ArchivedAt.Valid {
+		return errFallbackDenied
+	}
+	if err := s.CheckEntryProjectAccess(ctx, q, t); err != nil {
+		return err
+	}
+	return checkFallbackSource(ctx, q, t, workspace, a.OwnerID)
+}
+
 func checkFallbackSource(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, workspace, owner pgtype.UUID) error {
 	var projects []pgtype.UUID
 	if t.ChatSessionID.Valid {

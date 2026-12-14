@@ -239,16 +239,42 @@ describe("team repositories", () => {
 describe("personal repository task access", () => {
   const connected = { ...account, github_installation: true };
   const task = { id: "4ffe7452-efd7-4a2c-86f3-2a36142e1a31", agent_name: "Reader", version: "v1", selected: false };
-  const action = layout.web.files.use_in_task;
+  const action = settings.team_repos.managed_only;
   beforeEach(() => {
     mocks.list.mockResolvedValue({ installations: [connected] });
     mocks.tasks.mockResolvedValue([task]);
+  });
+
+  it("hides managed tasks on servers without managed workers", async () => {
+    mocks.list.mockResolvedValue({ installations: [{ ...connected, managed_tasks: false, all: true }] });
+    setup();
+    await screen.findByText("octo");
+    expect(screen.queryByText(action)).toBeNull();
+    expect(mocks.tasks).not.toHaveBeenCalled();
+  });
+
+  it("explains private chats before saving without requesting managed runs", async () => {
+    mocks.list.mockResolvedValue({ installations: [{ ...connected, installation_all: false, selected: [] }] });
+    const { open } = setup();
+    await screen.findByText(/direct chats on your own node/i);
+    expect(screen.getByText("0 selected")).toBeTruthy();
+    expect(screen.queryByText(action)).toBeNull();
+    await open();
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/GitHub App.*push/i);
+    expect(mocks.tasks).not.toHaveBeenCalled();
+  });
+
+  it("warns when GitHub no longer covers the saved all-repositories selection", async () => {
+    mocks.list.mockResolvedValue({ installations: [{ ...connected, installation_all: false, all: true }] });
+    setup();
+    await screen.findByText(settings.team_repos.expand);
   });
 
   it.each(["organization", "personal"] as const)("excludes %s installations without a personal connection", async (source) => {
     mocks.list.mockResolvedValue({ installations: [{ ...account, source, github_installation: source === "organization" }] });
     setup(source);
     await screen.findByText("octo");
+    expect(screen.queryByText(settings.team_repos.personal_scope)).toBeNull();
     expect(screen.queryByText(action)).toBeNull();
     expect(mocks.tasks).not.toHaveBeenCalled();
   });

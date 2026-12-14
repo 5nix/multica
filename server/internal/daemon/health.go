@@ -788,7 +788,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 			return
 		}
 
-		registeredURL, err := d.ensureRepoReady(r.Context(), req.WorkspaceID, req.TaskID, req.URL)
+		gitCtx, cacheID, registeredURL, err := d.prepareRepoCheckout(r.Context(), req.WorkspaceID, req.TaskID, req.URL)
 		if err != nil {
 			if r.Context().Err() != nil {
 				d.logger.Debug("repo checkout readiness cancelled", "url", req.URL, "error", err)
@@ -804,7 +804,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 		}
 		req.URL = registeredURL
 
-		req.WorkDir = checkoutWorkDirOutsideOwnCheckout(r.Context(), taskRoot, authorizedWorkDir, d.repoCache.Lookup(req.WorkspaceID, req.URL))
+		req.WorkDir = checkoutWorkDirOutsideOwnCheckout(r.Context(), taskRoot, authorizedWorkDir, d.repoCache.Lookup(cacheID, req.URL))
 		if req.WorkDir != authorizedWorkDir {
 			d.logger.Info("repo checkout: requested workdir is inside a checkout of this repository, using its parent",
 				"task_id", activeTask.TaskID,
@@ -836,15 +836,15 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 		}
 
 		params := repocache.WorktreeParams{
-			WorkspaceID:         req.WorkspaceID,
+			WorkspaceID:         cacheID,
 			RepoURL:             req.URL,
 			WorkDir:             req.WorkDir,
 			Ref:                 checkoutRef,
 			AgentName:           req.AgentName,
 			TaskID:              req.TaskID,
 			CoAuthoredByEnabled: d.workspaceCoAuthoredByEnabled(req.WorkspaceID),
-			IsolatedGitMetadata: req.CheckoutMode == repoCheckoutModeIsolated,
-			IsolateDependencies: activeTask.ProjectTask || d.managedBuild,
+			IsolatedGitMetadata: cacheID != req.WorkspaceID || req.CheckoutMode == repoCheckoutModeIsolated,
+			IsolateDependencies: cacheID != req.WorkspaceID || activeTask.ProjectTask || d.managedBuild,
 			Fresh:               req.Fresh,
 			WorkspacesRoot:      d.cfg.WorkspacesRoot,
 			SparsePaths:         sparsePaths,
@@ -857,7 +857,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 		if cache, ok := d.repoCache.(interface {
 			CreateWorktreeContext(context.Context, repocache.WorktreeParams) (*repocache.WorktreeResult, error)
 		}); ok {
-			result, err = cache.CreateWorktreeContext(r.Context(), params)
+			result, err = cache.CreateWorktreeContext(gitCtx, params)
 		} else {
 			result, err = d.repoCache.CreateWorktree(params)
 		}

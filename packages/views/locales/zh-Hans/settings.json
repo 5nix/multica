@@ -1493,6 +1493,9 @@
     "bot_token_label": "机器人 token"
   },
   "team_repos": {
+    "personal_scope": "勾选并保存后，在你自己的节点上，私聊中的智能体默认能看到所选仓库，并按需检出代码。只有在项目资源中关联仓库后，项目成员的任务才能使用它。",
+    "personal_access": "仅可检出 GitHub App 能访问的仓库。选仓不会共享你的 GitHub 账号。智能体可在本地读取和编辑代码，推送到远程仓库需另行授权。",
+    "managed_only": "仅限受管任务",
     "task_access": "勾选你正在运行的受管任务，授予此仓库的只读权限。取消勾选可撤销权限，仅影响后续读取。",
     "personal": "个人仓库",
     "organization": "组织仓库",

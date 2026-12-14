@@ -5077,6 +5077,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			resp.WorkspaceContext = ws.Context.String
 		}
 		resp.AgentGitIdentityMode = workspaceAgentGitIdentityMode(ws.Settings)
+		if task.ChatSessionID.Valid && task.InitiatorUserID.Valid && resp.ProjectID == "" && resp.ChatChannelType == "" && runtime.OwnerID == task.InitiatorUserID && githubFeaturesEnabled(ws) {
+			_, err := h.checkoutRegistration(r.Context(), ws.ID, task.InitiatorUserID)
+			resp.PersonalRepositories = err == nil
+		}
 		if resp.AgentGitIdentityMode == AgentGitIdentityModeBot {
 			resp.GitHubBotName, resp.GitHubBotEmail = githubBotIdentity(r.Context())
 		}

@@ -271,6 +271,7 @@ export interface ProjectResource {
 }
 
 export interface CreateProjectResourceRequest {
+  personal_repository_id?: number;
   resource_type: ProjectResourceType;
   resource_ref: ProjectResourceRef;
   label?: string;

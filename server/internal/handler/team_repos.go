@@ -69,6 +69,7 @@ func (a *TeamRepoAdapter) Current(ctx context.Context, scope teamrepos.Scope) (t
 }
 
 type repoSettings struct {
+	ManagedTasks       bool             `json:"managed_tasks"`
 	ID                 int64            `json:"id"`
 	Account            string           `json:"account"`
 	Source             teamrepos.Source `json:"source"`
@@ -125,7 +126,8 @@ func (h *Handler) TeamRepoRequest(w http.ResponseWriter, r *http.Request) {
 			}
 			list = append(list, repoSettings{
 				ID: id, Account: account, Source: scope.Source, GitHubInstallation: github,
-				All: policy.All, InstallationAll: installation.All,
+				ManagedTasks: h.TeamManaged != nil,
+				All:          policy.All, InstallationAll: installation.All,
 				Selected: append([]int64{}, policy.Selected...), Version: policy.Version,
 			})
 		}

@@ -18,7 +18,7 @@ type PickerProps = {
   wsId: string;
   attachedUrls: Set<string>;
   busy: boolean;
-  onAttach: (url: string, ref?: string) => Promise<void>;
+  onAttach: (url: string, ref: string | undefined, repositoryId: number) => Promise<void>;
   children: ReactNode;
 };
 
@@ -120,7 +120,7 @@ function Repositories({ wsId, attachedUrls, busy, onAttach, item, queryKey, onCa
             disabled={disabled}
             onClick={() => {
               setSubmitting(true);
-              void onAttach(selection.url, selection.ref.trim() || undefined).finally(() => setSubmitting(false));
+              void onAttach(selection.url, selection.ref.trim() || undefined, selection.id).finally(() => setSubmitting(false));
             }}
           >
             {t(($) => $.web.personal_repo.confirm)}

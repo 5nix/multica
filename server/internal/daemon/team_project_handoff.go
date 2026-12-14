@@ -83,19 +83,19 @@ func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *exec
 		gitIDs[i] = gitID
 	}
 	for i, member := range members {
-		repo, err := d.ensureRepoReady(ctx, task.WorkspaceID, task.ID, member.URL)
+		gitCtx, cacheID, repo, err := d.prepareRepoCheckout(ctx, task.WorkspaceID, task.ID, member.URL)
 		if err != nil || repo != member.URL {
 			return nil, invalid
 		}
-		checkout, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{
-			WorkspaceID: task.WorkspaceID, RepoURL: repo, Ref: member.Base(), WorkDir: env.WorkDir, TaskID: task.ID,
+		checkout, err := cache.CreateWorktreeContext(gitCtx, repocache.WorktreeParams{
+			WorkspaceID: cacheID, RepoURL: repo, Ref: member.Base(), WorkDir: env.WorkDir, TaskID: task.ID,
 			SparsePaths: member.SparsePaths, AgentName: task.Agent.Name, GitIdentity: gitIDs[i], IsolatedGitMetadata: true, IsolateDependencies: true,
 			CoAuthoredByEnabled: d.workspaceCoAuthoredByEnabled(task.WorkspaceID),
 		})
 		if err != nil || filepath.Dir(checkout.Path) != env.WorkDir || filepath.Base(checkout.Path) != protocol.ProjectRepoDirectory(repo) {
 			return nil, invalid
 		}
-		bare := d.repoCache.Lookup(task.WorkspaceID, repo)
+		bare := d.repoCache.Lookup(cacheID, repo)
 		if member.NeedsBranch() {
 			if checkout.FetchError != "" || checkout.Kept != "" {
 				return nil, invalid

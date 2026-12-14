@@ -56,10 +56,11 @@ func projectResourceToResponse(r db.ProjectResource) ProjectResourceResponse {
 
 // CreateProjectResourceRequest is the body for POST /api/projects/{id}/resources.
 type CreateProjectResourceRequest struct {
-	ResourceType string          `json:"resource_type"`
-	ResourceRef  json.RawMessage `json:"resource_ref"`
-	Label        *string         `json:"label"`
-	Position     *int32          `json:"position"`
+	PersonalRepositoryID *int64          `json:"personal_repository_id"`
+	ResourceType         string          `json:"resource_type"`
+	ResourceRef          json.RawMessage `json:"resource_ref"`
+	Label                *string         `json:"label"`
+	Position             *int32          `json:"position"`
 }
 
 // UpdateProjectResourceRequest is the body for PUT /api/projects/{id}/resources/{resourceId}.
@@ -542,6 +543,18 @@ func (h *Handler) CreateProjectResource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if req.PersonalRepositoryID != nil {
+		if req.ResourceType != "github_repo" || *req.PersonalRepositoryID <= 0 {
+			writeError(w, 400, "invalid personal repository")
+			return
+		}
+		normalizedRef, err = h.shareSelectedRepository(r, project.WorkspaceID, normalizedRef, *req.PersonalRepositoryID)
+		if err != nil {
+			teamRepoError(w, err)
+			return
+		}
+	}
+
 	if conflict, err := findLocalDirectoryConflict(r.Context(), h.Queries, project.ID, req.ResourceType, normalizedRef, pgtype.UUID{}); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to check existing resources")
 		return
@@ -661,6 +674,17 @@ func (h *Handler) UpdateProjectResource(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		nextRef = normalized
+		if existing.ResourceType == "github_repo" {
+			var old sharedGitHubRef
+			var next githubRepoRef
+			if json.Unmarshal(existing.ResourceRef, &old) == nil && old.RepositoryID > 0 && json.Unmarshal(normalized, &next) == nil {
+				if old.URL != next.URL {
+					writeError(w, 400, "remove the shared repository before linking a different one")
+					return
+				}
+				nextRef, _ = json.Marshal(sharedGitHubRef{next, old.RepositoryID})
+			}
+		}
 	}
 
 	// Both checks read through the transaction (qtx) rather than the handler's

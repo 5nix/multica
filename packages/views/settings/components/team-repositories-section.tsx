@@ -57,6 +57,9 @@ function Installations(scope: Scope) {
   return (
     <SettingsSection
       title={scope.source === "personal" ? t(($) => $.team_repos.personal) : t(($) => $.team_repos.organization)}
+      description={accounts?.some((item) => item.source === "personal" && item.github_installation)
+        ? t(($) => $.team_repos.personal_scope)
+        : undefined}
     >
       <SettingsCard>
         {query.isError ? (
@@ -78,6 +81,8 @@ type RowProps = { scope: Scope; item: TeamInstallation };
 
 function InstallationRow({ scope, item }: RowProps) {
   const { t } = useT("settings");
+  const personalGitHub = item.source === "personal" && item.github_installation;
+  const needsExpansion = !item.installation_all && (!personalGitHub || item.all);
   const [open, setOpen] = useState(false);
   const client = useQueryClient();
   const save = useMutation({
@@ -103,12 +108,12 @@ function InstallationRow({ scope, item }: RowProps) {
   return (
     <SettingsRow
       label={item.account}
-      description={!item.installation_all ? t(($) => $.team_repos.expand) : item.all
+      description={needsExpansion ? t(($) => $.team_repos.expand) : item.all
         ? t(($) => $.team_repos.all)
         : t(($) => $.repositories.github_selected_count, { count: item.selected.length })}
     >
       <div className="flex flex-wrap justify-end gap-2">
-        {item.source === "personal" && item.github_installation && (item.all || item.selected.length > 0) ? (
+        {personalGitHub && item.managed_tasks !== false && (item.all || item.selected.length > 0) ? (
           <RepositoryTasks key={JSON.stringify([item.installation_all, item.selected])} scope={scope} item={item} />
         ) : null}
         <Dialog open={open} onOpenChange={(next) => { if (!save.isPending) setOpen(next); }}>
@@ -152,7 +157,11 @@ function Picker({ scope, item, close, saving, submit }: RowProps & {
     <>
       <DialogHeader>
         <DialogTitle>{item.account}</DialogTitle>
-        <DialogDescription>{t(($) => $.repositories.description)}</DialogDescription>
+        <DialogDescription>
+          {item.source === "personal" && item.github_installation
+            ? t(($) => $.team_repos.personal_access)
+            : t(($) => $.repositories.description)}
+        </DialogDescription>
       </DialogHeader>
       <label className="flex items-center justify-between gap-3 text-body font-medium">
         {t(($) => $.team_repos.all)}
@@ -267,11 +276,11 @@ function RepositorySearch({ results, children }: {
 }
 
 function RepositoryTasks({ scope, item }: RowProps) {
-  const { t } = useT("layout");
+  const { t } = useT("settings");
   return (
     <Dialog>
       <DialogTrigger render={<Button size="sm" variant="outline" />}>
-        {t(($) => $.web.files.use_in_task)}
+        {t(($) => $.team_repos.managed_only)}
       </DialogTrigger>
       <DialogContent className="flex max-h-[85%] flex-col sm:max-w-lg">
         <TaskRepositoryPicker scope={scope} item={item} />
@@ -281,8 +290,7 @@ function RepositoryTasks({ scope, item }: RowProps) {
 }
 
 function TaskRepositoryPicker({ scope, item }: RowProps) {
-  const { t } = useT("layout");
-  const { t: settings } = useT("settings");
+  const { t } = useT("settings");
   const results = useRepositorySearch(scope, item, true);
   const [repositoryId, setRepositoryId] = useState<number>();
   const saved = item.all ? null : new Set(item.selected);
@@ -292,8 +300,8 @@ function TaskRepositoryPicker({ scope, item }: RowProps) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{t(($) => $.web.files.use_in_task)} {item.account}</DialogTitle>
-        <DialogDescription>{settings(($) => $.team_repos.task_access)}</DialogDescription>
+        <DialogTitle>{t(($) => $.team_repos.managed_only)} {item.account}</DialogTitle>
+        <DialogDescription>{t(($) => $.team_repos.task_access)}</DialogDescription>
       </DialogHeader>
       <div className="flex h-64 min-h-0 flex-col gap-3 text-body">
         <RepositorySearch results={{ ...results, rows }}>

@@ -38,6 +38,7 @@ type Runtime struct {
 
 // RepoData holds repository information from the workspace.
 type RepoData struct {
+	checkout    *protocol.TaskCheckoutRequest
 	URL         string   `json:"url"`
 	Description string   `json:"description,omitempty"`
 	Ref         string   `json:"ref,omitempty"`
@@ -124,8 +125,8 @@ type Task struct {
 	ProjectWorkflow               *ProjectWorkflowData   `json:"project_workflow,omitempty"`
 	ThreadName                    string                 `json:"thread_name,omitempty"` // semantic title for provider-native session/thread history
 	Agent                         *AgentData             `json:"agent,omitempty"`
-	ModelOverride                 string                 `json:"model_override,omitempty"` // claim-time snapshot of the agent's persistent OpenClaw model override
-	ConnectedApps                 []ConnectedAppData     `json:"connected_apps,omitempty"` // per-run app capabilities mounted through runtime MCP overlays
+	ModelOverride                 string                 `json:"model_override,omitempty"`     // claim-time snapshot of the agent's persistent OpenClaw model override
+	ConnectedApps                 []ConnectedAppData     `json:"connected_apps,omitempty"`     // per-run app capabilities mounted through runtime MCP overlays
 	AppsGatewayToken              string                 `json:"apps_gateway_token,omitempty"` // task-scoped run token minted for daemon-managed CLI app auth sidecars
 	Repos                         []RepoData             `json:"repos,omitempty"`
 	ProjectID                     string                 `json:"project_id,omitempty"`                       // active project for this task, when present
@@ -231,6 +232,7 @@ type Task struct {
 	InitiatorGitHubLogin string `json:"initiator_github_login,omitempty"`
 	InitiatorGitName     string `json:"initiator_git_name,omitempty"`
 	InitiatorGitEmail    string `json:"initiator_git_email,omitempty"`
+	PersonalRepositories bool   `json:"personal_repositories,omitempty"`
 	AgentGitIdentityMode string `json:"agent_git_identity_mode,omitempty"`
 	GitHubBotName        string `json:"github_bot_name,omitempty"`
 	GitHubBotEmail       string `json:"github_bot_email,omitempty"`

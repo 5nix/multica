@@ -8,6 +8,7 @@ const installation = z.object({
   source: z.enum(["personal", "organization"]),
   all: z.boolean(),
   github_installation: z.literal(true).optional().catch(undefined),
+  managed_tasks: z.boolean().optional().catch(undefined),
   installation_all: z.boolean(),
   selected: z.array(id),
   version: z.number().int().nonnegative().safe(),

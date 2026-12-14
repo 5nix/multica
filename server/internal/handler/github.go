@@ -1061,7 +1061,11 @@ func createRepositoryInstallationToken(ctx context.Context, appJWT string, insta
 }
 
 func requestRepositoryInstallationToken(ctx context.Context, appJWT string, installationID int64, owner, repo string, permissions map[string]string) (string, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
+	return requestBoundRepositoryToken(ctx, appJWT, installationID, owner, repo, permissions, 0)
+}
+
+func requestBoundRepositoryToken(ctx context.Context, appJWT string, installationID int64, owner, repo string, permissions map[string]string, repositoryID int64) (string, error) {
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	endpoint := fmt.Sprintf("%s/app/installations/%d/access_tokens", strings.TrimRight(githubAPIBase, "/"), installationID)
 	// The repository list is explicit and singular: GitHub refuses a name the
 	// installation cannot access, so the grant can never widen past one repo.
@@ -1106,6 +1110,7 @@ func requestRepositoryInstallationToken(ctx context.Context, appJWT string, inst
 	var payload struct {
 		Token        string `json:"token"`
 		Repositories []struct {
+			ID    int64  `json:"id"`
 			Name  string `json:"name"`
 			Owner struct {
 				Login string `json:"login"`
@@ -1120,7 +1125,7 @@ func requestRepositoryInstallationToken(ctx context.Context, appJWT string, inst
 	}
 	// The token must be scoped to exactly the requested repository; a wider
 	// or different scope is a boundary violation and is never handed out.
-	if len(payload.Repositories) != 1 || !strings.EqualFold(payload.Repositories[0].Name, repo) || !strings.EqualFold(payload.Repositories[0].Owner.Login, owner) {
+	if len(payload.Repositories) != 1 || (repositoryID > 0 && payload.Repositories[0].ID != repositoryID) || !strings.EqualFold(payload.Repositories[0].Name, repo) || !strings.EqualFold(payload.Repositories[0].Owner.Login, owner) {
 		return "", fmt.Errorf("repository installation token scope mismatch for %s/%s", owner, repo)
 	}
 	return payload.Token, nil

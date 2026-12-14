@@ -55,7 +55,9 @@ export function ManagedTaskDialog({ resource, wsId, userId, onClosed }: Props) {
       onOpenChangeComplete={(next) => { if (!next) onClosed(); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle className="break-all">{t(($) => $.web.files.use_in_task)} {resource.name}</DialogTitle>
+          <DialogTitle className="break-all">
+            {resource.kind === "file" ? t(($) => $.web.files.use_in_task) : settings(($) => $.team_repos.managed_only)} {resource.name}
+          </DialogTitle>
           <DialogDescription>{resource.kind === "file"
             ? t(($) => $.web.files.task_access)
             : settings(($) => $.team_repos.task_access)}</DialogDescription>

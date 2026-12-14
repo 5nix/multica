@@ -3,7 +3,7 @@
     "personal_repo": {
       "choose": "My GitHub repositories · {{account}}",
       "confirm": "Link to project",
-      "scope": "Project members and tasks will see only the repository URL and optional branch. Workers need their own access. Your GitHub account and credentials stay private. You can remove the link from project resources."
+      "scope": "Project members can see the URL and starting branch. Their issues can check out this repository while the GitHub App has access. Your GitHub account stays private. Reading and editing locally don’t grant push access. Remove the repository from project resources to unlink it."
     }
   },
   "page": {

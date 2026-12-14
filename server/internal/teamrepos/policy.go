@@ -370,3 +370,43 @@ func (s *Service) readable(ctx context.Context, p Principal, ids []int64, skipDe
 	}
 	return valid, nil
 }
+
+// SelectedRepositories resolves a verified owner's current choices without
+// creating a user session or exposing the unselected catalog to a task.
+func (s *Service) SelectedRepositories(ctx context.Context, p Principal) ([]Repository, error) {
+	if p.Source != Personal || p.User == "" {
+		return nil, ErrDenied
+	}
+	gen, ok := s.grant(p)
+	if !ok {
+		return nil, ErrDenied
+	}
+	policy := s.snapshot(p)
+	if !policy.All && len(policy.Selected) == 0 {
+		return nil, nil
+	}
+	var selected []Repository
+	cursor := ""
+	for {
+		page, next, err := s.github.Search(ctx, p, "", cursor)
+		if err != nil {
+			return nil, err
+		}
+		for _, repo := range page {
+			if repo.Scope != p.Scope || repo.ID <= 0 {
+				return nil, ErrDenied
+			}
+			if repo.ProjectURL != "" && (policy.All || slices.Contains(policy.Selected, repo.ID)) {
+				selected = append(selected, repo)
+			}
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if !s.currentGrant(p, gen) || s.snapshot(p).Version != policy.Version {
+		return nil, ErrStale
+	}
+	return selected, nil
+}
