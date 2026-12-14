@@ -332,3 +332,10 @@ WHERE route.task_id = @task_id AND route.workspace_id = @workspace_id
 SELECT id FROM autopilot_run
 WHERE id = @run_id AND task_id = @task_id AND status = 'running'
 FOR NO KEY UPDATE;
+
+-- name: HasTeamExecutionSupplement :one
+SELECT EXISTS (
+  SELECT 1 FROM task_supplement s WHERE s.workspace_id = @workspace_id AND s.task_id = @task_id
+  UNION ALL
+  SELECT 1 FROM chat_task_supplement c WHERE c.workspace_id = @workspace_id AND c.task_id = @task_id
+);

@@ -86,6 +86,7 @@ done
 		{"project untracked file", nil},
 		{"project start denied", nil},
 		{"project handoff", nil},
+		{"project claude quota", nil},
 		{"project default branch", nil},
 		{"project named branch", nil},
 		{"legacy", func(task *Task) { task.ExecutionReleaseSupported = false }},
@@ -106,6 +107,22 @@ done
 			}
 			handoff := tc.name == "project handoff" || strings.HasSuffix(tc.name, " branch")
 			executable := fake
+			provider := "traecli"
+			if tc.name == "project claude quota" {
+				provider = "claude"
+				executable = filepath.Join(t.TempDir(), "claude")
+				const limit = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.100 (Claude Code)"; exit 0; fi
+IFS= read -r line
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":true,"session_id":"s","result":"You've hit your limit · resets 5pm (UTC)"}
+JSON
+exit 1
+`
+				if err := os.WriteFile(executable, []byte(limit), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			deniedRead := tc.name == "project denied read"
 			if deniedRead || tc.name == "project direct write" || tc.name == "project untracked file" || tc.name == "project staged change" {
 				executable = filepath.Join(t.TempDir(), "traecli")
@@ -204,11 +221,11 @@ done
 				d := &Daemon{
 					client: NewClient(srv.URL), logger: logger,
 					workspaces:     make(map[string]*workspaceState),
-					runtimeIndex:   map[string]Runtime{task.RuntimeID: {ID: task.RuntimeID, Provider: "traecli"}},
+					runtimeIndex:   map[string]Runtime{task.RuntimeID: {ID: task.RuntimeID, Provider: provider}},
 					activeEnvRoots: make(map[string]int),
 					cfg: Config{
 						WorkspacesRoot: workspaces, AgentTimeout: 5 * time.Second, ServerBaseURL: srv.URL,
-						Agents: map[string]AgentEntry{"traecli": {Path: executable}},
+						Agents: map[string]AgentEntry{provider: {Path: executable}},
 					},
 				}
 				if transfer {
@@ -216,7 +233,7 @@ done
 					d.workspaces[task.WorkspaceID] = newWorkspaceState(task.WorkspaceID, nil, "v1", nil, nil)
 					defer d.waitBackgroundSyncs()
 				}
-				result, err := d.runTask(t.Context(), task, "traecli", 0, logger)
+				result, err := d.runTask(t.Context(), task, provider, 0, logger)
 				if tc.name == "project start denied" {
 					d.waitBackgroundSyncs()
 					if err == nil || d.repoCache.Lookup(task.WorkspaceID, repo) != "" {
@@ -226,6 +243,12 @@ done
 				}
 				if err != nil {
 					t.Fatal(err)
+				}
+				if provider == "claude" {
+					if result.Status != "blocked" || result.executionRelease == nil || !result.NoToolCallsStarted || result.executionRelease.ProjectHandoff.Digest() != initial.Digest() {
+						t.Fatalf("quota release missing or checkout changed: %+v", result)
+					}
+					return
 				}
 				if result.Status != "blocked" || !strings.Contains(result.Comment, "stream disconnected before completion") || result.NoToolCallsStarted == deniedRead {
 					t.Fatalf("unexpected disconnect or tool history: %+v", result)

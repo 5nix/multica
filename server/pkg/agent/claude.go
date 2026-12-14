@@ -163,7 +163,7 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 	} else {
 		// Start reading only once the turn is attached so no early event is
 		// dropped.
-		go proc.readStdout()
+		go proc.readStdout(newClaudeQuotaHistory(b.cfg, opts, turn.commandUUID))
 	}
 
 	// writeClaudeInput runs in its own goroutine so it cannot deadlock
@@ -396,14 +396,20 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 			)
 		}
 
+		quotaStopped := !parked && !warmHit && proc.quotaStopped && !proc.forcedStop.Load() &&
+			!cancelledOrTimedOut && runCtx.Err() == nil && writeErr == nil &&
+			(supplements == nil || (proc.initialized && !supplements.admitted)) &&
+			finalStatus == "failed" && sawResult && resultIsError && finalError == finalResultText && !resumeRejected
 		resCh <- Result{
-			Status:         finalStatus,
-			Output:         finalOutput,
-			Error:          finalError,
-			DurationMs:     duration.Milliseconds(),
-			SessionID:      reportedSessionID,
-			Usage:          usage,
-			ResumeRejected: resumeRejected,
+			NoToolCallsStarted: quotaStopped,
+			ProcessTreeStopped: quotaStopped,
+			Status:             finalStatus,
+			Output:             finalOutput,
+			Error:              finalError,
+			DurationMs:         duration.Milliseconds(),
+			SessionID:          reportedSessionID,
+			Usage:              usage,
+			ResumeRejected:     resumeRejected,
 		}
 	}()
 

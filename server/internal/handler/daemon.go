@@ -2825,7 +2825,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 	automation := task.AutopilotRunID.Valid && !task.IssueID.Valid && !task.ChatSessionID.Valid &&
 		resp.projectAutopilotCapable && checkout.Grant() && service.MatchesAutopilotGoal(task, resp.AutopilotID, resp.AutopilotTitle, resp.AutopilotDescription)
 	resp.ExecutionReleaseSupported = resp.StartClaimSupported && task.DispatchedAt.Valid &&
-		rt.Provider == "traecli" && !rt.ProfileID.Valid && !fallbackHasOverrides(agent) &&
+		(rt.Provider == "traecli" || (rt.Provider == "claude" && resp.claudeQuotaCapable)) && !rt.ProfileID.Valid && !fallbackHasOverrides(agent) &&
 		(issue || projectChat || automation) && service.CanReleaseFallbackRerun(task, checkout.Grant()) &&
 		!task.DocID.Valid && !task.SquadID.Valid && (!task.RuleVersionID.Valid || automation) && !task.ChannelContextRevision.Valid &&
 		(scratch || checkout.Pinned() || (resp.projectBranchCapable && checkout.Grant())) && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
@@ -3543,6 +3543,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// Build response with fresh agent data (name + skills + custom_env + custom_args).
 	resp = taskToResponse(*task, runtimeWorkspaceID)
 	resp.taskScopedRepos = requestHasClientCapability(r, protocol.DaemonCapabilityTaskScopedReposV1)
+	resp.claudeQuotaCapable = requestHasClientCapability(r, protocol.DaemonCapabilityClaudeQuotaReleaseV1)
 	resp.projectHandoffCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectHandoffV2)
 	resp.projectBranchCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectBranchV1)
 	resp.projectMultiCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectMultiV1)

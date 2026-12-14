@@ -24,7 +24,7 @@ func emptyReleaseConfig(raw []byte) bool {
 
 // Snapshot only after the owned process group has exited and before releasing
 // the execution lock. Shared or reused roots cannot certify a single writer.
-func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result TaskResult, claim *execenv.EnvRootClaim, editor *repocache.ProjectWorkspace, log *slog.Logger) *protocol.TaskExecutionRelease {
+func (d *Daemon) releaseTaskExecution(ctx context.Context, provider string, task Task, result TaskResult, claim *execenv.EnvRootClaim, editor *repocache.ProjectWorkspace, log *slog.Logger) *protocol.TaskExecutionRelease {
 	scratch := task.ProjectID == "" && len(task.ProjectResources)+len(task.Repos) == 0 && task.ProjectHandoff == nil && editor == nil
 	if !scratch && (editor == nil || !task.ProjectHandoff.Valid()) {
 		return nil
@@ -36,8 +36,7 @@ func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result Tas
 		task.Agent == nil || len(task.Agent.CustomArgs)+len(task.Agent.CustomEnv) != 0 ||
 		!emptyReleaseConfig(task.Agent.McpConfig) || !emptyReleaseConfig(task.Agent.RuntimeConfig) ||
 		result.Status != "blocked" || !result.NoToolCallsStarted || result.RetiredSessionID != "" || result.SessionRolloutMissing ||
-		result.BranchName != "" || result.DurableWorkDir != "" || result.FailureReason != taskfailure.ReasonAgentProviderNetwork.String() ||
-		!taskfailure.IsSingleTraePromptDisconnect(result.Comment) {
+		result.BranchName != "" || result.DurableWorkDir != "" || !taskfailure.SupportsExecutionRelease(provider, result.FailureReason, result.Comment) {
 		return nil
 	}
 	if _, err := time.Parse(time.RFC3339Nano, task.DispatchedAt); err != nil {

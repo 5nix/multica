@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -737,11 +738,18 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		if f.ReleaseRuntimeID != t.RuntimeID || !f.ReleaseDispatchedAt.Valid ||
 			!f.ReleaseDispatchedAt.Time.Equal(t.DispatchedAt.Time) || report.WorkDir == "" ||
 			report.ExecutionRelease.ScratchTaskID != util.UUIDToString(t.ID) ||
-			rt.Provider != "traecli" || rt.ProfileID.Valid || code != taskfailure.ReasonAgentProviderNetwork.String() ||
-			!taskfailure.IsSingleTraePromptDisconnect(report.Error) || !CanReleaseFallbackRerun(t, len(f.ReleaseProject) > 0) ||
+			rt.ProfileID.Valid || !taskfailure.SupportsExecutionRelease(rt.Provider, code, report.Error) || !CanReleaseFallbackRerun(t, len(f.ReleaseProject) > 0) ||
 			(t.ChatSessionID.Valid && !direct) || t.DocID.Valid || t.SquadID.Valid || (t.RuleVersionID.Valid && !automation) ||
 			t.ChannelContextRevision.Valid || report.RetiredSessionID != "" || report.SessionRolloutMissing {
 			return nil, nil
+		}
+		if rt.Provider == "claude" {
+			// A negotiated steering channel is harmless until it accepts input.
+			// Never replay a turn that may have consumed extra instructions.
+			extra, err := q.HasTeamExecutionSupplement(ctx, db.HasTeamExecutionSupplementParams{WorkspaceID: f.WorkspaceID, TaskID: t.ID})
+			if err != nil || extra {
+				return nil, err
+			}
 		}
 		// Direct chats and run-only automations can continue only with their original project grant.
 		// Scratch retries are reserved for issues without a project.
@@ -764,6 +772,16 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 			}
 			if err := validateProjectCheckout(ctx, q, t, f, grant); err != nil {
 				return nil, err
+			}
+			// Claude can only pass on the work it received. It cannot publish edits.
+			if rt.Provider == "claude" {
+				original := protocol.ProjectHandoff{Checkout: handoff.Checkout}
+				if len(f.ProjectHandoff) > 0 && json.Unmarshal(f.ProjectHandoff, &original) != nil {
+					return nil, nil
+				}
+				if original.Digest() != handoff.Digest() {
+					return nil, nil
+				}
 			}
 			f.ProjectHandoff, err = json.Marshal(handoff)
 			if err != nil || len(f.ProjectHandoff) > 480<<10 {
@@ -789,18 +807,44 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 			// A model-specific limit can leave the next model on this
 			// runtime available. Reuse the observed holds even if the
 			// runtime's snapshot has disappeared since the start check.
-			if !prelaunch || len(rejection.quotaWait) == 0 {
-				return nil, nil
+			if prelaunch {
+				if len(rejection.quotaWait) == 0 {
+					return nil, nil
+				}
+				f.QuotaWait = rejection.quotaWait
+			} else {
+				// An explicit subscription denial precedes the next quota poll.
+				// Hold every alias of this runtime until a newer reading arrives.
+				holds, err := fallbackQuotaHolds(f.QuotaWait)
+				if err != nil {
+					return nil, err
+				}
+				if holds == nil {
+					holds = make(map[int][]teamquota.QuotaHold)
+				}
+				kind := "session"
+				if strings.Contains(strings.ToLower(report.Error), "weekly limit") {
+					kind = "weekly"
+				}
+				hold := teamquota.QuotaHold{Kind: kind, ObservedAt: time.Now()}
+				for i := int(previous); i < len(targets); i++ {
+					if targets[i].RuntimeID == targets[previous].RuntimeID {
+						holds[i] = append(holds[i], hold)
+					}
+				}
+				f.QuotaWait, err = json.Marshal(holds)
+				if err != nil {
+					return nil, err
+				}
 			}
-			f.QuotaWait = rejection.quotaWait
 		}
 		for int(f.RowIndex) < len(targets) && targets[f.RowIndex].Blocked {
 			f.RowIndex++
 		}
 		if int(f.RowIndex) >= len(targets) {
-			// Only a fenced prelaunch outage can wait on the final row.
-			// A spent transient retry budget must never restart on a poll.
-			if !prelaunch || (code != "login_expired" && code != string(taskfailure.ReasonRuntimeOffline) && code != string(taskfailure.ReasonAgentProviderQuotaLimit)) {
+			// A confirmed quota denial can wait on the last row just like
+			// a prelaunch outage. Never revive a spent transient retry budget.
+			if code != string(taskfailure.ReasonAgentProviderQuotaLimit) && (!prelaunch || (code != "login_expired" && code != string(taskfailure.ReasonRuntimeOffline))) {
 				return nil, nil
 			}
 			f.RowIndex = previous

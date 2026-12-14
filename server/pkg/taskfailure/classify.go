@@ -971,3 +971,19 @@ func containsAny(s string, subs ...string) bool {
 	}
 	return false
 }
+
+// SupportsExecutionRelease identifies the two native failures whose adapters
+// can also attest to tool history. The caller must still verify that evidence
+// and the writer's release for the exact dispatch.
+func SupportsExecutionRelease(provider, code, detail string) bool {
+	switch provider {
+	case "traecli":
+		return code == ReasonAgentProviderNetwork.String() && IsSingleTraePromptDisconnect(detail)
+	case "claude":
+		return code == ReasonAgentProviderQuotaLimit.String() && Classify(detail) == ReasonAgentProviderQuotaLimit &&
+			claudeSubscriptionLimit.MatchString(strings.TrimSpace(detail))
+	}
+	return false
+}
+
+var claudeSubscriptionLimit = regexp.MustCompile(`(?i)^you['’]ve hit your (?:weekly |session )?limit\b`)

@@ -31,6 +31,7 @@ var claudeSupplementEvents = []string{"UserPromptSubmit", "PreToolUse", "PostToo
 type claudeSupplementSession struct {
 	ctx         context.Context
 	mu          sync.Mutex
+	admitted    bool // Read after end closes admission.
 	active      bool
 	started     bool
 	ended       bool
@@ -143,6 +144,7 @@ func (s *claudeSupplementSession) supplement(ctx context.Context, text string) e
 		}
 		return errors.New("claude turn has not started")
 	}
+	s.admitted = true
 	s.pending = append(s.pending, input)
 	s.mu.Unlock()
 	select {

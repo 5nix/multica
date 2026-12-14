@@ -426,6 +426,26 @@ func (q *Queries) HasRoutedIssueHistory(ctx context.Context, arg HasRoutedIssueH
 	return exists, err
 }
 
+const hasTeamExecutionSupplement = `-- name: HasTeamExecutionSupplement :one
+SELECT EXISTS (
+  SELECT 1 FROM task_supplement s WHERE s.workspace_id = $1 AND s.task_id = $2
+  UNION ALL
+  SELECT 1 FROM chat_task_supplement c WHERE c.workspace_id = $1 AND c.task_id = $2
+)
+`
+
+type HasTeamExecutionSupplementParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+}
+
+func (q *Queries) HasTeamExecutionSupplement(ctx context.Context, arg HasTeamExecutionSupplementParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasTeamExecutionSupplement, arg.WorkspaceID, arg.TaskID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hasTeamFallbackCandidate = `-- name: HasTeamFallbackCandidate :one
 SELECT EXISTS (
   SELECT 1 FROM agent_task_queue q

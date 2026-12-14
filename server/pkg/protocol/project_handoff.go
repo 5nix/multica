@@ -15,6 +15,7 @@ import (
 const DaemonCapabilityProjectAutopilotV1 = "project-autopilot-v1"
 const DaemonCapabilityProjectChatV1 = "project-chat-v1"
 const DaemonCapabilityProjectMultiV1 = "project-multi-v1"
+const DaemonCapabilityClaudeQuotaReleaseV1 = "claude-quota-release-v1"
 const DaemonCapabilityProjectHandoffV2 = "project-handoff-v2"
 const DaemonCapabilityProjectDirectoriesV1 = "project-directories-v1"
 const DaemonCapabilityProjectCreateV1 = "project-create-v1"

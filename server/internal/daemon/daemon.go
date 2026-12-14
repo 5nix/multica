@@ -9007,7 +9007,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	var projectEditor *repocache.ProjectWorkspace
 	defer func() {
 		if releaseCandidate && returnErr == nil && ctx.Err() == nil {
-			taskResult.executionRelease = d.releaseTaskExecution(ctx, originalTask, taskResult, envClaim, projectEditor, taskLog)
+			taskResult.executionRelease = d.releaseTaskExecution(ctx, provider, originalTask, taskResult, envClaim, projectEditor, taskLog)
 		}
 		envClaim.Release()
 	}()
@@ -9728,7 +9728,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if err != nil && originalTask.ProjectHandoff != nil && (originalTask.ProjectHandoffDigest != "" || len(originalTask.ProjectHandoff.Files) > 0) {
 		return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("restore project work: %w", err))
 	}
-	if projectCheckout != nil && originalTask.ExecutionReleaseSupported && provider == "traecli" {
+	if projectCheckout != nil && originalTask.ExecutionReleaseSupported {
 		projectEditor = projectCheckout
 	}
 	// Run best-effort pre-launch progress and context-receipt HTTP reports off
@@ -10212,7 +10212,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// branch ownership from this in-memory record instead of trusting request
 	// fields or ambient process environment. Register only for the provider
 	// execution window and always remove the credential afterwards.
-	if projectEditor != nil {
+	if projectEditor != nil && provider == "traecli" {
 		execOpts.ReadProjectText = projectEditor.Read
 		execOpts.WriteProjectText = projectEditor.Write
 		if originalTask.ProjectPlanSupported {
@@ -10700,9 +10700,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// mutually exclusive by provider, so they cannot stack.
 		errMsg = annotateHermesProviderUnconfigured(errMsg, provider, env.HermesHome != "")
 		errMsg = annotateCodexRetiredCompaction(errMsg, provider)
-		releaseCandidate = provider == "traecli" && result.Status == "failed" && result.ProcessTreeStopped &&
+		releaseCandidate = originalTask.ExecutionReleaseSupported && result.Status == "failed" && result.ProcessTreeStopped &&
 			noToolCallsStarted && !envReused && !env.LocalDirectory && env.LocalWorktree == nil &&
-			!usesCustomProfileCommand && len(extraArgs) == 0 && !taskSupplementNegotiated &&
+			!usesCustomProfileCommand && len(extraArgs) == 0 && (!taskSupplementNegotiated || provider == "claude") &&
 			emptyReleaseConfig(effectiveMcpConfig)
 		return TaskResult{
 			Status:             "blocked",

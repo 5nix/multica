@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -47,8 +48,10 @@ type claudeProcess struct {
 	scanErr    error
 	exitErr    error
 
-	closed    atomic.Bool
-	closeOnce sync.Once
+	quotaStopped bool // Published by closing procDone.
+	forcedStop   atomic.Bool
+	closed       atomic.Bool
+	closeOnce    sync.Once
 }
 
 func (p *claudeProcess) Fingerprint() string { return p.fingerprint }
@@ -162,6 +165,7 @@ func (p *claudeProcess) stopAfterErrorResult() {
 // SIGKILL is uncatchable, so once delivered no group member can write again
 // and closing stdout is safe. WaitDelay is the final backstop (#5918).
 func (p *claudeProcess) signalProcessTree() {
+	p.forcedStop.Store(true)
 	signalProcessGroup(p.cmd, syscall.SIGTERM)
 	if !waitProcessGroupGone(p.cmd, claudeTerminateGrace()) {
 		signalProcessGroup(p.cmd, syscall.SIGKILL)
@@ -293,9 +297,18 @@ func (b *claudeBackend) spawnClaudeProcess(ctx context.Context, execPath string,
 // readStdout routes every stdout event to the active turn for the life of the
 // process, then reaps it. procDone closes only after the exit status is
 // recorded. The caller starts it once the first turn is attached.
-func (p *claudeProcess) readStdout() {
+func (p *claudeProcess) readStdout(history *claudeQuotaHistory) {
 	defer close(p.procDone)
 	scanner := newAgentStreamScanner(p.stdout)
+	// ScanLines also delivers an unterminated final fragment. Keep displaying
+	// it, but only certify complete stream-json records.
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		if atEOF && advance > 0 && data[advance-1] != '\n' {
+			history = nil
+		}
+		return advance, token, err
+	})
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -303,8 +316,12 @@ func (p *claudeProcess) readStdout() {
 		}
 		var msg claudeSDKMessage
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			history = nil
 			p.dispatch((*claudeTurn).noteInvalidEvent)
 			continue
+		}
+		if history != nil && !history.observe(scanner.Bytes(), msg) {
+			history = nil
 		}
 		p.dispatch(func(turn *claudeTurn) { turn.handleMessage(msg) })
 	}
@@ -317,6 +334,11 @@ func (p *claudeProcess) readStdout() {
 	}
 	p.closeStdin()
 	exitErr := p.cmd.Wait()
+	// Check before releasing the Windows job. Exit 1 is the CLI's error exit.
+	if history != nil && history.result && scanErr == nil && !p.forcedStop.Load() && p.stderrBuf.TotalBytes() == 0 {
+		code := streamProcessExitCode(exitErr)
+		p.quotaStopped = (code == 0 || code == 1) && waitProcessGroupGone(p.cmd, 0)
+	}
 	// The leader is reaped; drop ownership. On Windows that closes the Job
 	// Object, which kills anything still inside it — precisely what should
 	// happen to a descendant that outlived the CLI (GH #7522).
