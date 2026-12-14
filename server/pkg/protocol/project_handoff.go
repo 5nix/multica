@@ -83,6 +83,50 @@ type ProjectEdit struct {
 
 const MaxProjectEditBytes = 256 << 10
 
+func (edit ProjectEdit) validText() bool {
+	name := edit.Path
+	if !fs.ValidPath(name) || len(name) > 512 || strings.ContainsAny(name, "\\:\r\n\x00") ||
+		len(name)+len(edit.Content) > MaxProjectEditBytes || !utf8.Valid(edit.Content) || strings.IndexByte(string(edit.Content), 0) >= 0 {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".") || strings.TrimSpace(part) != part {
+			return false
+		}
+	}
+	if edit.Created {
+		return edit.BaseBlob == ""
+	}
+	return projectCommit(edit.BaseBlob)
+}
+
+func (edit ProjectEdit) editable() bool {
+	switch strings.ToLower(path.Ext(edit.Path)) {
+	case ".go", ".rs", ".py", ".r", ".js", ".jsx", ".ts", ".tsx", ".css", ".html", ".md", ".txt", ".java", ".cpp", ".c", ".h", ".swift", ".sql", ".rb", ".sh":
+		return true
+	}
+	return false
+}
+
+// Readable permits tracked build inputs without allowing them in a handoff.
+// The caller must still verify the content against the pinned checkout.
+func (edit ProjectEdit) Readable() bool {
+	if !edit.validText() {
+		return false
+	}
+	if edit.editable() {
+		return true
+	}
+	if edit.Created {
+		return false
+	}
+	switch path.Base(edit.Path) {
+	case "Makefile", "go.mod", "go.sum", "package.json", "pyproject.toml", "Cargo.toml":
+		return true
+	}
+	return path.Ext(edit.Path) == ".awk"
+}
+
 func (h *ProjectHandoff) Valid() bool {
 	if h == nil || !h.Checkout.Pinned() || len(h.Files) > 64 {
 		return false
@@ -90,26 +134,11 @@ func (h *ProjectHandoff) Valid() bool {
 	seen := map[string]bool{}
 	remaining := MaxProjectEditBytes
 	for _, edit := range h.Files {
-		name := edit.Path
-		remaining -= len(name) + len(edit.Content)
-		if remaining < 0 || !fs.ValidPath(name) || len(name) > 512 || strings.ContainsAny(name, "\\:\r\n\x00") ||
-			seen[name] || !utf8.Valid(edit.Content) || strings.IndexByte(string(edit.Content), 0) >= 0 {
+		remaining -= len(edit.Path) + len(edit.Content)
+		if remaining < 0 || seen[edit.Path] || !edit.validText() || !edit.editable() {
 			return false
 		}
-		if (edit.Created && edit.BaseBlob != "") || (!edit.Created && !projectCommit(edit.BaseBlob)) {
-			return false
-		}
-		seen[name] = true
-		for _, part := range strings.Split(name, "/") {
-			if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".") || strings.TrimSpace(part) != part {
-				return false
-			}
-		}
-		switch strings.ToLower(path.Ext(name)) {
-		case ".go", ".rs", ".py", ".r", ".js", ".jsx", ".ts", ".tsx", ".css", ".html", ".md", ".txt", ".java", ".cpp", ".c", ".h", ".swift", ".sql", ".rb", ".sh":
-		default:
-			return false
-		}
+		seen[edit.Path] = true
 	}
 	return true
 }

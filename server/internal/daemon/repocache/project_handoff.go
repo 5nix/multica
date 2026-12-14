@@ -289,7 +289,7 @@ func (e *ProjectEditor) Read(ctx context.Context, path string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	if !(&protocol.ProjectHandoff{Checkout: e.expected.Checkout, Files: []protocol.ProjectEdit{file}}).Valid() {
+	if !file.Readable() {
 		return nil, errProjectHandoff
 	}
 	return file.Content, nil

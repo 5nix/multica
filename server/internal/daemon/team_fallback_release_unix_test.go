@@ -339,7 +339,12 @@ func TestTeamProjectNewFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("local.txt\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	runDaemonTestGit(t, "-C", repo, "add", ".gitignore")
+	for _, name := range []string{"go.mod", "package.json", "Makefile", "format.awk", "settings.json", ".env", "private.key"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte("tracked"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runDaemonTestGit(t, "-C", repo, "add", ".")
 	runDaemonTestGit(t, "-C", repo, "commit", "-m", "Ignore private notes")
 	base := runDaemonTestGit(t, "-C", repo, "rev-parse", "HEAD")
 	input := &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{ProjectID: "project", ResourceID: "resource", URL: repo, Ref: base}}
@@ -368,6 +373,20 @@ func TestTeamProjectNewFiles(t *testing.T) {
 		t.Fatal("created a file without server support")
 	}
 	editor := repocache.NewProjectEditor(bare, src, input, true)
+	for _, name := range []string{"go.mod", "package.json", "Makefile", "format.awk"} {
+		dependency := filepath.Join(src, name)
+		if data, err := editor.Read(ctx, dependency); err != nil || string(data) != "tracked" {
+			t.Fatalf("missing dependency %s: %v", name, err)
+		}
+		if editor.Write(ctx, dependency, []byte("changed")) == nil {
+			t.Fatalf("edited read-only dependency %s", name)
+		}
+	}
+	for _, name := range []string{"settings.json", ".env", "private.key"} {
+		if data, err := editor.Read(ctx, filepath.Join(src, name)); err == nil || data != nil {
+			t.Fatalf("read unexpected project data from %s", name)
+		}
+	}
 	path := filepath.Join(src, "draft.md")
 	for _, text := range []string{"draft", "reviewed"} {
 		if err := editor.Write(ctx, path, []byte(text)); err != nil {
