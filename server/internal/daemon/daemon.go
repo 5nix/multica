@@ -4411,8 +4411,7 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, taskID, repoU
 		return registeredURL, nil
 	}
 
-	resp, err := d.refreshWorkspaceRepos(ctx, workspaceID)
-	if err != nil {
+	if _, err := d.refreshWorkspaceRepos(ctx, workspaceID); err != nil {
 		return "", fmt.Errorf("refresh workspace repos: %w", err)
 	}
 
@@ -4425,7 +4424,8 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, taskID, repoU
 		return registeredURL, nil
 	}
 
-	syncErr := d.syncWorkspaceReposContext(ctx, workspaceID, resp.Repos)
+	// A project-only repository is absent from the workspace response.
+	syncErr := d.syncWorkspaceReposContext(ctx, workspaceID, []RepoData{{URL: registeredURL}})
 	if err := ctx.Err(); err != nil {
 		return "", context.Cause(ctx)
 	}

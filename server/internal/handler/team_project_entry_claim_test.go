@@ -2,6 +2,8 @@ package handler
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/middleware"
@@ -101,7 +103,11 @@ func TestTeamProjectEntryClaim(t *testing.T) {
 					}
 				}
 				wantRepo := entryWorkspaceRepo
-				if scenario != "workspace default" {
+				var base string
+				if scenario == "offline before claim" {
+					wantRepo = boardRepoURL
+					base = linkBoardRepository(t, project)
+				} else if scenario != "workspace default" {
 					wantRepo = entryProjectRepo
 					dbfx.Insert(t, "project_resource", testutil.Cols{
 						"project_id": project, "workspace_id": testWorkspaceID, "position": 0,
@@ -172,6 +178,17 @@ func TestTeamProjectEntryClaim(t *testing.T) {
 				}
 				if got.ProjectID != project || len(got.Repos) != 1 || got.Repos[0].URL != wantRepo {
 					t.Fatalf("claim project=%q repo count=%d, want project=%q repo=%s", got.ProjectID, len(got.Repos), project, wantRepo)
+				}
+				if scenario == "all offline" {
+					assertWaitNotices(t, run.id, user, 1)
+				}
+				if base != "" {
+					dir := boardCheckout(t, got, base)()
+					data, err := os.ReadFile(filepath.Join(dir, "work.txt"))
+					if err != nil || string(data) != "shared base\n" {
+						t.Fatalf("missing pinned content: %v", err)
+					}
+					t.Logf("%s backup read work.txt at %s", entry, base)
 				}
 				if scenario == "revoked before start" {
 					dbfx.Exec(t, "DELETE FROM project_member WHERE project_id=$1 AND user_id=$2", project, user)

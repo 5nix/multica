@@ -62,6 +62,27 @@ func linkBoardRepository(t *testing.T, project string) string {
 	return base
 }
 
+func boardCheckout(t *testing.T, got AgentTaskResponse, base string) func() string {
+	t.Helper()
+	cache := repocache.New(t.TempDir(), slog.Default())
+	repo := got.Repos[0]
+	if err := cache.SyncContext(t.Context(), got.WorkspaceID, []repocache.RepoInfo{{URL: repo.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	params := repocache.WorktreeParams{WorkspaceID: got.WorkspaceID, RepoURL: repo.URL, Ref: repo.Ref, WorkDir: t.TempDir(), TaskID: got.ID, AgentName: got.Agent.Name, IsolatedGitMetadata: true}
+	return func() string {
+		t.Helper()
+		result, err := cache.CreateWorktreeContext(t.Context(), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if head := boardGit(t, result.Path, "rev-parse", "HEAD"); head != base {
+			t.Fatalf("checked out %s, want %s", head, base)
+		}
+		return result.Path
+	}
+}
+
 func TestTeamBoardCheckout(t *testing.T) {
 	f := newFallbackChat(t, true)
 	f.recoverPrimary(t)
@@ -97,23 +118,7 @@ func TestTeamBoardCheckout(t *testing.T) {
 	if started.SupplementCapability != protocol.DaemonCapabilityTaskSupplementV1 {
 		t.Fatal("supplement support not negotiated")
 	}
-	cache := repocache.New(t.TempDir(), slog.Default())
-	repo := got.Repos[0]
-	if err := cache.SyncContext(t.Context(), got.WorkspaceID, []repocache.RepoInfo{{URL: repo.URL}}); err != nil {
-		t.Fatal(err)
-	}
-	params := repocache.WorktreeParams{WorkspaceID: got.WorkspaceID, RepoURL: repo.URL, Ref: repo.Ref, WorkDir: t.TempDir(), TaskID: got.ID, AgentName: got.Agent.Name, IsolatedGitMetadata: true}
-	checkout := func() string {
-		t.Helper()
-		result, err := cache.CreateWorktreeContext(t.Context(), params)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if head := boardGit(t, result.Path, "rev-parse", "HEAD"); head != base {
-			t.Fatalf("checked out %s, want %s", head, base)
-		}
-		return result.Path
-	}
+	checkout := boardCheckout(t, got, base)
 	dir := checkout()
 	path := filepath.Join(dir, "work.txt")
 	if err := os.WriteFile(path, []byte("first edit\n"), 0600); err != nil {

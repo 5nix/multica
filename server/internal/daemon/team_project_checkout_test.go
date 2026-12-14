@@ -21,3 +21,11 @@ func TestTeamProjectCheckoutScope(t *testing.T) {
 		t.Errorf("released task checkout returned %d", code)
 	}
 }
+
+func TestTeamProjectCheckoutColdCache(t *testing.T) {
+	repo := createNamedDaemonTestRepo(t, "project")
+	h := newRepoCheckoutHarness(t, true)
+	// Registration precedes the asynchronous clone. Checkout can win that race.
+	h.d.workspaces["ws-1"].taskRepoRefs = map[string]map[string]string{"task-1": {repo: ""}}
+	h.mustCheckout(t, repo, h.root)
+}
