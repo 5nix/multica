@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1349,12 +1350,13 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 	if err != nil {
 		return // no active run linked to this issue
 	}
-	autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
-	if err != nil {
+	if run.IssueCancellation != nil {
+		chain, err := s.loadDispatchChain(ctx, run)
+		if err == nil {
+			s.settleRecordedCancellation(ctx, run, chain)
+		}
 		return
 	}
-
-	wsID := util.UUIDToString(issue.WorkspaceID)
 
 	// Custom statuses only finalize terminal lifecycle (done/closed). Review
 	// completion remains exclusive to the fixed built-in key.
@@ -1393,6 +1395,13 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 			// settles the run; do not treat "not yet dispatched" as success.
 			return
 		}
+		autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
+		if err != nil {
+			return
+		}
+
+		wsID := util.UUIDToString(issue.WorkspaceID)
+
 		updatedRun, err := s.completeAutopilotRun(ctx, autopilotRunCompletion{
 			ID: run.ID,
 		})
@@ -1406,21 +1415,27 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 		s.captureAutopilotRunCompleted(autopilot, updatedRun)
 		s.publishRunDone(wsID, updatedRun, "completed")
 	case "cancelled":
-		reason := "issue " + issue.Status
-		updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
-			ID:            run.ID,
-			FailureReason: pgtype.Text{String: reason, Valid: true},
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return
-		}
-		if err != nil {
-			slog.Warn("failed to fail autopilot run", "run_id", util.UUIDToString(run.ID), "error", err)
-			return
-		}
-		s.captureAutopilotRunFailed(autopilot, updatedRun, updatedRun.Source, reason)
-		s.publishRunDone(wsID, updatedRun, "failed")
+		s.failLinkedRun(ctx, run, "issue "+issue.Status)
 	}
+}
+
+// The issue transaction records the first cancellation and the tasks that
+// had finished at that point. Only the final dispatch attempt counts, even
+// if a mention or the parent of a pending retry had already completed.
+func (s *AutopilotService) settleRecordedCancellation(ctx context.Context, run db.AutopilotRun, chain autopilotDispatchChain) {
+	var record struct {
+		Status   string        `json:"status"`
+		Finished []pgtype.UUID `json:"finished"`
+	}
+	if json.Unmarshal(run.IssueCancellation, &record) != nil || record.Status == "" {
+		slog.Warn("invalid automation cancellation record", "run_id", run.ID)
+		return
+	}
+	if last, ok := chain.last(); ok && !chain.active() && slices.Contains(record.Finished, last.ID) {
+		s.settleRunFromDispatchTask(ctx, run, last)
+		return
+	}
+	s.failLinkedRun(ctx, run, "issue "+record.Status)
 }
 
 // Pin the instructions without copying automation text into queue metadata.
@@ -1558,6 +1573,10 @@ func (s *AutopilotService) SyncRunFromLinkedIssueTask(ctx context.Context, task 
 	if !ok || latest.ID != task.ID || latest.Status != task.Status || chain.active() {
 		return
 	}
+	if run.IssueCancellation != nil {
+		s.settleRecordedCancellation(ctx, run, chain)
+		return
+	}
 	s.settleRunFromDispatchTask(ctx, run, latest)
 }
 
@@ -1571,24 +1590,27 @@ func (s *AutopilotService) settleRunFromDispatchTask(ctx context.Context, run db
 	if task.Status != "failed" {
 		return
 	}
+	s.failLinkedRun(ctx, run, taskFailureReasonForAutopilotRun(task))
+}
+
+func (s *AutopilotService) failLinkedRun(ctx context.Context, run db.AutopilotRun, reason string) {
 	autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
 	if err != nil {
 		return
 	}
 
-	reason := taskFailureReasonForAutopilotRun(task)
 	updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
-		ID:            run.ID,
-		FailureReason: pgtype.Text{String: reason, Valid: reason != ""},
+		ObservedCancellation: run.IssueCancellation != nil,
+		ID:                   run.ID,
+		FailureReason:        pgtype.Text{String: reason, Valid: reason != ""},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return
 	}
 	if err != nil {
-		slog.Warn("failed to fail autopilot run from linked issue task",
+		slog.Warn("could not record linked automation failure",
 			"run_id", util.UUIDToString(run.ID),
-			"issue_id", util.UUIDToString(task.IssueID),
-			"task_id", util.UUIDToString(task.ID),
+			"issue_id", util.UUIDToString(run.IssueID),
 			"error", err,
 		)
 		return
@@ -1606,7 +1628,8 @@ func (s *AutopilotService) completeRunFromLinkedIssueTask(ctx context.Context, r
 		return
 	}
 	updatedRun, err := s.completeAutopilotRun(ctx, autopilotRunCompletion{
-		ID: run.ID,
+		ObservedCancellation: run.IssueCancellation != nil,
+		ID:                   run.ID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return

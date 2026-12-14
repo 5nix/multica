@@ -138,7 +138,7 @@ func TestTeamProjectRunHandoff(t *testing.T) {
 }
 
 func TestTeamProjectRunDispatch(t *testing.T) {
-	for _, scenario := range []string{"assigned", "target failed", "transferred twice", "delivered before completion", "stopped retry", "concurrent delivery", "concurrent failure"} {
+	for _, scenario := range []string{"assigned", "target failed", "transferred twice", "cancel after transfer completed", "delivered before completion", "stopped retry", "concurrent delivery", "concurrent failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			f := newFallbackChat(t, true)
@@ -237,6 +237,17 @@ func TestTeamProjectRunDispatch(t *testing.T) {
 			}
 			if _, err := testHandler.TaskService.CompleteTask(ctx, parseUUID(current), completeResult(t, "reviewed"), "", "", "", false, "", ""); err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "cancel after transfer completed" {
+				check("issue_created")
+				dbfx.Exec(t, "UPDATE issue SET status='cancelled' WHERE id=$1", first.issue)
+				issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(first.issue))
+				if err != nil {
+					t.Fatal(err)
+				}
+				testHandler.AutopilotService.SyncRunFromIssue(ctx, issue)
+				check("completed")
+				syncTask(first.id)
 			}
 			if scenario == "concurrent delivery" {
 				syncConcurrentRunCallbacks(t, current)

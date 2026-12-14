@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -175,5 +177,128 @@ func TestAutopilotRecoveryIssueCancellation(t *testing.T) {
 				t.Fatalf("lost cancellation reason: %+v", got.FailureReason)
 			}
 		})
+	}
+}
+
+// Both listeners can miss the same outage. Later edits to the issue must
+// not change which event decided the run.
+func TestAutopilotRecoveryOutcomeOrder(t *testing.T) {
+	ctx := t.Context()
+	fx := dbfx.New(testPool, testWorkspaceID, testUserID)
+	for _, tc := range []struct {
+		name                      string
+		cancelFirst, reopen, live bool
+	}{
+		{"cancel_first", true, false, false},
+		{"completed_first", false, false, false},
+		{"cancel_then_reopen", true, true, false},
+		{"completion_listener", true, false, true},
+		{"cancellation_listener", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := dispatchCreateIssueAutopilot(t, "Offline cancellation")
+			runTaskWithBudget(t, f.queries, f.taskID, 1)
+			cancelIssue := func() {
+				fx.Exec(t, "UPDATE issue SET status='cancelled' WHERE id=$1", f.run.IssueID)
+				if tc.reopen {
+					fx.Exec(t, "UPDATE issue SET status='todo' WHERE id=$1", f.run.IssueID)
+				}
+				fx.Exec(t, "UPDATE issue SET title='Edited after cancellation',updated_at=clock_timestamp() WHERE id=$1", f.run.IssueID)
+			}
+			if tc.cancelFirst {
+				cancelIssue()
+			}
+			offline := service.NewTaskService(f.queries, testPool, nil, events.New())
+			task, err := offline.CompleteTask(ctx, f.taskID, []byte(`{"output":"finished"}`), "", "", "", false, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.cancelFirst {
+				cancelIssue()
+			}
+			requireRunStatus(t, f, "issue_created")
+			issue, err := f.queries.GetIssue(ctx, f.run.IssueID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.live {
+				if tc.cancelFirst {
+					f.autopilotSvc.SyncRunFromLinkedIssueTask(ctx, *task)
+				} else {
+					f.autopilotSvc.SyncRunFromIssue(ctx, issue)
+				}
+			} else {
+				var after pgtype.UUID
+				for {
+					after, err = f.autopilotSvc.ReconcileAutopilotRuns(ctx, after, 100)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !after.Valid {
+						break
+					}
+				}
+			}
+			want := "completed"
+			if tc.cancelFirst {
+				want = "failed"
+			}
+			before := requireRunStatus(t, f, want)
+			if tc.cancelFirst && before.FailureReason.String != "issue cancelled" {
+				t.Fatal("lost cancellation")
+			}
+			f.autopilotSvc.SyncRunFromLinkedIssueTask(ctx, *task)
+			f.autopilotSvc.SyncRunFromIssue(ctx, issue)
+			if after := requireRunStatus(t, f, want); after.CompletedAt != before.CompletedAt {
+				t.Fatal("settled twice")
+			}
+		})
+	}
+}
+
+// An outcome computed before the issue transaction committed must lose
+// the conditional update and leave settlement to a fresh reader.
+func TestAutopilotRecoveryStaleSettlement(t *testing.T) {
+	ctx := t.Context()
+	f := dispatchCreateIssueAutopilot(t, "Stale settlement")
+	runTaskWithBudget(t, f.queries, f.taskID, 1)
+	dbfx.New(testPool, testWorkspaceID, testUserID).Exec(t, "UPDATE issue SET status='cancelled' WHERE id=$1", f.run.IssueID)
+	_, err := f.queries.UpdateAutopilotRunTerminalWithQuota(ctx, db.UpdateAutopilotRunTerminalWithQuotaParams{
+		RunID: f.run.ID, TerminalStatus: "completed", Consume: true,
+	})
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("stale completion was not rejected: %v", err)
+	}
+	requireRunStatus(t, f, "issue_created")
+	issue, err := f.queries.GetIssue(ctx, f.run.IssueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.autopilotSvc.SyncRunFromIssue(ctx, issue)
+	got := requireRunStatus(t, f, "failed")
+	if got.FailureReason.String != "issue cancelled" || got.IssueCancellation != nil {
+		t.Fatal("cancellation did not settle cleanly")
+	}
+}
+
+func TestAutopilotRecoveryCancellationDuringRetry(t *testing.T) {
+	ctx := t.Context()
+	f := dispatchCreateIssueAutopilot(t, "Cancel during retry")
+	runTaskWithBudget(t, f.queries, f.taskID, 2)
+	if _, err := f.taskSvc.FailTask(ctx, f.taskID, "offline", "", "", "", "timeout", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var retry pgtype.UUID
+	if err := testPool.QueryRow(ctx, "SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1", f.taskID).Scan(&retry); err != nil {
+		t.Fatal(err)
+	}
+	runTaskWithBudget(t, f.queries, retry, 2)
+	dbfx.New(testPool, testWorkspaceID, testUserID).Exec(t, "UPDATE issue SET status='cancelled' WHERE id=$1", f.run.IssueID)
+	requireRunStatus(t, f, "issue_created")
+	if _, err := f.taskSvc.CompleteTask(ctx, retry, []byte(`{"output":"late"}`), "", "", "", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := requireRunStatus(t, f, "failed"); got.FailureReason.String != "issue cancelled" || got.IssueCancellation != nil {
+		t.Fatal("failed parent or late retry displaced cancellation")
 	}
 }

@@ -416,6 +416,7 @@ type AutopilotRun struct {
 	QuotaReservationID pgtype.UUID        `json:"quota_reservation_id"`
 	ReasonCode         pgtype.Text        `json:"reason_code"`
 	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
+	IssueCancellation  []byte             `json:"-"`
 }
 
 type AutopilotSubscriber struct {

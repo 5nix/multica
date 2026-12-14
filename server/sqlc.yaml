@@ -11,6 +11,8 @@ sql:
         emit_json_tags: true
         emit_empty_slices: true
         overrides:
+          - column: "autopilot_run.issue_cancellation"
+            go_struct_tag: 'json:"-"'
           - column: "issue_wakeup.condition"
             go_type: "encoding/json.RawMessage"
             nullable: true

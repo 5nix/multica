@@ -62,6 +62,10 @@ func (s *AutopilotService) reconcileAutopilotRun(ctx context.Context, row db.Lis
 	if err != nil {
 		return err
 	}
+	if run.IssueCancellation != nil {
+		s.settleRecordedCancellation(ctx, run, chain)
+		return nil
+	}
 	// The root may have failed before a retry or been cancelled by a
 	// transfer. Only the final linked attempt decides execution success.
 	if last, ok := chain.last(); ok && !chain.active() && (last.Status == "completed" || last.Status == "failed") {

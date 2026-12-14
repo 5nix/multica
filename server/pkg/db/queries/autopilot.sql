@@ -488,7 +488,7 @@ WHERE ar.status IN ('issue_created', 'running')
       AND t.status IN ('completed', 'failed', 'cancelled'))
     OR (i.origin_type = 'autopilot' AND i.origin_id = a.id AND (
       -- An issue cancellation ends the run even if its task is still active.
-      i.status = 'cancelled' OR EXISTS (
+      ar.issue_cancellation IS NOT NULL OR i.status = 'cancelled' OR EXISTS (
         SELECT 1 FROM issue_status st
         WHERE st.workspace_id = i.workspace_id AND st.key = i.status
           AND st.category = 'closed' AND NOT st.is_system
@@ -568,6 +568,7 @@ RETURNING *;
 WITH updated_run AS (
     UPDATE autopilot_run AS ar
     SET status = @terminal_status::text,
+        issue_cancellation = NULL,
         completed_at = now(),
         result = CASE
             WHEN @terminal_status::text = 'completed' THEN sqlc.narg('result')::jsonb
@@ -585,6 +586,9 @@ WITH updated_run AS (
       -- Issue delivery and task listeners can both observe an active run.
       -- Recheck under the row lock so only the winner can publish a result.
       AND ar.status IN ('pending', 'issue_created', 'running')
+      -- The first cancellation is immutable until settlement. A stale
+      -- listener must leave it for the next listener or recovery pass.
+      AND (ar.issue_cancellation IS NOT NULL) = @observed_cancellation::boolean
       AND (sqlc.narg('expected_task_id')::uuid IS NULL
            OR (ar.status = 'running' AND ar.task_id = sqlc.narg('expected_task_id')::uuid))
     RETURNING ar.*

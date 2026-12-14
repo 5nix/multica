@@ -454,36 +454,40 @@ func settleAutopilotQuota(ctx context.Context, q *db.Queries, reservationID pgty
 // that UpdateAutopilotRunTerminalWithQuota settles atomically with the run's
 // quota reservation.
 type autopilotRunCompletion struct {
-	ExpectedTaskID pgtype.UUID
-	ID             pgtype.UUID
-	Result         []byte
+	ObservedCancellation bool
+	ExpectedTaskID       pgtype.UUID
+	ID                   pgtype.UUID
+	Result               []byte
 }
 
 type autopilotRunFailure struct {
-	ExpectedTaskID pgtype.UUID
-	ID             pgtype.UUID
-	FailureReason  pgtype.Text
-	ReasonCode     pgtype.Text
+	ObservedCancellation bool
+	ExpectedTaskID       pgtype.UUID
+	ID                   pgtype.UUID
+	FailureReason        pgtype.Text
+	ReasonCode           pgtype.Text
 }
 
 func (s *AutopilotService) completeAutopilotRun(ctx context.Context, params autopilotRunCompletion) (db.AutopilotRun, error) {
 	row, err := s.Queries.UpdateAutopilotRunTerminalWithQuota(ctx, db.UpdateAutopilotRunTerminalWithQuotaParams{
-		ExpectedTaskID: params.ExpectedTaskID,
-		TerminalStatus: "completed",
-		Result:         params.Result,
-		RunID:          params.ID,
-		Consume:        true,
+		ObservedCancellation: params.ObservedCancellation,
+		ExpectedTaskID:       params.ExpectedTaskID,
+		TerminalStatus:       "completed",
+		Result:               params.Result,
+		RunID:                params.ID,
+		Consume:              true,
 	})
 	return autopilotRunFromTerminalRow(row), err
 }
 
 func (s *AutopilotService) failAutopilotRun(ctx context.Context, params autopilotRunFailure) (db.AutopilotRun, error) {
 	row, err := s.Queries.UpdateAutopilotRunTerminalWithQuota(ctx, db.UpdateAutopilotRunTerminalWithQuotaParams{
-		ExpectedTaskID: params.ExpectedTaskID,
-		TerminalStatus: "failed",
-		FailureReason:  params.FailureReason,
-		ReasonCode:     params.ReasonCode,
-		RunID:          params.ID,
+		ObservedCancellation: params.ObservedCancellation,
+		ExpectedTaskID:       params.ExpectedTaskID,
+		TerminalStatus:       "failed",
+		FailureReason:        params.FailureReason,
+		ReasonCode:           params.ReasonCode,
+		RunID:                params.ID,
 	})
 	return autopilotRunFromTerminalRow(row), err
 }
