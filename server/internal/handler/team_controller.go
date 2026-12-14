@@ -141,7 +141,7 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 	defer session.operation.Unlock()
 	// An operation may have finished before the caller withdrew an input.
 	// Retain the original consent for every input through the final decision.
-	if inputs.recheckRepositories() != nil {
+	if inputs.failedRead || inputs.recheckRepositories() != nil {
 		return teamfiles.ErrDenied
 	}
 	close(done)
@@ -152,32 +152,61 @@ func (h *Handler) controlPersonalRun(parent context.Context, c teammanaged.Claim
 	return inputs.complete()
 }
 
-// Choose the stamp before sending the INSERT. If its reply is lost, cleanup
-// can target only this invocation, never a concurrent or older controller.
+// Wait for the INSERT reply before sending COMMIT. An interrupted
+// statement can then be rolled back without racing a compensating DELETE.
 func (h *Handler) reserveController(ctx context.Context, slot db.ReservePersonalControllerParams) error {
-	for attempt := 0; attempt < 3; attempt++ {
-		stamp, err := h.Queries.ReservePersonalController(ctx, slot)
-		if err == nil && stamp == slot.Stamp {
-			return nil
-		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			return teamfiles.ErrDenied
-		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-			h.releaseController(ctx, slot)
-			return teamfiles.ErrDenied
-		}
-		// The admission trigger fails before inserting on stripe contention.
-		if attempt < 2 {
-			select {
-			case <-ctx.Done():
-				return teamfiles.ErrDenied
-			case <-time.After(time.Duration(attempt+1) * 10 * time.Millisecond):
-			}
-		}
+	tx, err := h.insertController(ctx, slot)
+	if err != nil {
+		return teamfiles.ErrDenied
+	}
+	if err := tx.Commit(ctx); err == nil {
+		return nil
+	}
+
+	// COMMIT itself may still be in flight. Probe the same unique key
+	// before compensating. A successful probe is never committed. Only
+	// a conflict can require cleanup, and only our stamp can be removed.
+	probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), personalCheckInterval)
+	defer cancel()
+	if tx, err := h.insertController(probe, slot); err == nil {
+		_ = tx.Rollback(probe)
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		h.releaseController(probe, slot)
 	}
 	return teamfiles.ErrDenied
+}
+
+// A successful call hands its open transaction to the caller.
+func (h *Handler) insertController(ctx context.Context, slot db.ReservePersonalControllerParams) (pgx.Tx, error) {
+	if h.TxStarter == nil {
+		return nil, teamfiles.ErrDenied
+	}
+	for attempt := 0; ; attempt++ {
+		tx, err := h.TxStarter.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		stamp, err := h.Queries.WithTx(tx).ReservePersonalController(ctx, slot)
+		if err == nil && stamp == slot.Stamp && ctx.Err() == nil {
+			return tx, nil
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), personalCheckInterval)
+		_ = tx.Rollback(cleanup)
+		cancel()
+		if err == nil {
+			return nil, teamfiles.ErrDenied
+		}
+		// Only the admission trigger's lock conflict is retryable.
+		var pgErr *pgconn.PgError
+		if attempt >= 2 || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 10 * time.Millisecond):
+		}
+	}
 }
 
 func (h *Handler) releaseController(parent context.Context, slot db.ReservePersonalControllerParams) bool {

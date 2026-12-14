@@ -21,6 +21,7 @@ type controllerFault struct {
 	fault    string
 	injected bool
 	cancel   context.CancelFunc
+	late     pgx.Tx
 }
 
 type interruptedStamp struct {
@@ -37,17 +38,54 @@ func (r interruptedStamp) Scan(_ ...any) error {
 	r.fault.cancel()
 	return context.Canceled
 }
+
+type controllerFaultTx struct {
+	pgx.Tx
+	f *controllerFault
+}
+
+func (f *controllerFault) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := testPool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &controllerFaultTx{Tx: tx, f: f}, nil
+}
+
+func (tx *controllerFaultTx) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	return tx.f.query(tx.Tx, ctx, query, args...)
+}
+
+func (tx *controllerFaultTx) Commit(ctx context.Context) error {
+	err := tx.Tx.Commit(ctx)
+	if err == nil && !tx.f.injected && tx.f.fault == "lost commit reply" {
+		tx.f.injected = true
+		tx.f.cancel()
+		return context.Canceled
+	}
+	return err
+}
+
 func (f *controllerFault) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	// Delay the visibility of an autocommit statement until compensation
+	// has already returned. An explicit transaction controls its own commit.
+	if !f.injected && f.late != nil && strings.Contains(query, "-- name: ReservePersonalController") {
+		return f.query(f.late, ctx, query, args...)
+	}
+	return f.query(f.DBTX, ctx, query, args...)
+}
+
+func (f *controllerFault) query(conn db.DBTX, ctx context.Context, query string, args ...any) pgx.Row {
 	if !f.injected && strings.Contains(query, "-- name: ReservePersonalController") {
 		switch f.fault {
-		case "lost acknowledgement":
-			return interruptedStamp{f.DBTX.QueryRow(ctx, query, args...), f}
+		case "lost acknowledgement", "late insert":
+			return interruptedStamp{conn.QueryRow(ctx, query, args...), f}
 		case "admission contention":
 			f.injected = true
 			return busyAdmission{}
 		}
 	}
-	return f.DBTX.QueryRow(ctx, query, args...)
+	return conn.QueryRow(ctx, query, args...)
 }
 
 type busyAdmission struct{}
@@ -62,16 +100,25 @@ func (f *controllerFault) Exec(ctx context.Context, query string, args ...any) (
 }
 
 func TestTeamControllerReservationFault(t *testing.T) {
-	for _, fault := range []string{"lost acknowledgement", "admission contention", "transient cleanup"} {
+	for _, fault := range []string{"lost acknowledgement", "late insert", "lost commit reply", "admission contention", "transient cleanup"} {
 		t.Run(fault, func(t *testing.T) {
 			x := newPersonalFixture(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			f := &controllerFault{DBTX: testPool, fault: fault, cancel: cancel}
 			h := testHandler
-			saved := h.Queries
+			if fault == "late insert" {
+				late, err := testPool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer late.Rollback(t.Context())
+				f.late = late
+			}
+			saved, starter := h.Queries, h.TxStarter
+			h.TxStarter = f
 			h.Queries = db.New(f)
-			defer func() { h.Queries = saved }()
+			defer func() { h.Queries, h.TxStarter = saved, starter }()
 			t.Cleanup(func() {
 				dbfx.Exec(t, "DELETE FROM team_personal_watch WHERE resource_id=$1 AND kind='controller'", x.claim.Task)
 			})
@@ -79,7 +126,12 @@ func TestTeamControllerReservationFault(t *testing.T) {
 			use := func(context.Context, *PersonalSession) error { calls++; return nil }
 			err := h.ControlPersonalRun(ctx, x.claim, 0, x.prove, use)
 			want := 1
-			if fault == "lost acknowledgement" {
+			if f.late != nil {
+				if err := f.late.Commit(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fault == "lost acknowledgement" || fault == "late insert" || fault == "lost commit reply" {
 				want = 0
 			}
 			if !f.injected || calls != want || (err == nil) != (want == 1) {
@@ -93,7 +145,7 @@ func TestTeamControllerReservationFault(t *testing.T) {
 }
 
 func TestTeamControllerResultConsent(t *testing.T) {
-	for _, change := range []string{"unchanged", "withdraw", "regrant", "delete"} {
+	for _, change := range []string{"unchanged", "withdraw", "regrant", "delete", "ignored after read", "ignored withdrawal"} {
 		t.Run(change, func(t *testing.T) {
 			x := newPersonalFixture(t)
 			h := testHandler
@@ -123,8 +175,17 @@ func TestTeamControllerResultConsent(t *testing.T) {
 				if err := s.WithResources(func(child context.Context, a PersonalResources) error {
 					b, err := a.ReadFile(child, file.ID)
 					read = string(b) == "input"
+					switch change {
+					case "ignored after read":
+						return errors.New("child exited after consuming input")
+					case "ignored withdrawal":
+						set(false)
+					}
 					return err
 				}); err != nil {
+					if strings.HasPrefix(change, "ignored ") {
+						return nil
+					}
 					t.Fatal(err)
 				}
 				switch change {

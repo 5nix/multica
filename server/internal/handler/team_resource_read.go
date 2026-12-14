@@ -16,10 +16,11 @@ type resourceRead struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	files   map[string]string
-	receipt *resourceRead
-	repos   map[repoChoice]*repoConsent
+	mu         sync.Mutex
+	files      map[string]string
+	receipt    *resourceRead
+	failedRead bool
+	repos      map[repoChoice]*repoConsent
 }
 
 // Called with the run lock. Cancellation interrupts the child, but admission
@@ -55,6 +56,17 @@ func (r *PersonalRun) withResources(parent context.Context, use func(context.Con
 	task := r.claim.Task
 	ctx, cancel := context.WithCancel(parent)
 	reader := &resourceRead{run: r, ctx: ctx, cancel: cancel, receipt: receipt}
+	// Even if the caller handles a tool error, bytes already handed to
+	// that tool make the session result unsafe without a valid receipt.
+	if receipt != nil {
+		defer func() {
+			reader.mu.Lock()
+			defer reader.mu.Unlock()
+			if reader.receipt != nil && (len(reader.files) != 0 || len(reader.repos) != 0) {
+				receipt.failedRead = true
+			}
+		}()
+	}
 	runs.mu.Lock()
 	if runs.active[task] != r || runs.readers[task] != nil {
 		runs.mu.Unlock()
@@ -146,6 +158,7 @@ func (a *resourceRead) complete() error {
 	// The session operation lock serializes receipt updates. Keep the
 	// first grant even if a later operation obtained a new one for the same ID.
 	if receipt := a.receipt; receipt != nil {
+		a.receipt = nil
 		for id := range a.files {
 			if _, seen := receipt.files[id]; !seen {
 				receipt.files[id] = r.files[id].consent
