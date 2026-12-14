@@ -798,12 +798,9 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient, userId?: string): voi
   // with no browser focus or online event to trigger the fallback refetch.
   qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
   // Per-issue caches are keyed without wsId, so the issueKeys.all(wsId)
-  // prefix above does not reach them. They rely entirely on WS events for
-  // freshness (staleTime: Infinity), so events missed while disconnected
-  // left them stale until a full reload — the inbox showed an agent's new
-  // comment while the issue timeline didn't (#3953). Inactive caches only
-  // get marked stale here and refetch on next mount; the one mounted issue
-  // refetches immediately, same as its own useWSReconnect already does.
+  // prefix above does not reach them (#3953). Invalidation alone reuses
+  // unfinished first reads, which can still contain pre-disconnect comments.
+  void qc.cancelQueries({ queryKey: issueKeys.timelineAll(), predicate: (q) => q.state.data === undefined || !q.isActive() });
   qc.invalidateQueries({ queryKey: issueKeys.timelineAll() });
   qc.invalidateQueries({ queryKey: issueKeys.subscribersAll() });
   qc.invalidateQueries({ queryKey: issueKeys.usageAll() });
@@ -1684,6 +1681,18 @@ export function useRealtimeSync(
         refetchType: "none",
       });
     };
+    // The view patches a loaded timeline in place. First reads and separate
+    // historical threads have no such patch, so replace their stale snapshots.
+    const refreshEditedDiscussion = (issueId: string) => {
+      const queryKey = issueKeys.timeline(issueId);
+      void qc.cancelQueries({ queryKey, predicate: (q) => q.state.data === undefined || !q.isActive() });
+      invalidateTimeline(issueId);
+      void qc.refetchQueries({
+        queryKey,
+        type: "active",
+        predicate: (q) => q.state.data === undefined || q.queryKey.length > queryKey.length || q.state.fetchStatus === "fetching",
+      });
+    };
     // The issue attachment list is the complete file inventory, labelled with
     // each file's comment. Only comment writes bind, rebind or delete comment
     // files; activity, reactions and resolutions leave it as it is.
@@ -1751,7 +1760,7 @@ export function useRealtimeSync(
       const payload = p as CommentUpdatedPayload;
       const { comment, issue_revision } = payload;
       if (!comment?.issue_id) return;
-      invalidateTimeline(comment.issue_id);
+      refreshEditedDiscussion(comment.issue_id);
       invalidateCommentFiles(comment.issue_id);
       const wsId = getCurrentWsId();
       if (wsId) {
@@ -1769,7 +1778,7 @@ export function useRealtimeSync(
       const payload = p as CommentDeletedPayload;
       const { issue_id, issue_revision } = payload;
       if (!issue_id) return;
-      invalidateTimeline(issue_id);
+      refreshEditedDiscussion(issue_id);
       invalidateCommentFiles(issue_id);
       const wsId = getCurrentWsId();
       if (wsId) {

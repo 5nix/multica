@@ -1,8 +1,8 @@
 /**
  * @vitest-environment jsdom
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { WSClient } from "../api/ws-client";
@@ -95,6 +95,75 @@ describe("useRealtimeSync — comment activity cache coherence", () => {
   afterEach(() => {
     qc.clear();
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ["timeline", "reconnect"],
+    ["thread", "reconnect"],
+    ["timeline", "comment:updated"],
+    ["thread", "comment:updated"],
+    ["timeline", "comment:deleted"],
+    ["thread", "comment:deleted"],
+  ] as const)("replaces an unfinished first %s load on %s", async (kind, event) => {
+    const { ws, handlers } = createRecordingWs();
+    const stores = createStores();
+    const queryKey = kind === "timeline" ? issueKeys.timeline("issue-1") : issueKeys.commentThread("issue-1", "reply");
+    const fresh = event === "comment:deleted" ? [] : ["new text"];
+    let release!: (data: string[]) => void;
+    const old = new Promise<string[]>((resolve) => { release = resolve; });
+    const read = vi.fn<() => Promise<string[]>>().mockReturnValueOnce(old).mockResolvedValue(fresh);
+    const { result } = renderHook(() => {
+      useRealtimeSync(ws, stores);
+      return useQuery({ queryKey, queryFn: read });
+    }, { wrapper: createWrapper(qc) });
+    expect(read).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      if (event === "reconnect") {
+        for (const [callback] of vi.mocked(ws.onReconnect).mock.calls) callback();
+      } else if (event === "comment:deleted") {
+        handlers[event]?.({ issue_id: "issue-1", comment_id: "reply" });
+      } else {
+        handlers[event]?.({ comment: { id: "reply", issue_id: "issue-1", content: "new text" } });
+      }
+      release(["old text"]);
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toEqual(fresh);
+  });
+
+  it("keeps an inactive thread stale if a pre-edit background read finishes late", async () => {
+    const { ws, handlers } = createRecordingWs();
+    const stores = createStores();
+    renderHook(() => useRealtimeSync(ws, stores), { wrapper: createWrapper(qc) });
+    const queryKey = issueKeys.commentThread("issue-1", "reply");
+    qc.setQueryData(queryKey, ["previous"]);
+    let release!: (data: string[]) => void;
+    const old = new Promise<string[]>((resolve) => { release = resolve; });
+    const pending = qc.prefetchQuery({ queryKey, queryFn: () => old });
+    handlers["comment:updated"]?.({ comment: { id: "reply", issue_id: "issue-1", content: "new" } });
+    release(["late"]);
+    await pending;
+    expect(qc.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryData(queryKey)).toEqual(["previous"]);
+  });
+
+  it("refreshes an open historical thread without reloading a settled timeline", async () => {
+    const { ws, handlers } = createRecordingWs();
+    const stores = createStores();
+    const timeline = vi.fn(async () => ["recent"]);
+    const thread = vi.fn(async () => ["changed"]);
+    const { result } = renderHook(() => {
+      useRealtimeSync(ws, stores);
+      useQuery({ queryKey: issueKeys.timeline("issue-1"), queryFn: timeline });
+      return useQuery({ queryKey: issueKeys.commentThread("issue-1", "reply"), queryFn: thread });
+    }, { wrapper: createWrapper(qc) });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    thread.mockResolvedValue([]);
+    act(() => handlers["comment:deleted"]?.({ issue_id: "issue-1", comment_id: "reply" }));
+    await waitFor(() => expect(result.current.data).toEqual([]));
+    expect(timeline).toHaveBeenCalledOnce();
   });
 
   it("invalidates the updated_at-sorted board but leaves the position board", () => {
