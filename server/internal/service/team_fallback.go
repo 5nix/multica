@@ -61,6 +61,9 @@ func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t d
 	if !s.fallbackEnabled(ctx) {
 		return errFallbackDenied
 	}
+	if f.InvocationRevoked {
+		return errProjectInvocationRevoked
+	}
 	ok, err := q.TeamTaskFallbackPermitted(ctx, db.TeamTaskFallbackPermittedParams{TaskID: t.ID, AgentID: t.AgentID, RuntimeID: t.RuntimeID})
 	if err != nil {
 		return err
@@ -507,6 +510,10 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 		if ctx.Err() != nil {
 			return
 		}
+		if p.InvocationRevoked {
+			invalid = append(invalid, p.TaskID)
+			continue
+		}
 		if unchanged[p.AgentID].matches(p) {
 			continue
 		}
@@ -590,6 +597,13 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 			s.notifyRuntimeMayHaveWork(changed.RuntimeID, util.UUIDToString(changed.ID))
 		}
 	}
+	s.RetireInvalidTeamFallback(ctx, invalid)
+}
+
+// RetireInvalidTeamFallback settles pending work outside the agent update
+// transaction. The committed revocation still blocks start and retry if a
+// queue row is busy. The next refresh or sweep repeats the conditional write.
+func (s *TaskService) RetireInvalidTeamFallback(ctx context.Context, invalid []pgtype.UUID) {
 	if len(invalid) > 0 {
 		failed, err := s.terminateTasksInTx(ctx, func(q *db.Queries) ([]db.AgentTaskQueue, error) {
 			return q.FailInvalidTeamFallback(ctx, db.FailInvalidTeamFallbackParams{Enabled: true, TaskIds: invalid, MaxPerTick: int32(len(invalid))})
@@ -665,7 +679,7 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	if err != nil {
 		return nil, err
 	}
-	if quick && quickWorkspace != util.UUIDToString(f.WorkspaceID) {
+	if f.InvocationRevoked || (quick && quickWorkspace != util.UUIDToString(f.WorkspaceID)) {
 		return nil, errFallbackDenied
 	}
 	// An offline runtime can mask a simultaneous access change at start.
@@ -916,6 +930,9 @@ func (s *TaskService) fallbackLaunchBlock(ctx context.Context, q *db.Queries, t 
 	f, targets, err := loadFallback(ctx, q, t)
 	if err != nil {
 		return "", err
+	}
+	if f.InvocationRevoked {
+		return "", errProjectInvocationRevoked
 	}
 	rt, err := q.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: t.RuntimeID, WorkspaceID: f.WorkspaceID})
 	if err != nil {

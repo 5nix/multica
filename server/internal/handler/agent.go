@@ -2879,9 +2879,29 @@ func (h *Handler) updateAgentWithFallback(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	// Publish the mode, complete target set and withdrawn project grants
+	// together, under the same agent lock used for enqueue and retry.
+	var revoked []pgtype.UUID
+	if replacePermissionTargets {
+		if err := replaceInvocationTargetsWithQueries(ctx, updateQueries, updated.ID, userUUID, resolvedPerm.targets); err != nil {
+			slog.Warn("update agent: persist invocation targets failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+			writeError(w, http.StatusInternalServerError, "failed to update invocation targets")
+			return
+		}
+		revoked, err = updateQueries.RevokeTeamProjectInvocations(ctx, db.RevokeTeamProjectInvocationsParams{
+			AgentID: updated.ID, WorkspaceID: updated.WorkspaceID,
+		})
+		if err != nil {
+			fallbackAccessError(w, err)
+			return
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		writeError(w, 500, "failed to commit agent update")
 		return
+	}
+	if len(revoked) > 0 && h.TaskService != nil {
+		h.TaskService.RetireInvalidTeamFallback(ctx, revoked)
 	}
 	if pendingMovedTo.Valid && h.TaskService != nil {
 		h.TaskService.NotifyRuntimeMayHaveWork(pendingMovedTo)
@@ -2903,16 +2923,6 @@ func (h *Handler) updateAgentWithFallback(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Invocation targets (MUL-3963): replace wholesale when the owner touched
-	// permission. Done after the row update so a permission_mode flip and its
-	// targets land together.
-	if replacePermissionTargets {
-		if err := h.replaceInvocationTargets(r.Context(), updated.ID, parseUUID(requestUserID(r)), resolvedPerm.targets); err != nil {
-			slog.Warn("update agent: persist invocation targets failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-			writeError(w, http.StatusInternalServerError, "failed to update invocation targets")
-			return
-		}
-	}
 	invocationAdmission.admitted(r.Context())
 
 	resp := h.agentToResponse(updated)

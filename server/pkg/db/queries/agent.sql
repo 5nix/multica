@@ -645,6 +645,11 @@ SELECT
 FROM agent_task_queue p
 LEFT JOIN agent a ON a.id = p.agent_id
 WHERE p.id = $1
+  -- The owner can revoke access while retry planning waits for the agent lock.
+  AND NOT EXISTS (
+      SELECT 1 FROM team_task_fallback f
+      WHERE f.task_id = p.id AND f.agent_id = p.agent_id AND f.invocation_revoked
+  )
   -- A queued follow-up reads this whole discussion. After the enqueue
   -- lock, yield to it instead of dispatching the same discussion twice.
   AND NOT EXISTS (

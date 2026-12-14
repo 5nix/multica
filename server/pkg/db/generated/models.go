@@ -2345,6 +2345,7 @@ type TeamTaskFallback struct {
 	QuotaWait           []byte             `json:"quota_wait"`
 	ReleaseProject      []byte             `json:"release_project"`
 	ProjectHandoff      []byte             `json:"project_handoff"`
+	InvocationRevoked   bool               `json:"invocation_revoked"`
 }
 
 type TeamTemplateReview struct {

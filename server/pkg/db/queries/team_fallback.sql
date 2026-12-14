@@ -4,6 +4,27 @@ SELECT * FROM team_agent_fallback WHERE workspace_id = $1 AND agent_id = $2;
 -- name: GetTeamTaskFallback :one
 SELECT * FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2;
 
+-- name: RevokeTeamProjectInvocations :many
+-- Run under the agent update lock after replacing its complete target set.
+-- A workspace-to-member change preserves uninterrupted access for that member.
+UPDATE team_task_fallback f
+SET invocation_revoked = true
+FROM agent_task_queue q JOIN agent a ON a.id = q.agent_id
+WHERE a.workspace_id = @workspace_id AND a.id = @agent_id
+  AND f.task_id = q.id AND f.agent_id = a.id AND f.workspace_id = a.workspace_id
+  AND q.status IN ('queued','deferred','dispatched','running','waiting_local_directory')
+  AND q.originator_user_id <> a.owner_id AND NOT f.invocation_revoked
+  AND (f.release_project IS NOT NULL OR f.project_handoff IS NOT NULL
+       OR COALESCE(q.context->>'chat_project_id',q.context->>'autopilot_project_id',q.context->>'project_id','') <> ''
+       OR EXISTS (SELECT 1 FROM issue i WHERE i.id=q.issue_id AND i.workspace_id=a.workspace_id AND i.project_id IS NOT NULL))
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_invocation_target target
+      WHERE target.agent_id = a.id AND a.permission_mode = 'public_to'
+        AND ((target.target_type='workspace' AND target.target_id=a.workspace_id)
+          OR (target.target_type='member' AND target.target_id=q.originator_user_id))
+  )
+RETURNING f.task_id;
+
 -- name: TeamTaskFallbackPermitted :one
 SELECT team_fallback_permits(@task_id::uuid, @agent_id::uuid, @runtime_id::uuid)::boolean AS allowed;
 
@@ -41,7 +62,7 @@ RETURNING q.*;
 -- Start with active queue rows. Healthy choices need no agent lock or
 -- transaction during an idle poll, including a poll from another candidate.
 SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
-       f.waiting, f.owner_id, f.version, f.row_index,
+       f.waiting, f.owner_id, f.version, f.row_index, f.invocation_revoked,
        (CASE WHEN f.waiting THEN f.candidates END)::jsonb AS wait_candidates,
        (CASE WHEN f.waiting THEN f.quota_wait END)::jsonb AS wait_quota,
        COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,
@@ -74,7 +95,8 @@ WITH victims AS (
     SELECT q.id FROM agent_task_queue q
     WHERE q.status IN ('queued','deferred') AND q.context ? 'team_fallback'
       AND (@sweep::boolean OR q.id = ANY(@task_ids::uuid[]))
-      AND (NOT @enabled::boolean OR NOT team_fallback_authorized(q.id,q.agent_id,q.runtime_id,false))
+      AND (NOT @enabled::boolean OR NOT team_fallback_authorized(q.id,q.agent_id,q.runtime_id,false)
+           OR EXISTS (SELECT 1 FROM team_task_fallback f WHERE f.task_id=q.id AND f.agent_id=q.agent_id AND f.invocation_revoked))
     ORDER BY q.created_at, q.id
     LIMIT @max_per_tick::int
     FOR UPDATE OF q SKIP LOCKED

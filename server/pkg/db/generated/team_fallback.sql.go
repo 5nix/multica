@@ -62,7 +62,8 @@ WITH victims AS (
     SELECT q.id FROM agent_task_queue q
     WHERE q.status IN ('queued','deferred') AND q.context ? 'team_fallback'
       AND ($1::boolean OR q.id = ANY($2::uuid[]))
-      AND (NOT $3::boolean OR NOT team_fallback_authorized(q.id,q.agent_id,q.runtime_id,false))
+      AND (NOT $3::boolean OR NOT team_fallback_authorized(q.id,q.agent_id,q.runtime_id,false)
+           OR EXISTS (SELECT 1 FROM team_task_fallback f WHERE f.task_id=q.id AND f.agent_id=q.agent_id AND f.invocation_revoked))
     ORDER BY q.created_at, q.id
     LIMIT $4::int
     FOR UPDATE OF q SKIP LOCKED
@@ -312,7 +313,7 @@ func (q *Queries) GetTeamFallbackConfig(ctx context.Context, arg GetTeamFallback
 }
 
 const getTeamTaskFallback = `-- name: GetTeamTaskFallback :one
-SELECT task_id, workspace_id, agent_id, owner_id, root_task_id, version, candidates, row_index, retries, waiting, reason, release_runtime_id, release_dispatched_at, quota_wait, release_project, project_handoff FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2
+SELECT task_id, workspace_id, agent_id, owner_id, root_task_id, version, candidates, row_index, retries, waiting, reason, release_runtime_id, release_dispatched_at, quota_wait, release_project, project_handoff, invocation_revoked FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2
 `
 
 type GetTeamTaskFallbackParams struct {
@@ -340,6 +341,7 @@ func (q *Queries) GetTeamTaskFallback(ctx context.Context, arg GetTeamTaskFallba
 		&i.QuotaWait,
 		&i.ReleaseProject,
 		&i.ProjectHandoff,
+		&i.InvocationRevoked,
 	)
 	return i, err
 }
@@ -489,7 +491,7 @@ func (q *Queries) LatestTeamFallbackChatTurn(ctx context.Context, arg LatestTeam
 
 const listTeamFallbackPending = `-- name: ListTeamFallbackPending :many
 SELECT f.task_id, f.agent_id, f.workspace_id, q.runtime_id,
-       f.waiting, f.owner_id, f.version, f.row_index,
+       f.waiting, f.owner_id, f.version, f.row_index, f.invocation_revoked,
        (CASE WHEN f.waiting THEN f.candidates END)::jsonb AS wait_candidates,
        (CASE WHEN f.waiting THEN f.quota_wait END)::jsonb AS wait_quota,
        COALESCE(f.candidates->f.row_index->>'provider','')::text AS provider,
@@ -516,22 +518,23 @@ type ListTeamFallbackPendingParams struct {
 }
 
 type ListTeamFallbackPendingRow struct {
-	TaskID         pgtype.UUID        `json:"task_id"`
-	AgentID        pgtype.UUID        `json:"agent_id"`
-	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
-	RuntimeID      pgtype.UUID        `json:"runtime_id"`
-	Waiting        bool               `json:"waiting"`
-	OwnerID        pgtype.UUID        `json:"owner_id"`
-	Version        int64              `json:"version"`
-	RowIndex       int32              `json:"row_index"`
-	WaitCandidates []byte             `json:"wait_candidates"`
-	WaitQuota      []byte             `json:"wait_quota"`
-	Provider       string             `json:"provider"`
-	Model          string             `json:"model"`
-	Permitted      bool               `json:"permitted"`
-	LoginExpired   bool               `json:"login_expired"`
-	Snapshot       []byte             `json:"snapshot"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	TaskID            pgtype.UUID        `json:"task_id"`
+	AgentID           pgtype.UUID        `json:"agent_id"`
+	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
+	RuntimeID         pgtype.UUID        `json:"runtime_id"`
+	Waiting           bool               `json:"waiting"`
+	OwnerID           pgtype.UUID        `json:"owner_id"`
+	Version           int64              `json:"version"`
+	RowIndex          int32              `json:"row_index"`
+	InvocationRevoked bool               `json:"invocation_revoked"`
+	WaitCandidates    []byte             `json:"wait_candidates"`
+	WaitQuota         []byte             `json:"wait_quota"`
+	Provider          string             `json:"provider"`
+	Model             string             `json:"model"`
+	Permitted         bool               `json:"permitted"`
+	LoginExpired      bool               `json:"login_expired"`
+	Snapshot          []byte             `json:"snapshot"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
 // Start with active queue rows. Healthy choices need no agent lock or
@@ -554,6 +557,7 @@ func (q *Queries) ListTeamFallbackPending(ctx context.Context, arg ListTeamFallb
 			&i.OwnerID,
 			&i.Version,
 			&i.RowIndex,
+			&i.InvocationRevoked,
 			&i.WaitCandidates,
 			&i.WaitQuota,
 			&i.Provider,
@@ -741,6 +745,53 @@ func (q *Queries) ReplaceTeamFallbackChatPointer(ctx context.Context, arg Replac
 		arg.AgentID,
 	)
 	return err
+}
+
+const revokeTeamProjectInvocations = `-- name: RevokeTeamProjectInvocations :many
+UPDATE team_task_fallback f
+SET invocation_revoked = true
+FROM agent_task_queue q JOIN agent a ON a.id = q.agent_id
+WHERE a.workspace_id = $1 AND a.id = $2
+  AND f.task_id = q.id AND f.agent_id = a.id AND f.workspace_id = a.workspace_id
+  AND q.status IN ('queued','deferred','dispatched','running','waiting_local_directory')
+  AND q.originator_user_id <> a.owner_id AND NOT f.invocation_revoked
+  AND (f.release_project IS NOT NULL OR f.project_handoff IS NOT NULL
+       OR COALESCE(q.context->>'chat_project_id',q.context->>'autopilot_project_id',q.context->>'project_id','') <> ''
+       OR EXISTS (SELECT 1 FROM issue i WHERE i.id=q.issue_id AND i.workspace_id=a.workspace_id AND i.project_id IS NOT NULL))
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_invocation_target target
+      WHERE target.agent_id = a.id AND a.permission_mode = 'public_to'
+        AND ((target.target_type='workspace' AND target.target_id=a.workspace_id)
+          OR (target.target_type='member' AND target.target_id=q.originator_user_id))
+  )
+RETURNING f.task_id
+`
+
+type RevokeTeamProjectInvocationsParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	AgentID     pgtype.UUID `json:"agent_id"`
+}
+
+// Run under the agent update lock after replacing its complete target set.
+// A workspace-to-member change preserves uninterrupted access for that member.
+func (q *Queries) RevokeTeamProjectInvocations(ctx context.Context, arg RevokeTeamProjectInvocationsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, revokeTeamProjectInvocations, arg.WorkspaceID, arg.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var task_id pgtype.UUID
+		if err := rows.Scan(&task_id); err != nil {
+			return nil, err
+		}
+		items = append(items, task_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setTeamFallbackReleaseGrant = `-- name: SetTeamFallbackReleaseGrant :execrows
