@@ -31,6 +31,8 @@ WITH base AS MATERIALIZED (
       -- MUL-8472: private projects the caller cannot see.
       -- A row without an issue counts as outside any project, which a guest's
       -- hidden set holds (projectaccess.NoProject), as ListInboxItems does.
+      AND (i.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+           OR quick_create_inbox_visible(i.workspace_id, i.recipient_id, i.details->>'task_id', sqlc.narg('hidden_project_ids')::uuid[]))
       AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(
           (SELECT hidden_issue.project_id FROM issue hidden_issue WHERE hidden_issue.id = i.issue_id),
           '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
@@ -147,6 +149,8 @@ WITH base AS MATERIALIZED (
       -- MUL-8472: private projects the caller cannot see.
       -- A row without an issue counts as outside any project, which a guest's
       -- hidden set holds (projectaccess.NoProject), as ListInboxItems does.
+      AND (i.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+           OR quick_create_inbox_visible(i.workspace_id, i.recipient_id, i.details->>'task_id', sqlc.narg('hidden_project_ids')::uuid[]))
       AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(
           (SELECT hidden_issue.project_id FROM issue hidden_issue WHERE hidden_issue.id = i.issue_id),
           '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))

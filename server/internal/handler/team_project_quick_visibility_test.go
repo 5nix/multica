@@ -1,0 +1,158 @@
+package handler
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/inbox"
+	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
+	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/pkg/agent"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
+
+func TestTeamProjectQuickCreateOutputRevocation(t *testing.T) {
+	f := newFallbackChat(t, true)
+	f.capabilities = "task-scoped-repos-v1"
+	user := uuidToString(f.member.UserID)
+	project := dbfx.Project(t, "Review drafts", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
+	addProjectMemberRow(t, project, testUserID)
+	addProjectMemberRow(t, project, user)
+	dbfx.Exec(t, "UPDATE agent_runtime SET metadata=jsonb_build_object('cli_version',$1::text) WHERE id IN ($2,$3)", agent.MinQuickCreateFieldsCLIVersion, f.primary.RuntimeID, f.backup.RuntimeID)
+	parentProject := dbfx.Project(t, "Parent drafts", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
+	addProjectMemberRow(t, parentProject, testUserID)
+	addProjectMemberRow(t, parentProject, user)
+	parent := dbfx.Issue(t, "Parent", testutil.Cols{"project_id": parentProject})
+	issue := dbfx.Issue(t, "Reference notes", testutil.Cols{"project_id": project})
+	const notes = "Synthetic project notes"
+	file := seedPreviewAttachment(t, useThumbnailTestStorage(t), "review/notes.txt", "notes.txt", "text/plain", []byte(notes))
+	dbfx.Exec(t, "UPDATE attachment SET issue_id=$2 WHERE id=$1", file, issue)
+	request := func(method, path string, body any) *http.Request {
+		r := newRequestAs(user, method, path, body)
+		return r.WithContext(middleware.SetMemberContext(r.Context(), testWorkspaceID, f.member))
+	}
+	dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE agent_id=$1", f.agent)
+	var accepted QuickCreateIssueResponse
+	create := request(http.MethodPost, "/api/issues/quick-create", QuickCreateIssueRequest{
+		AgentID: f.agent, ProjectID: project, Prompt: "Draft a follow-up from the notes", ParentIssueID: parent, AttachmentIDs: []string{file},
+	})
+	testutil.Call(t, testHandler.QuickCreateIssue, create).Want(http.StatusAccepted).JSON(&accepted)
+	id := accepted.TaskID
+	dbfx.Cleanup(t, "DELETE FROM task_message WHERE task_id=$1", id)
+	dbfx.Cleanup(t, "DELETE FROM inbox_item WHERE workspace_id=$1 AND recipient_id=$2 AND details->>'task_id'=$3", testWorkspaceID, user, id)
+	task := nativeFallbackTask{id: id}
+	claim := f.deliver(t, task, f.backup, true)
+	if claim.InitiatorID != user || claim.AccountableUserID != user || claim.ProjectID != project || claim.DispatchedAt == nil || len(claim.QuickCreateAttachmentIDs) != 1 || claim.QuickCreateAttachmentIDs[0] != file {
+		t.Fatal("backup did not receive the requester's project and attachment")
+	}
+	startGenerationTask(t, task, claim.RuntimeID, *claim.DispatchedAt)
+	const logLine = "Read synthetic project notes"
+	const output = "Draft rejected due to synthetic project finding"
+	report := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+id+"/messages", TaskMessageBatchRequest{Messages: []TaskMessageRequest{{Seq: 1, Type: "text", Content: logLine}}})
+	testutil.Call(t, testHandler.ReportTaskMessages, withURLParam(report, "taskId", id)).Want(http.StatusOK)
+	complete := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+id+"/complete", map[string]string{"output": output, "runtime_id": claim.RuntimeID, "dispatched_at": *claim.DispatchedAt})
+	testutil.Call(t, testHandler.CompleteTask, withURLParam(complete, "taskId", id)).Want(http.StatusOK)
+
+	var notification string
+	dbfx.QueryRow(t, `SELECT id FROM inbox_item WHERE workspace_id=$1 AND recipient_id=$2 AND details->>'task_id'=$3`, testWorkspaceID, user, id).Scan(&notification)
+	checkNotice := func(t *testing.T, visible bool) {
+		t.Helper()
+		bus := events.New()
+		published := false
+		bus.SubscribeAll(func(e events.Event) { published = true })
+		details, err := json.Marshal(map[string]string{"task_id": id, "original_prompt": "Draft a follow-up from the notes"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		notice, inserted, err := inbox.Deliver(t.Context(), testHandler.Queries, bus, inbox.Notification{Params: db.CreateInboxItemParams{
+			WorkspaceID: parseUUID(testWorkspaceID), RecipientType: "member", RecipientID: parseUUID(user), Type: "quick_create_unconfirmed", Severity: "action_required",
+			Title: "Check issue creation", ActorType: pgtype.Text{String: "agent", Valid: true}, ActorID: parseUUID(f.agent), Details: details,
+		}})
+		if err != nil || inserted != visible || published != visible {
+			t.Fatalf("delivery inserted=%v published=%v err=%v, want visible=%v", inserted, published, err, visible)
+		}
+		if inserted {
+			dbfx.Exec(t, "UPDATE inbox_item SET archived=true WHERE id=$1", notice.ID)
+		}
+	}
+	for _, phase := range []string{"member", "revoked", "parent revoked"} {
+		t.Run(phase, func(t *testing.T) {
+			revoked := phase != "member"
+			want := http.StatusOK
+			if revoked {
+				target := project
+				if phase == "parent revoked" {
+					addProjectMemberRow(t, project, user)
+					target = parentProject
+				}
+				remove := newRequest(http.MethodDelete, "/api/projects/"+target+"/members/"+user, nil)
+				testutil.Call(t, testHandler.RemoveProjectMember, withURLParams(remove, "id", target, "userId", user)).Want(http.StatusNoContent)
+				want = http.StatusNotFound
+			}
+			history := withURLParam(request(http.MethodGet, "/api/agents/"+f.agent+"/tasks", nil), "id", f.agent)
+			var runs []AgentTaskResponse
+			testutil.Call(t, testHandler.ListAgentTasks, history).Want(http.StatusOK).JSON(&runs)
+			if len(runs) != 1 || runs[0].ID != id || runs[0].Status != "completed" || runs[0].Restricted != revoked {
+				t.Error("unexpected run history for the backup task")
+			} else if revoked {
+				if runs[0].Result != nil {
+					t.Error("revoked requester can still read the result")
+				}
+			} else if result, ok := runs[0].Result.(map[string]any); !ok || result["output"] != output {
+				t.Error("missing backup output in history")
+			}
+			messages := withURLParam(request(http.MethodGet, "/api/tasks/"+id+"/messages", nil), "taskId", id)
+			transcript := testutil.Call(t, testHandler.ListTaskMessagesByUser, messages)
+			if transcript.Code != want || strings.Contains(transcript.Body.String(), logLine) == revoked {
+				t.Errorf("unexpected transcript visibility, HTTP %d", transcript.Code)
+			}
+			preview := withURLParam(request(http.MethodGet, "/api/attachments/"+file+"/content", nil), "id", file)
+			content := testutil.Call(t, testHandler.GetAttachmentContent, preview)
+			attachmentStatus := http.StatusOK
+			if phase == "revoked" {
+				attachmentStatus = http.StatusNotFound
+			}
+			if content.Code != attachmentStatus || strings.Contains(content.Body.String(), notes) != (attachmentStatus == http.StatusOK) {
+				t.Errorf("unexpected attachment visibility, HTTP %d", content.Code)
+			}
+			checkNotice(t, !revoked)
+			for _, read := range []http.HandlerFunc{testHandler.ListArchivedInbox, testHandler.ListArchivedInboxPage} {
+				page := testutil.Call(t, read, request(http.MethodGet, "/api/inbox/archived", nil)).Want(http.StatusOK)
+				if strings.Contains(page.Body.String(), id) == revoked {
+					t.Error("unexpected visibility of archived unconfirmed outcome")
+				}
+			}
+			var unread map[string]int
+			testutil.Call(t, testHandler.CountUnreadInbox, request(http.MethodGet, "/api/inbox/unread-count", nil)).Want(http.StatusOK).JSON(&unread)
+			expectedCount := 1
+			if revoked {
+				expectedCount = 0
+			}
+			if unread["count"] != expectedCount {
+				t.Errorf("unexpected unread count %d", unread["count"])
+			}
+			inbox := testutil.Call(t, testHandler.ListInbox, request(http.MethodGet, "/api/inbox", nil)).Want(http.StatusOK)
+			if revoked {
+				mark := withURLParam(request(http.MethodPut, "/api/inbox/"+notification+"/read", nil), "id", notification)
+				testutil.Call(t, testHandler.MarkInboxRead, mark).Want(http.StatusNotFound)
+				if strings.Contains(inbox.Body.String(), output) || strings.Contains(inbox.Body.String(), id) {
+					t.Error("revoked requester can still read project output in the inbox")
+				}
+				return
+			}
+			var items []InboxItemResponse
+			inbox.JSON(&items)
+			for _, item := range items {
+				if item.Type == "quick_create_failed" && item.RecipientID == user && item.IssueID == nil && strings.Contains(string(item.Details), id) && item.Body != nil && *item.Body == output {
+					return
+				}
+			}
+			t.Error("requester did not receive the failure reason for this task")
+		})
+	}
+}

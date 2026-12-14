@@ -207,6 +207,8 @@ WITH boundary AS MATERIALIZED (
       AND b.recipient_id = $3
       AND b.archived = false
       AND (b.snoozed_until IS NULL OR b.snoozed_until <= now())
+      AND (b.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+           OR quick_create_inbox_visible(b.workspace_id, b.recipient_id, b.details->>'task_id', $4::uuid[]))
       AND ($4::uuid[] IS NULL
            OR NOT (COALESCE(b_iss.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($4::uuid[])))
     ORDER BY GREATEST(b.created_at, b.returned_at) DESC, b.id DESC
@@ -220,6 +222,8 @@ WITH boundary AS MATERIALIZED (
       AND o.recipient_id = $3
       AND o.archived = false
       AND (o.snoozed_until IS NULL OR o.snoozed_until <= now())
+      AND (o.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+           OR quick_create_inbox_visible(o.workspace_id, o.recipient_id, o.details->>'task_id', $4::uuid[]))
       AND ($4::uuid[] IS NULL
            OR NOT (COALESCE(o_iss.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($4::uuid[])))
       AND (GREATEST(o.created_at, o.returned_at), o.id) < (boundary.shown_at, boundary.id)
@@ -329,6 +333,8 @@ WHERE i.workspace_id = $1
   AND (i.snoozed_until IS NULL OR i.snoozed_until <= now())
   -- MUL-8472: private projects the caller cannot see.
   -- A row without an issue counts as outside any project (see ListInboxItems).
+  AND (i.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+       OR quick_create_inbox_visible(i.workspace_id, i.recipient_id, i.details->>'task_id', $4::uuid[]))
   AND ($4::uuid[] IS NULL OR NOT (COALESCE(
       (SELECT hidden_issue.project_id FROM issue hidden_issue WHERE hidden_issue.id = i.issue_id),
       '00000000-0000-0000-0000-000000000000'::uuid) = ANY($4::uuid[])))
@@ -362,6 +368,8 @@ FROM (
     JOIN member m ON m.workspace_id = i.workspace_id AND m.user_id = i.recipient_id
         AND m.role IN ('owner', 'admin', 'member', 'guest')
     WHERE i.recipient_type = 'member'
+      AND (i.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+           OR quick_create_inbox_visible(i.workspace_id, i.recipient_id, i.details->>'task_id', NULL::uuid[]))
       AND i.recipient_id = $1
       AND i.archived = false
       -- MUL-9333: a snoozed issue does not count until it comes back.
@@ -451,6 +459,8 @@ WHERE (($2::text = 'member' AND EXISTS (
 )) OR ($2::text = 'agent' AND EXISTS (
     SELECT 1 FROM agent WHERE workspace_id = $1 AND id = $3
 )))
+AND ($4::text NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+     OR quick_create_inbox_visible($1, $3, $11::jsonb->>'task_id', NULL::uuid[]))
 AND NOT ($2::text = 'member' AND EXISTS (
     SELECT 1 FROM issue private_issue
     JOIN project private_project ON private_project.id = private_issue.project_id
@@ -566,6 +576,8 @@ func (q *Queries) DeleteInboxGroup(ctx context.Context, arg DeleteInboxGroupPara
 const getInboxItemInWorkspace = `-- name: GetInboxItemInWorkspace :one
 SELECT id, workspace_id, recipient_type, recipient_id, type, severity, issue_id, title, body, read, archived, created_at, actor_type, actor_id, details, section, snoozed_until, snoozed_at, returned_at FROM inbox_item
 WHERE id = $1 AND workspace_id = $2
+  AND (type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+       OR quick_create_inbox_visible(workspace_id, recipient_id, details->>'task_id', NULL::uuid[]))
 `
 
 type GetInboxItemInWorkspaceParams struct {
@@ -638,6 +650,8 @@ SELECT count(*) > 0 FROM (
     WHERE i.workspace_id = $1 AND i.recipient_type = $2 AND i.recipient_id = $3
       AND i.archived = false
       AND (i.snoozed_until IS NULL OR i.snoozed_until <= now())
+      AND (i.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+           OR quick_create_inbox_visible(i.workspace_id, i.recipient_id, i.details->>'task_id', $4::uuid[]))
       AND ($4::uuid[] IS NULL
            OR NOT (COALESCE(iss.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($4::uuid[])))
     ORDER BY GREATEST(i.created_at, i.returned_at) DESC, i.id DESC
@@ -728,6 +742,8 @@ WITH eligible_archived AS MATERIALIZED (
       -- MUL-8472: private projects the caller cannot see.
       -- A row without an issue counts as outside any project, which a guest's
       -- hidden set holds (projectaccess.NoProject), as ListInboxItems does.
+      AND (i.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+           OR quick_create_inbox_visible(i.workspace_id, i.recipient_id, i.details->>'task_id', $4::uuid[]))
       AND ($4::uuid[] IS NULL OR NOT (COALESCE(
           (SELECT hidden_issue.project_id FROM issue hidden_issue WHERE hidden_issue.id = i.issue_id),
           '00000000-0000-0000-0000-000000000000'::uuid) = ANY($4::uuid[])))
@@ -916,6 +932,8 @@ WHERE i.workspace_id = $1 AND i.recipient_type = $2 AND i.recipient_id = $3 AND 
   -- whose time has passed is listed again and keeps snoozed_until, which is
   -- how the client tells an issue that came back on its own.
   AND (i.snoozed_until IS NULL OR i.snoozed_until <= now())
+  AND (i.type NOT IN ('quick_create_failed', 'quick_create_unconfirmed')
+       OR quick_create_inbox_visible(i.workspace_id, i.recipient_id, i.details->>'task_id', $4::uuid[]))
   AND ($4::uuid[] IS NULL OR NOT (COALESCE(iss.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($4::uuid[])))
 ORDER BY GREATEST(i.created_at, i.returned_at) DESC, i.id DESC
 LIMIT $5

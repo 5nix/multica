@@ -258,7 +258,7 @@ func TestArchivedInboxNotificationAndIssueFilters(t *testing.T) {
 	mention := insert(&tracked, "mentioned", base)
 	change := insert(&tracked, "status_changed", base.Add(time.Minute))
 	comment := insert(&bare, "new_comment", base)
-	issueless := insert(nil, "quick_create_failed", base)
+	issueless := insert(nil, "system", base)
 
 	ids := func(query string) []string {
 		var page archivedInboxPageResponse
