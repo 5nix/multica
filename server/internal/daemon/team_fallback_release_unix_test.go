@@ -62,7 +62,7 @@ done
 	runDaemonTestGit(t, "-C", repo, "add", ".gitignore")
 	runDaemonTestGit(t, "-C", repo, "commit", "-m", "Ignore local settings")
 	ref := runDaemonTestGit(t, "-C", repo, "rev-parse", "HEAD")
-	work := &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{ProjectID: "89afcefd-bd2a-46b2-a8e6-c3bf813b77b5", ResourceID: "409118d9-6147-4511-aa81-a5dcb7e6600b", URL: repo, Ref: ref}}
+	initial := &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{ProjectID: "89afcefd-bd2a-46b2-a8e6-c3bf813b77b5", ResourceID: "409118d9-6147-4511-aa81-a5dcb7e6600b", URL: repo, Ref: ref}}
 	var sourceDir string
 	for _, tc := range []struct {
 		name   string
@@ -74,6 +74,8 @@ done
 		{"project untracked file", nil},
 		{"project start denied", nil},
 		{"project handoff", nil},
+		{"project default branch", nil},
+		{"project named branch", nil},
 		{"legacy", func(task *Task) { task.ExecutionReleaseSupported = false }},
 		{"unfenced start", func(task *Task) { task.StartClaimSupported = false }},
 		{"project", func(task *Task) { task.ProjectID = "project" }},
@@ -83,6 +85,14 @@ done
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			transfer := strings.HasPrefix(tc.name, "project ")
+			work := &protocol.ProjectHandoff{Checkout: initial.Checkout}
+			switch tc.name {
+			case "project default branch":
+				work.Checkout.Ref = ""
+			case "project named branch":
+				work.Checkout.Ref = "main"
+			}
+			handoff := tc.name == "project handoff" || strings.HasSuffix(tc.name, " branch")
 			executable := fake
 			if tc.name == "project direct write" || tc.name == "project untracked file" || tc.name == "project staged change" {
 				executable = filepath.Join(t.TempDir(), "traecli")
@@ -120,7 +130,7 @@ done
 						task.RuntimeID = "fde91a3f-0ef6-4bb6-969c-6cbb60d82074"
 					}
 					task.ProjectID = work.Checkout.ProjectID
-					task.Repos = []RepoData{{URL: repo, Ref: ref}}
+					task.Repos = []RepoData{{URL: repo, Ref: work.Checkout.Ref}}
 					resource, _ := json.Marshal(task.Repos[0])
 					task.ProjectResources = []ProjectResourceData{{ID: work.Checkout.ResourceID, ResourceType: "github_repo", ResourceRef: resource}}
 					task.ProjectHandoff = work
@@ -213,7 +223,7 @@ done
 				if result.WorkDir == "" || body["work_dir"] != result.WorkDir || body["no_tool_calls_started"] != true {
 					t.Fatalf("work dir = %q, failure report = %v", result.WorkDir, body)
 				}
-				if tc.mutate != nil || (transfer && tc.name != "project handoff") {
+				if tc.mutate != nil || (transfer && !handoff) {
 					if _, ok := body["execution_release"]; ok {
 						t.Fatalf("unexpected release: %v", body)
 					}
@@ -254,9 +264,55 @@ done
 				}
 			}
 			run(false)
-			if tc.name == "project handoff" {
+			if handoff {
 				run(true)
 			}
 		})
 	}
+}
+
+func TestTeamProjectBranchHistory(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	repo := createNamedDaemonTestRepo(t, "base")
+	git := func(args ...string) string {
+		t.Helper()
+		return runDaemonTestGit(t, append([]string{"-C", repo}, args...)...)
+	}
+	const remote = "refs/remotes/origin/main"
+	prior := git("rev-parse", "HEAD")
+	git("commit", "--allow-empty", "-m", "Start task")
+	start := git("rev-parse", "HEAD")
+	git("update-ref", remote, start)
+	grant := protocol.ProjectCheckout{ProjectID: "project", ResourceID: "resource", URL: repo, Ref: "main"}
+	bind := func(p protocol.ProjectCheckout, want bool) protocol.ProjectCheckout {
+		t.Helper()
+		got, err := repocache.PinProjectBranch(t.Context(), repo, repo, p)
+		if (err == nil) != want {
+			t.Fatalf("branch eligibility: got %v, want %v", err, want)
+		}
+		return got
+	}
+	pinned := bind(grant, true)
+	if !grant.Accepts(pinned) || pinned.Base() != start || grant.Pinned() {
+		t.Fatal("incorrect branch snapshot")
+	}
+	git("commit", "--allow-empty", "-m", "Next change")
+	next := git("rev-parse", "HEAD")
+	git("update-ref", remote, next)
+	updated := bind(grant, true)
+	if pinned.Accepts(updated) || updated.Accepts(pinned) {
+		t.Fatal("retry accepted a different base")
+	}
+	bind(pinned, false)
+	git("checkout", "--detach", start)
+	if bind(pinned, true) != pinned {
+		t.Fatal("changed snapshot during a fast-forward")
+	}
+	bind(grant, false)
+	git("update-ref", remote, prior)
+	bind(pinned, false)
+	git("update-ref", "-d", remote)
+	git("tag", "main", start)
+	bind(pinned, false)
 }

@@ -16,7 +16,7 @@ import (
 // A retry is tied to the original resource, not to whatever repository
 // happens to be attached when the next runtime asks for work.
 func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, workspace pgtype.UUID, expected protocol.ProjectCheckout) error {
-	if !expected.Pinned() || !t.IssueID.Valid {
+	if !expected.Grant() || !t.IssueID.Valid {
 		return errFallbackDenied
 	}
 	issue, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: t.IssueID, WorkspaceID: workspace})

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 func TestProjectResourceLifecycle(t *testing.T) {
@@ -1733,7 +1734,7 @@ func TestValidateGitRef(t *testing.T) {
 		"5e0b1cfa0a7d6a1a0f4b3f2e1d0c9b8a7f6e5d4c",
 		"release.2026.09",
 		"fix/MUL-7504-pin-ref",
-		strings.Repeat("a", gitRefMaxLength),
+		strings.Repeat("a", protocol.GitRefMaxLength),
 	}
 	bad := []string{
 		"my branch",   // space
@@ -1755,15 +1756,15 @@ func TestValidateGitRef(t *testing.T) {
 		"main.lock",
 		"feat.lock/thing",
 		"feat/.hidden",
-		strings.Repeat("a", gitRefMaxLength+1),
+		strings.Repeat("a", protocol.GitRefMaxLength+1),
 	}
 	for _, s := range good {
-		if err := validateGitRef(s); err != nil {
+		if err := protocol.ValidateGitRef(s); err != nil {
 			t.Errorf("validateGitRef(%q) = %v, want nil", s, err)
 		}
 	}
 	for _, s := range bad {
-		if err := validateGitRef(s); err == nil {
+		if err := protocol.ValidateGitRef(s); err == nil {
 			t.Errorf("validateGitRef(%q) = nil, want an error", s)
 		}
 	}

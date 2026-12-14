@@ -17,7 +17,7 @@ func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskRe
 	t.Helper()
 	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtime+"/tasks/claim", nil)
 	if supported {
-		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1")
+		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1")
 	}
 	var out struct {
 		Task *AgentTaskResponse `json:"task"`
@@ -26,21 +26,21 @@ func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskRe
 	return out.Task
 }
 
-func newProjectWork(t *testing.T) (nativeFallbackFixture, string, string, string) {
+func newProjectWork(t *testing.T) (nativeFallbackFixture, string, string, string, string) {
 	t.Helper()
 	f := newNativeFallback(t, true)
 	f.useTrae(t, &f.primary)
 	f.recoverPrimary(t)
 	project := dbfx.Project(t, "Project work")
-	base := linkBoardRepository(t, project)
+	base, bare := linkBoardOrigin(t, project)
 	issue := createIssueForTest(t, map[string]any{"title": "Continue work.txt", "status": "todo", "project_id": project, "assignee_type": "agent", "assignee_id": f.agent})
 	dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE issue_id=$1", issue.ID)
 	dbfx.Cleanup(t, "DELETE FROM task_token WHERE workspace_id=$1 AND agent_id=$2", testWorkspaceID, f.agent)
-	return f, project, base, issue.ID
+	return f, project, base, issue.ID, bare
 }
 
 func TestTeamProjectHandoff(t *testing.T) {
-	f, project, base, issueID := newProjectWork(t)
+	f, project, base, issueID, _ := newProjectWork(t)
 	var previous string
 	for attempt := 0; attempt <= 3; attempt++ {
 		row := f.primary
@@ -143,9 +143,12 @@ func TestTeamProjectHandoff(t *testing.T) {
 }
 
 func TestTeamProjectHandoffRefusal(t *testing.T) {
-	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "cancelled"} {
+	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
-			f, project, _, _ := newProjectWork(t)
+			f, project, base, _, _ := newProjectWork(t)
+			if scenario == "v2 branch successor" {
+				dbfx.Exec(t, "UPDATE project_resource SET resource_ref=jsonb_build_object('url',$2::text,'ref','main') WHERE project_id=$1", project, boardRepoURL)
+			}
 			got := claimProjectWork(t, f.primary.RuntimeID, scenario != "old client")
 			if got == nil {
 				t.Fatal("missing initial claim")
@@ -158,6 +161,9 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 			}
 			report := startTraeDisconnect(t, *got, testUserID)
 			report.ExecutionRelease.ProjectHandoff = got.ProjectHandoff
+			if scenario == "v2 branch successor" {
+				report.ExecutionRelease.ProjectHandoff.Checkout.Commit = base
+			}
 			if strings.HasSuffix(scenario, "successor") {
 				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "work.txt", BaseBlob: strings.Repeat("a", 40), Content: []byte("pending")}}
 			}
@@ -198,9 +204,13 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 				}
 				dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
 				var invalid *AgentTaskResponse
-				if scenario == "v1 successor" {
+				if scenario == "v1 successor" || scenario == "v2 branch successor" {
 					req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+f.primary.RuntimeID+"/tasks/claim", nil)
-					req.Header.Set("X-Client-Capabilities", "project-handoff-v1,task-scoped-repos-v1")
+					caps := "project-handoff-v1,task-scoped-repos-v1"
+					if scenario == "v2 branch successor" {
+						caps = "project-handoff-v2,task-scoped-repos-v1"
+					}
+					req.Header.Set("X-Client-Capabilities", caps)
 					var response struct {
 						Task *AgentTaskResponse `json:"task"`
 					}

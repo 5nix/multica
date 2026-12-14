@@ -11,19 +11,60 @@ import (
 )
 
 const DaemonCapabilityProjectHandoffV2 = "project-handoff-v2"
+const DaemonCapabilityProjectBranchV1 = "project-branch-v1"
 
-// ProjectCheckout identifies a single immutable project resource. A branch
-// name or an equivalent replacement resource cannot stand in for this grant.
+// Ref is the configured project resource. For a branch the first worker
+// binds it to the actual checkout commit before reporting any edits.
 type ProjectCheckout struct {
 	ProjectID  string `json:"project_id"`
 	ResourceID string `json:"resource_id"`
 	URL        string `json:"url"`
 	Ref        string `json:"ref"`
+	Commit     string `json:"commit,omitempty"`
+}
+
+func projectCommit(ref string) bool {
+	if len(ref) != 40 || ref != strings.ToLower(ref) {
+		return false
+	}
+	_, err := hex.DecodeString(ref)
+	return err == nil
+}
+
+func (p ProjectCheckout) Base() string {
+	if p.Commit != "" {
+		return p.Commit
+	}
+	return p.Ref
+}
+
+func (p ProjectCheckout) Grant() bool {
+	if p.ProjectID == "" || p.ResourceID == "" || p.URL == "" {
+		return false
+	}
+	if projectCommit(p.Ref) {
+		return p.Commit == ""
+	}
+	if p.Commit != "" && !projectCommit(p.Commit) {
+		return false
+	}
+	return p.Ref != "HEAD" && !strings.HasPrefix(p.Ref, "-") &&
+		!strings.HasPrefix(p.Ref, "refs/") && ValidateGitRef(p.Ref) == nil
 }
 
 func (p ProjectCheckout) Pinned() bool {
-	_, err := hex.DecodeString(p.Ref)
-	return len(p.Ref) == 40 && err == nil && p.Ref == strings.ToLower(p.Ref) && p.ProjectID != "" && p.ResourceID != "" && p.URL != ""
+	return p.Grant() && projectCommit(p.Base())
+}
+
+// A fresh grant may acquire a commit once. Retries must keep that commit.
+func (p ProjectCheckout) Accepts(bound ProjectCheckout) bool {
+	if !bound.Pinned() {
+		return false
+	}
+	if p.Commit == "" {
+		bound.Commit = ""
+	}
+	return p == bound
 }
 
 // Only previously tracked text files may cross the task boundary. Receivers

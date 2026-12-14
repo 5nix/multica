@@ -2774,13 +2774,17 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			return err
 		}
 		if len(route.ProjectHandoff) != 0 {
-			if !resp.projectHandoffCapable || !resp.taskScopedRepos {
+			var work protocol.ProjectHandoff
+			if json.Unmarshal(route.ProjectHandoff, &work) != nil || !work.Valid() {
+				return &service.ClaimDeliveryAuthzError{Reason: "error_team_project_handoff", Detail: "invalid project work"}
+			}
+			if !resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.Commit != "" && !resp.projectBranchCapable) {
 				return &service.ClaimDeliveryAuthzError{Reason: "error_project_worker_upgrade", Detail: "worker cannot receive pending edits at start"}
 			}
-			var work protocol.ProjectHandoff
-			if json.Unmarshal(route.ProjectHandoff, &work) != nil || !work.Valid() || work.Checkout != checkout || resp.PriorSessionID != "" || resp.PriorWorkDir != "" {
+			if !checkout.Accepts(work.Checkout) || resp.PriorSessionID != "" || resp.PriorWorkDir != "" {
 				return &service.ClaimDeliveryAuthzError{Reason: "error_team_project_handoff", Detail: "worker cannot restore the authorized project checkout"}
 			}
+			checkout = work.Checkout
 			resp.ProjectHandoffDigest = work.Digest()
 			resp.ProjectHandoff = &protocol.ProjectHandoff{Checkout: work.Checkout}
 		}
@@ -2789,7 +2793,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 		rt.Provider == "traecli" && !rt.ProfileID.Valid && !fallbackHasOverrides(agent) &&
 		task.IssueID.Valid && !task.RerunOfTaskID.Valid && !task.ChatSessionID.Valid && !task.AutopilotRunID.Valid &&
 		!task.DocID.Valid && !task.SquadID.Valid && !task.RuleVersionID.Valid && !task.ChannelContextRevision.Valid &&
-		(scratch || checkout.Pinned()) && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
+		(scratch || checkout.Pinned() || (resp.projectBranchCapable && checkout.Grant())) && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
 		len(resp.ConnectedApps)+len(resp.RemoteMCPConnections)+len(resp.PluginHookTools) == 0 &&
 		len(resp.Agent.CustomArgs)+len(resp.Agent.CustomEnv) == 0 && claimHasNoMCP(resp.Agent.McpConfig)
 	if resp.ExecutionReleaseSupported {
@@ -3423,6 +3427,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	resp = taskToResponse(*task, runtimeWorkspaceID)
 	resp.taskScopedRepos = requestHasClientCapability(r, protocol.DaemonCapabilityTaskScopedReposV1)
 	resp.projectHandoffCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectHandoffV2)
+	resp.projectBranchCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectBranchV1)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
 	// squad-leader signal (daemon/prompt.go:taskIsSquadLeader). Clear the row's
 	// attribution SquadID here so non-leader squad member runs are never promoted

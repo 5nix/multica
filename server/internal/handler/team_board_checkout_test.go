@@ -29,6 +29,12 @@ func boardGit(t *testing.T, dir string, args ...string) string {
 
 func linkBoardRepository(t *testing.T, project string) string {
 	t.Helper()
+	base, _ := linkBoardOrigin(t, project)
+	return base
+}
+
+func linkBoardOrigin(t *testing.T, project string) (string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -65,7 +71,7 @@ func linkBoardRepository(t *testing.T, project string) string {
 	})
 	testutil.Call(t, testHandler.CreateProjectResource, withURLParam(req, "id", project)).Want(http.StatusCreated)
 	dbfx.Cleanup(t, "DELETE FROM project_resource WHERE project_id=$1", project)
-	return base
+	return base, bare
 }
 
 func boardCheckout(t *testing.T, got AgentTaskResponse, base string) func() string {

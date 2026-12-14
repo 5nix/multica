@@ -18,6 +18,44 @@ import (
 
 var errProjectHandoff = errors.New("project work cannot be transferred safely")
 
+// PinProjectBranch checks the fresh checkout against the authorized
+// remote branch. A retry can follow a fast-forward but never a replacement
+// history or a tag that happens to have the same name.
+func PinProjectBranch(ctx context.Context, bare, dir string, p protocol.ProjectCheckout) (protocol.ProjectCheckout, error) {
+	if !p.Grant() || bare == "" {
+		return p, errProjectHandoff
+	}
+	remote := "refs/remotes/origin/" + p.Ref
+	if p.Ref == "" {
+		remote = getRemoteDefaultBranchContext(ctx, bare)
+		if !strings.HasPrefix(remote, "refs/remotes/origin/") {
+			return p, errProjectHandoff
+		}
+	} else if runGitContext(ctx, "check-ref-format", remote) != nil {
+		return p, errProjectHandoff
+	}
+	head, err := resolveCommitContext(ctx, dir, "HEAD")
+	if err != nil {
+		return p, errProjectHandoff
+	}
+	tip, err := resolveCommitContext(ctx, bare, remote)
+	if err != nil {
+		return p, errProjectHandoff
+	}
+	if p.Commit == "" {
+		if head != tip {
+			return p, errProjectHandoff
+		}
+		p.Commit = head
+	} else if head != p.Commit || runGitContext(ctx, "-C", bare, "merge-base", "--is-ancestor", head, tip) != nil {
+		return p, errProjectHandoff
+	}
+	if !p.Pinned() {
+		return p, errProjectHandoff
+	}
+	return p, nil
+}
+
 func openProjectCheckout(ctx context.Context, bare, dir string, p protocol.ProjectCheckout) (*os.Root, error) {
 	if !p.Pinned() || bare == "" || filepath.Base(dir) != repoNameFromURL(p.URL) {
 		return nil, errProjectHandoff
@@ -32,7 +70,7 @@ func openProjectCheckout(ctx context.Context, bare, dir string, p protocol.Proje
 		return nil, errProjectHandoff
 	}
 	head, err := runGitOutputContext(ctx, "-C", dir, "rev-parse", "HEAD")
-	if err != nil || strings.TrimSpace(string(head)) != p.Ref {
+	if err != nil || strings.TrimSpace(string(head)) != p.Base() {
 		return nil, errProjectHandoff
 	}
 	return os.OpenRoot(dir)
@@ -91,7 +129,7 @@ func CaptureProjectWork(ctx context.Context, bare, dir string, p protocol.Projec
 		if name == "" {
 			continue
 		}
-		edit, err := projectFile(ctx, root, bare, p.Ref, name)
+		edit, err := projectFile(ctx, root, bare, p.Base(), name)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +154,7 @@ func RestoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 	defer root.Close()
 	var pending []protocol.ProjectEdit
 	for _, edit := range h.Files {
-		old, err := projectFile(ctx, root, bare, h.Checkout.Ref, edit.Path)
+		old, err := projectFile(ctx, root, bare, h.Checkout.Base(), edit.Path)
 		if err != nil || old.BaseBlob != edit.BaseBlob {
 			return errProjectHandoff
 		}
@@ -168,7 +206,7 @@ func (e *ProjectEditor) Write(ctx context.Context, path string, content []byte) 
 	}
 	defer root.Close()
 	name := filepath.ToSlash(rel)
-	old, err := projectFile(ctx, root, e.bare, e.expected.Checkout.Ref, name)
+	old, err := projectFile(ctx, root, e.bare, e.expected.Checkout.Base(), name)
 	if err != nil {
 		return err
 	}
