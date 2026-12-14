@@ -1439,8 +1439,15 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 	// Failure events can arrive after the successor started or completed.
 	// Only the run's current attempt may settle its result and reservation.
 	run, err := s.Queries.GetAutopilotRun(ctx, task.AutopilotRunID)
-	if err != nil || (IsTeamFallbackTask(task) && (run.TaskID != task.ID || run.Status != "running")) {
+	if err != nil {
 		return
+	}
+	var expectedTaskID pgtype.UUID
+	if IsTeamFallbackTask(task) {
+		if run.TaskID != task.ID || run.Status != "running" {
+			return
+		}
+		expectedTaskID = task.ID
 	}
 
 	autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
@@ -1452,9 +1459,13 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 	switch task.Status {
 	case "completed":
 		updatedRun, err := s.completeAutopilotRun(ctx, autopilotRunCompletion{
-			ID:     run.ID,
-			Result: task.Result,
+			ExpectedTaskID: expectedTaskID,
+			ID:             run.ID,
+			Result:         task.Result,
 		})
+		if expectedTaskID.Valid && errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
 		if err != nil {
 			slog.Warn("failed to complete autopilot run from task", "run_id", util.UUIDToString(run.ID), "error", err)
 			return
@@ -1468,10 +1479,14 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 			code = pgtype.Text{String: string(dispatch.ReasonMemberCancelled), Valid: true}
 		}
 		updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
-			ID:            run.ID,
-			ReasonCode:    code,
-			FailureReason: pgtype.Text{String: reason, Valid: reason != ""},
+			ExpectedTaskID: expectedTaskID,
+			ID:             run.ID,
+			ReasonCode:     code,
+			FailureReason:  pgtype.Text{String: reason, Valid: reason != ""},
 		})
+		if expectedTaskID.Valid && errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
 		if err != nil {
 			slog.Warn("failed to fail autopilot run from task", "run_id", util.UUIDToString(run.ID), "error", err)
 			return

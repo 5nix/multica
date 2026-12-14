@@ -2,15 +2,19 @@ package handler
 
 import (
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 func TestTeamProjectRunHandoff(t *testing.T) {
-	for _, scenario := range []string{"retry", "preflight quota", "stop", "retired run", "instructions changed", "revoked", "unconfirmed release", "old worker"} {
+	for _, scenario := range []string{"retry", "preflight quota", "stop", "concurrent stop", "concurrent completion", "retired run", "instructions changed", "revoked", "unconfirmed release", "old worker"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFallbackChat(t, true)
 			f.useTrae(t, &f.primary)
@@ -80,12 +84,15 @@ func TestTeamProjectRunHandoff(t *testing.T) {
 			var child string
 			dbfx.QueryRow(t, `SELECT q.id FROM agent_task_queue q JOIN autopilot_run r ON r.id=q.autopilot_run_id
 				WHERE q.retry_of_task_id=$1 AND r.id=$2 AND r.task_id=q.id AND r.status='running' AND q.status='deferred' AND q.accountable_user_id=$3`, got.ID, first.run, user).Scan(&child)
-			if scenario == "stop" {
+			if scenario == "stop" || scenario == "concurrent stop" {
 				req := newRequest(http.MethodPost, "/cancel", nil)
 				var out CancelTaskByUserResponse
 				testutil.Call(t, testHandler.CancelTaskByUser, withChatTestWorkspaceCtx(t, withURLParam(req, "taskId", got.ID))).Want(http.StatusOK).JSON(&out)
 				if out.ID != child || out.Status != "cancelled" {
 					t.Fatal("old stop missed the retry")
+				}
+				if scenario == "concurrent stop" {
+					syncConcurrentRunCallbacks(t, child)
 				}
 				syncTask(child)
 				if dbfx.Count(t, "SELECT count(*) FROM autopilot_run WHERE id=$1 AND status='failed' AND reason_code='member_cancelled' AND task_id=$2", first.run, child) != 1 {
@@ -117,6 +124,15 @@ func TestTeamProjectRunHandoff(t *testing.T) {
 				want = http.StatusConflict
 			}
 			start([]string{"project-handoff-v2", "project-autopilot-v1"}, want)
+			if scenario == "concurrent completion" {
+				req := newOwnerDaemonRequest(http.MethodPost, "/complete", map[string]string{"runtime_id": next.RuntimeID, "dispatched_at": *next.DispatchedAt, "output": "done"})
+				testutil.Call(t, testHandler.CompleteTask, withURLParam(req, "taskId", child)).Want(http.StatusOK)
+				syncConcurrentRunCallbacks(t, child)
+				syncTask(first.id)
+				if dbfx.Count(t, "SELECT count(*) FROM autopilot_run WHERE id=$1 AND status='completed' AND task_id=$2", first.run, child) != 1 {
+					t.Fatal("expected a completed retry")
+				}
+			}
 		})
 	}
 }
@@ -222,5 +238,42 @@ func TestTeamProjectRunDispatch(t *testing.T) {
 			syncTask(current)
 			check("completed")
 		})
+	}
+}
+
+// Hold the run row until both listeners have read the same running attempt.
+// Only one terminal update may publish the outcome.
+func syncConcurrentRunCallbacks(t *testing.T, id string) {
+	t.Helper()
+	ctx := t.Context()
+	svc := *testHandler.AutopilotService
+	svc.Bus = events.New()
+	var published atomic.Int32
+	svc.Bus.Subscribe(protocol.EventAutopilotRunDone, func(events.Event) { published.Add(1) })
+	task, err := svc.Queries.GetAgentTask(ctx, parseUUID(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer tx.Rollback(ctx)
+	var holder int
+	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid() FROM autopilot_run WHERE id=$1 AND status='running' FOR UPDATE", task.AutopilotRunID).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		workers.Go(func() { svc.SyncRunFromTask(ctx, task) })
+		holder = waitForWaiterPIDBlockedBy(t, holder, 5*time.Second)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	workers.Wait()
+	if n := published.Load(); n != 1 {
+		t.Fatalf("published %d run outcomes, want one", n)
 	}
 }

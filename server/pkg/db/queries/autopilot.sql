@@ -545,6 +545,10 @@ WITH updated_run AS (
             ELSE ar.reason_code
         END
     WHERE ar.id = @run_id
+      -- Concurrent listeners can both read a running attempt before one
+      -- commits. Only the winning listener may settle and publish it.
+      AND (sqlc.narg('expected_task_id')::uuid IS NULL
+           OR (ar.status = 'running' AND ar.task_id = sqlc.narg('expected_task_id')::uuid))
     RETURNING ar.*
 ), locked_reservation AS MATERIALIZED (
     SELECT qr.*

@@ -454,18 +454,21 @@ func settleAutopilotQuota(ctx context.Context, q *db.Queries, reservationID pgty
 // that UpdateAutopilotRunTerminalWithQuota settles atomically with the run's
 // quota reservation.
 type autopilotRunCompletion struct {
-	ID     pgtype.UUID
-	Result []byte
+	ExpectedTaskID pgtype.UUID
+	ID             pgtype.UUID
+	Result         []byte
 }
 
 type autopilotRunFailure struct {
-	ID            pgtype.UUID
-	FailureReason pgtype.Text
-	ReasonCode    pgtype.Text
+	ExpectedTaskID pgtype.UUID
+	ID             pgtype.UUID
+	FailureReason  pgtype.Text
+	ReasonCode     pgtype.Text
 }
 
 func (s *AutopilotService) completeAutopilotRun(ctx context.Context, params autopilotRunCompletion) (db.AutopilotRun, error) {
 	row, err := s.Queries.UpdateAutopilotRunTerminalWithQuota(ctx, db.UpdateAutopilotRunTerminalWithQuotaParams{
+		ExpectedTaskID: params.ExpectedTaskID,
 		TerminalStatus: "completed",
 		Result:         params.Result,
 		RunID:          params.ID,
@@ -476,6 +479,7 @@ func (s *AutopilotService) completeAutopilotRun(ctx context.Context, params auto
 
 func (s *AutopilotService) failAutopilotRun(ctx context.Context, params autopilotRunFailure) (db.AutopilotRun, error) {
 	row, err := s.Queries.UpdateAutopilotRunTerminalWithQuota(ctx, db.UpdateAutopilotRunTerminalWithQuotaParams{
+		ExpectedTaskID: params.ExpectedTaskID,
 		TerminalStatus: "failed",
 		FailureReason:  params.FailureReason,
 		ReasonCode:     params.ReasonCode,

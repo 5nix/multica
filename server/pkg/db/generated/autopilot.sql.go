@@ -2645,6 +2645,10 @@ WITH updated_run AS (
             ELSE ar.reason_code
         END
     WHERE ar.id = $5
+      -- Concurrent listeners can both read a running attempt before one
+      -- commits. Only the winning listener may settle and publish it.
+      AND ($6::uuid IS NULL
+           OR (ar.status = 'running' AND ar.task_id = $6::uuid))
     RETURNING ar.id, ar.autopilot_id, ar.trigger_id, ar.source, ar.status, ar.issue_id, ar.task_id, ar.triggered_at, ar.completed_at, ar.failure_reason, ar.trigger_payload, ar.result, ar.created_at, ar.squad_id, ar.planned_at, ar.webhook_delivery_id, ar.quota_reservation_id, ar.reason_code, ar.idempotency_key
 ), locked_reservation AS MATERIALIZED (
     SELECT qr.id, qr.workspace_id, qr.period_start, qr.period_end, qr.policy_revision, qr.subscription_version, qr.source, qr.idempotency_key, qr.state, qr.created_at, qr.finalized_at
@@ -2654,7 +2658,7 @@ WITH updated_run AS (
     FOR UPDATE
 ), finalized_reservation AS (
     UPDATE autopilot_quota_reservation AS qr
-    SET state = CASE WHEN $6::boolean THEN 'consumed' ELSE 'released' END,
+    SET state = CASE WHEN $7::boolean THEN 'consumed' ELSE 'released' END,
         finalized_at = now()
     FROM locked_reservation AS locked
     WHERE qr.id = locked.id
@@ -2668,7 +2672,7 @@ WITH updated_run AS (
 ), settled_period AS (
     UPDATE autopilot_quota_period AS p
     SET reserved_count = reserved_count - 1,
-        used_count = used_count + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
+        used_count = used_count + CASE WHEN $7::boolean THEN 1 ELSE 0 END,
         updated_at = now()
     FROM finalized_reservation AS finalized
     WHERE p.workspace_id = finalized.workspace_id
@@ -2685,6 +2689,7 @@ type UpdateAutopilotRunTerminalWithQuotaParams struct {
 	FailureReason  pgtype.Text `json:"failure_reason"`
 	ReasonCode     pgtype.Text `json:"reason_code"`
 	RunID          pgtype.UUID `json:"run_id"`
+	ExpectedTaskID pgtype.UUID `json:"expected_task_id"`
 	Consume        bool        `json:"consume"`
 }
 
@@ -2725,6 +2730,7 @@ func (q *Queries) UpdateAutopilotRunTerminalWithQuota(ctx context.Context, arg U
 		arg.FailureReason,
 		arg.ReasonCode,
 		arg.RunID,
+		arg.ExpectedTaskID,
 		arg.Consume,
 	)
 	var i UpdateAutopilotRunTerminalWithQuotaRow
