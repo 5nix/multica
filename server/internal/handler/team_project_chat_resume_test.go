@@ -105,6 +105,16 @@ func TestTeamProjectChatResume(t *testing.T) {
 			if got == nil || got.ID != next.id || got.ProjectID != expected || got.ChatSkillMessage == nil || *got.ChatSkillMessage != "continue the review" {
 				t.Fatal("lost current turn or project")
 			}
+			switch scenario {
+			case "other runtime":
+				if !strings.HasPrefix(got.ChatMessage, "Verify the current checkout") || !strings.HasSuffix(got.ChatMessage, "continue the review") {
+					t.Fatal("cold project turn did not separate checkout guidance from current input")
+				}
+			case "detached", "removed", "legacy pointer":
+				if strings.Contains(got.ChatMessage, "Verify the current checkout") {
+					t.Fatal("unexpected checkout guidance without a repository or prior messages")
+				}
+			}
 			if scenario == "unchanged" || scenario == "native unchanged" || scenario == "rename" || strings.HasSuffix(scenario, "retained") {
 				if got.PriorSessionID != "first-session" || got.PriorWorkDir != "/tmp/first-work" || got.ChatMessage != "continue the review" {
 					t.Fatal("unchanged checkout lost its session")
