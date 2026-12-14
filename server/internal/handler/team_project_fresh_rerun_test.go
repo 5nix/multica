@@ -35,9 +35,23 @@ func TestTeamProjectFreshRerun(t *testing.T) {
 				f, project, base, issue, _ = newProjectWork(t)
 				dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND status='queued'`, issue, f.agent).Scan(&source)
 			}
-			dbfx.Exec(t, `UPDATE agent_task_queue SET status='completed',attempt=3,completed_at=now() WHERE id=$1`, source)
-			if !tc.noHistory {
-				dbfx.Exec(t, `UPDATE agent_task_queue SET session_id='old-session',work_dir='/tmp/old-work' WHERE id=$1`, source)
+			if tc.scratch {
+				dbfx.Exec(t, `UPDATE agent_task_queue SET status='completed',attempt=3,completed_at=now(),session_id='old-session',work_dir='/tmp/old-work' WHERE id=$1`, source)
+			} else {
+				// Capture the real checkout and dispatch generation of the selected run.
+				got := claimProjectWork(t, f.primary.RuntimeID, true)
+				if got == nil || got.ID != source || got.DispatchedAt == nil {
+					t.Fatal("missing source claim")
+				}
+				startGenerationTask(t, nativeFallbackTask{id: source, issue: issue}, got.RuntimeID, *got.DispatchedAt)
+				session, dir := "old-session", "/tmp/old-work"
+				if tc.noHistory {
+					session, dir = "", ""
+				}
+				if _, err := testHandler.TaskService.CompleteTask(t.Context(), parseUUID(source), completeResult(t, "First turn"), session, dir, "", false, "", ""); err != nil {
+					t.Fatal(err)
+				}
+				dbfx.Exec(t, "UPDATE agent_task_queue SET attempt=3 WHERE id=$1", source)
 			}
 			req := withURLParam(newRequest(http.MethodPost, "/api/tasks/"+source+"/rerun", map[string]bool{"fresh": tc.fresh}), "taskId", source)
 			handler := testHandler.RerunTaskByUser

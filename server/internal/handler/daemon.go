@@ -3315,10 +3315,10 @@ func chatSessionResumeFallbackNeeded(priorSessionID, priorWorkDir string) bool {
 
 // Explicit reruns may select older attempts. A recorded checkout must
 // still match, and a custom command cannot inherit an unbound directory.
-func matchesBoardCheckout(resp *AgentTaskResponse, raw []byte) bool {
+func matchesBoardCheckout(resp *AgentTaskResponse, raw []byte, routedProject bool) bool {
 	previous, ok := decodeIssueStateSnapshot(raw)
 	if previous.BoardCheckout == "" {
-		return resp.projectLaunch == ""
+		return !routedProject && resp.projectLaunch == ""
 	}
 	return ok && previous.BoardCheckout == boardCheckoutDigest(resp)
 }
@@ -3327,7 +3327,7 @@ func matchesBoardCheckout(resp *AgentTaskResponse, raw []byte) bool {
 // The ordinary session lookup can skip an intervening sessionless turn.
 func (h *Handler) canContinueBoardTurn(ctx context.Context, task *db.AgentTaskQueue, issue db.Issue, fallback bool, resp *AgentTaskResponse, prior db.GetLastTaskSessionRow) bool {
 	if !fallback && !prior.Routed {
-		return matchesBoardCheckout(resp, prior.IssueSnapshot)
+		return matchesBoardCheckout(resp, prior.IssueSnapshot, false)
 	}
 	previous, ok := decodeIssueStateSnapshot(prior.IssueSnapshot)
 	if !issue.ProjectID.Valid && previous.BoardCheckout == "" {
@@ -3337,11 +3337,24 @@ func (h *Handler) canContinueBoardTurn(ctx context.Context, task *db.AgentTaskQu
 		prior.SessionID.String == "" || prior.WorkDir.String == "" || previous.BoardCheckout != boardCheckoutDigest(resp) {
 		return false
 	}
-	latest, err := h.Queries.IsLatestTeamBoardTurn(ctx, db.IsLatestTeamBoardTurnParams{
-		AgentID: task.AgentID, WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Candidate: prior.ID,
+	return h.boardTurnAllowed(ctx, task, issue, prior.ID)
+}
+
+func (h *Handler) canRerunBoardTurn(ctx context.Context, task *db.AgentTaskQueue, issue db.Issue, fallback bool, resp *AgentTaskResponse, src db.AgentTaskQueue) bool {
+	routedProject := issue.ProjectID.Valid && (fallback || service.IsTeamFallbackTask(src))
+	if !rerunSourceMatchesTaskScope(*task, src) || !matchesBoardCheckout(resp, src.IssueSnapshot, routedProject) {
+		return false
+	}
+	return !routedProject || (src.RuntimeID == task.RuntimeID && h.boardTurnAllowed(ctx, task, issue, src.ID))
+}
+
+func (h *Handler) boardTurnAllowed(ctx context.Context, task *db.AgentTaskQueue, issue db.Issue, candidate pgtype.UUID) bool {
+	allowed, err := h.Queries.CanReuseTeamBoardTurn(ctx, db.CanReuseTeamBoardTurnParams{
+		AgentID: task.AgentID, WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Candidate: candidate,
 		ProjectID: issue.ProjectID, Requester: task.OriginatorUserID,
+		ExplicitSource: task.RerunOfTaskID.Valid && task.RerunOfTaskID == candidate,
 	})
-	return err == nil && latest
+	return err == nil && allowed
 }
 
 // GetLastChatTaskSession skips unsafe and sessionless turns. Even a healthy
@@ -4272,7 +4285,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// session — reuse is best-effort, never a silent swap onto a stale
 			// directory. Native tasks can reuse a directory across runtimes (a shared
 			// mount may still resolve it). Fallback paths stay runtime-local.
-			if src, err := h.Queries.GetAgentTask(r.Context(), task.RerunOfTaskID); err == nil && rerunSourceMatchesTaskScope(*task, src) && matchesBoardCheckout(&resp, src.IssueSnapshot) {
+			if src, err := h.Queries.GetAgentTask(r.Context(), task.RerunOfTaskID); err == nil && h.canRerunBoardTurn(r.Context(), task, issue, fallback, &resp, src) {
 				if src.WorkDir.Valid && reuseIssueDir(src.RuntimeID, service.IsTeamFallbackTask(src)) {
 					resp.PriorWorkDir = src.WorkDir.String
 				}

@@ -221,13 +221,15 @@ SELECT EXISTS (
       AND m.role IN ('owner', 'admin', 'member')
 );
 
--- name: IsLatestTeamBoardTurn :one
--- A completed turn without a session must still displace older checkouts.
--- Never search past a more recent attempt that actually ran.
-WITH latest AS (
+-- name: CanReuseTeamBoardTurn :one
+-- A follow-up needs the latest completed turn, even when an intervening
+-- attempt had no session. A manual rerun may select an older terminal
+-- attempt, but it must meet the same ownership and membership checks.
+WITH selected AS (
     SELECT q.id, q.status, q.dispatched_at, q.originator_user_id
     FROM agent_task_queue q
     WHERE q.agent_id = @agent_id AND q.issue_id = @issue_id
+      AND (NOT @explicit_source::boolean OR q.id = @candidate)
       AND q.status IN ('completed','failed','cancelled')
       AND (q.started_at IS NOT NULL OR q.status = 'completed')
       AND COALESCE(q.context->>'type','') <> 'triage'
@@ -235,10 +237,11 @@ WITH latest AS (
     LIMIT 1
 )
 SELECT EXISTS (
-    SELECT 1 FROM latest t
+    SELECT 1 FROM selected t
     JOIN team_task_fallback f ON f.task_id=t.id AND f.agent_id = @agent_id AND f.workspace_id = @workspace_id
     JOIN agent a ON a.id=f.agent_id AND a.workspace_id=f.workspace_id AND a.owner_id=f.owner_id
-    WHERE f.task_id = @candidate AND t.status='completed' AND t.dispatched_at IS NOT NULL AND NOT f.invocation_revoked
+    WHERE f.task_id = @candidate AND (@explicit_source::boolean OR t.status='completed')
+      AND t.dispatched_at IS NOT NULL AND NOT f.invocation_revoked
       AND NOT EXISTS (
           SELECT 1 FROM member m
           LEFT JOIN project_member pm ON pm.user_id=m.user_id AND pm.workspace_id=m.workspace_id AND pm.project_id = @project_id

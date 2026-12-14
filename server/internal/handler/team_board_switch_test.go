@@ -44,6 +44,10 @@ func TestTeamBoardTurnSwitch(t *testing.T) {
 		{name: "profile args"},
 		{name: "profile rerun"},
 		{name: "profile rerun unchanged"},
+		{name: "rerun after rejoin"},
+		{name: "rerun after checkout change"},
+		{name: "rerun selected older attempt"},
+		{name: "rerun without snapshot"},
 		{name: "profile rename"},
 		{name: "same machine different provider", recoverPrimary: true, primarySession: "other-provider"},
 		{name: "checkout changed"},
@@ -106,9 +110,25 @@ func TestTeamBoardTurnSwitch(t *testing.T) {
 			const backupSession, backupDir = "backup-session", "/tmp/backup-board"
 			first := claim("Review the draft", f.backup.RuntimeID, "", "")
 			complete(first, backupSession, backupDir)
-			if tc.name == "profile rerun" || tc.name == "profile rerun unchanged" {
+			switch tc.name {
+			case "profile rerun", "profile rerun unchanged", "rerun after rejoin", "rerun selected older attempt", "rerun after checkout change", "rerun without snapshot":
 				session, dir := backupSession, backupDir
-				if tc.name == "profile rerun" {
+				switch tc.name {
+				case "rerun after rejoin":
+					dbfx.Exec(t, "DELETE FROM project_member WHERE project_id=$1 AND user_id=$2", project, testUserID)
+					addProjectMemberRow(t, project, testUserID)
+					session, dir = "", ""
+				case "rerun after checkout change":
+					base = "main"
+					dbfx.Exec(t, `UPDATE project_resource SET resource_ref=resource_ref || '{"ref":"main"}'::jsonb WHERE project_id=$1`, project)
+					session, dir = "", ""
+				case "rerun without snapshot":
+					dbfx.Exec(t, "UPDATE agent_task_queue SET issue_snapshot=NULL WHERE id=$1", first.ID)
+					session, dir = "", ""
+				case "rerun selected older attempt":
+					next := claim("Another round", f.backup.RuntimeID, backupSession, backupDir)
+					complete(next, "newer-session", "/tmp/newer-work")
+				case "profile rerun":
 					updateTurnProfile(t, profile, "profile command")
 					session, dir = "", ""
 				}
@@ -117,7 +137,7 @@ func TestTeamBoardTurnSwitch(t *testing.T) {
 				testutil.Call(t, testHandler.RerunTaskByUser, withChatTestWorkspaceCtx(t, req)).Want(http.StatusAccepted).JSON(&result)
 				got := claimProjectWork(t, f.backup.RuntimeID, true)
 				if got == nil || got.ID != result.ID || got.PriorSessionID != session || got.PriorWorkDir != dir {
-					t.Fatal("wrong project profile on explicit rerun")
+					t.Fatal("wrong project session or directory on explicit rerun")
 				}
 				return
 			}
