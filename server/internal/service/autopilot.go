@@ -1463,8 +1463,13 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 		s.publishRunDone(wsID, updatedRun, "completed")
 	case "failed", "cancelled":
 		reason := taskFailureReasonForAutopilotRun(task)
+		var code pgtype.Text
+		if task.Status == "cancelled" && task.CancelledByType.Valid && task.CancelledByType.String == "member" && task.CancelledByID.Valid {
+			code = pgtype.Text{String: string(dispatch.ReasonMemberCancelled), Valid: true}
+		}
 		updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
 			ID:            run.ID,
+			ReasonCode:    code,
 			FailureReason: pgtype.Text{String: reason, Valid: reason != ""},
 		})
 		if err != nil {

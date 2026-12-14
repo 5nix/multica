@@ -165,6 +165,8 @@ Ordem de inferência de evento e ação:
 
 O histórico de execuções mostra a origem do gatilho, o horário, o status, a tarefa ou execução vinculada e o motivo de uma falha ou execução ignorada. Gatilhos de webhook mantêm ainda registros de entrega separados, incluindo o evento interpretado, a resposta, informações de deduplicação e o motivo da falha.
 
+Quando um membro interrompe uma execução no modo **Somente executar**, o histórico e o log exibem **Cancelada**. A API continua retornando `failed` com o código `member_cancelled`. A execução conta como falha no cálculo da taxa usada para a pausa automática.
+
 Uma entrega de webhook totalmente processada pode ser reproduzida (replay) a partir da tela de detalhes dela. Uma reprodução cria uma nova entrega e execução sem reescrever o registro original; entregas que falharam na verificação de assinatura ou que ainda estão na fila não podem ser reproduzidas, e reproduções não participam da deduplicação.
 
 ## Falhas, pausa e exclusão

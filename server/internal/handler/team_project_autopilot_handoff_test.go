@@ -88,8 +88,8 @@ func TestTeamProjectRunHandoff(t *testing.T) {
 					t.Fatal("old stop missed the retry")
 				}
 				syncTask(child)
-				if dbfx.Count(t, "SELECT count(*) FROM autopilot_run WHERE id=$1 AND status='failed' AND task_id=$2", first.run, child) != 1 {
-					t.Fatal("stopped automation still running")
+				if dbfx.Count(t, "SELECT count(*) FROM autopilot_run WHERE id=$1 AND status='failed' AND reason_code='member_cancelled' AND task_id=$2", first.run, child) != 1 {
+					t.Fatal("expected a settled run with a member stop reason")
 				}
 				return
 			}

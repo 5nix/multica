@@ -165,6 +165,8 @@ Ordre de déduction de l'événement et de l'action :
 
 L'historique des exécutions affiche la source du déclenchement, l'heure, le statut, la tâche ou l'exécution liée, et la raison d'un échec ou d'une exécution ignorée. Les déclencheurs webhook conservent en plus des enregistrements de livraison distincts, avec l'événement analysé, la réponse, les informations de déduplication et la raison de l'échec.
 
+Lorsqu’un membre arrête une exécution en mode **Exécution seule**, l’historique et le journal indiquent **Annulée**. L’API renvoie toujours `failed` avec le code `member_cancelled`. Cette exécution compte dans le taux d’échec utilisé pour la mise en pause automatique.
+
 Une livraison de webhook entièrement traitée peut être rejouée depuis sa vue détaillée. Un rejeu crée une nouvelle livraison et une nouvelle exécution sans réécrire l'enregistrement d'origine ; les livraisons dont la vérification de signature a échoué ou qui sont encore en file d'attente ne peuvent pas être rejouées, et les rejeux ne participent pas à la déduplication.
 
 ## Échecs, mise en pause et suppression

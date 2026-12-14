@@ -66,7 +66,7 @@ vi.mock("./autopilot-dialog", () => ({
 vi.mock("./edit-schedule-trigger-dialog", () => ({ EditScheduleTriggerDialog: () => null }));
 vi.mock("./webhook-deliveries-section", () => ({ WebhookDeliveriesSection: () => null }));
 vi.mock("../../common/actor-avatar", () => ({ ActorAvatar: () => null }));
-vi.mock("../../common/task-transcript", () => ({ TranscriptButton: () => null }));
+vi.mock("../../common/task-transcript", () => ({ TranscriptButton: ({ task }: { task: { status: string } }) => <span data-testid="transcript-status">{task.status}</span> }));
 vi.mock("../../search/register-context", () => ({ useRegisterCommandBarContext: () => {} }));
 vi.mock("../../editor", () => ({
   ReadonlyContent: ({ content }: { content: string }) => <div>{content}</div>,
@@ -231,6 +231,22 @@ describe("AutopilotDetailPage", () => {
     expect(await within(history).findByText("2")).toBeVisible();
     expect(within(history).getByRole("link", { name: /Issue linked/ })).toHaveAttribute("href", "/ws/issues/issue-24");
     expect(within(history).getByText("Runtime is offline")).toHaveClass("text-destructive");
+  });
+
+  it("distinguishes a stopped run from a failure with the same message", async () => {
+    detail.autopilot = makeAutopilot({ execution_mode: "run_only" });
+    runs = [
+      run({ id: "r1", status: "failed", task_id: "task-1", reason_code: "member_cancelled", failure_reason: "task cancelled" }),
+      run({ id: "r2", status: "failed", task_id: "task-2", failure_reason: "task cancelled" }),
+      run({ id: "r3", status: "failed", task_id: "task-3", reason_code: "future_reason", failure_reason: "Unavailable" }),
+    ];
+    mount();
+    expect(await screen.findByTitle("Cancelled")).toBeVisible();
+    expect(screen.getAllByTitle("Failed")).toHaveLength(2);
+    expect(screen.getByText("task cancelled")).toHaveClass("text-destructive");
+    expect(screen.getByText("Unavailable")).toHaveClass("text-destructive");
+    expect(screen.getAllByTestId("transcript-status").map((el) => el.textContent)).toEqual(["cancelled", "failed", "failed"]);
+    expect(screen.queryByRole("button", { name: "Stop run" })).toBeNull();
   });
 
   it("stops a running run-only run from its history row", async () => {

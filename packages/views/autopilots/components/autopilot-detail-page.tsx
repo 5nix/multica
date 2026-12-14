@@ -204,12 +204,17 @@ function RunRow({
   canStop?: boolean;
 }) {
   const { t, i18n } = useT("autopilots");
+  const { t: tAgents } = useT("agents");
   const wsPaths = useWorkspacePaths();
   const issueRef = useIssueRouteRef(useWorkspaceId(), run.issue_id ?? "");
   const status = (RUN_VISUAL[run.status as RunStatus] ? (run.status as RunStatus) : "issue_created");
-  const visual = RUN_VISUAL[status];
+  // Older servers only provide free-form failure text. Never infer a stop from it.
+  const stopped = status === "failed" && !!run.task_id && !run.issue_id && run.reason_code === "member_cancelled";
+  const visual = stopped ? RUN_VISUAL.skipped : RUN_VISUAL[status];
   const StatusIcon = visual.icon;
-  const statusLabel = t(($) => $.run_status[status]);
+  const statusLabel = stopped
+    ? tAgents(($) => $.transcript.status_cancelled)
+    : t(($) => $.run_status[status]);
 
   // For runs with a task_id (run_only mode), build a minimal AgentTask so
   // TranscriptButton can lazy-load the execution transcript.
@@ -220,6 +225,7 @@ function RunRow({
         runtime_id: "",
         issue_id: "",
         status:
+          stopped ? "cancelled" :
           run.status === "running" ? "running" :
           run.status === "completed" ? "completed" :
           run.status === "failed" ? "failed" :
@@ -229,7 +235,7 @@ function RunRow({
         started_at: run.triggered_at || null,
         completed_at: run.completed_at || null,
         result: null,
-        error: run.failure_reason || null,
+        error: stopped ? null : run.failure_reason || null,
         created_at: run.created_at,
       }
     : null;
@@ -246,12 +252,12 @@ function RunRow({
       <span
         className={cn(
           "min-w-0 flex-1 truncate",
-          !run.issue_id && run.failure_reason ? "text-destructive" : "text-foreground",
+          !run.issue_id && !stopped && run.failure_reason ? "text-destructive" : "text-foreground",
         )}
       >
         {run.issue_id
           ? t(($) => $.run.issue_linked)
-          : run.failure_reason || statusLabel}
+          : stopped ? statusLabel : run.failure_reason || statusLabel}
       </span>
       <span className="shrink-0 text-caption text-muted-foreground">
         {t(($) => $.run_source[run.source as "schedule" | "manual" | "webhook" | "api"]) ?? run.source}
