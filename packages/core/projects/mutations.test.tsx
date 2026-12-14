@@ -95,7 +95,7 @@ describe("useDeleteProject", () => {
       store.getState().setViewMode("list");
       useRecentContextStore
         .getState()
-        .recordVisit("ws-1", { type: "project", id: "p1" });
+        .recordVisit("user-a", "ws-1", { type: "project", id: "p1" });
       deleteProject.mockRejectedValue(error);
       const { result } = renderHook(() => useDeleteProject(), {
         wrapper: createWrapper(qc),
