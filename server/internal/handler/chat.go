@@ -2004,6 +2004,7 @@ func (h *Handler) CancelTaskByUser(w http.ResponseWriter, r *http.Request) {
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
 
 	var (
+		restricted      bool
 		queuedOnly      bool
 		expectedSession pgtype.UUID
 		queueAction     string
@@ -2070,7 +2071,12 @@ func (h *Handler) CancelTaskByUser(w http.ResponseWriter, r *http.Request) {
 		// A run on a private project is listed as restricted to members
 		// outside the project (MUL-8472); its id alone must not let them
 		// stop it.
-		if !h.requireTaskVisible(w, r, workspaceID, task, http.StatusNotFound, "task not found") {
+		var requester string
+		if actorType == "member" && !task.IssueID.Valid && !task.DocID.Valid && !task.AutopilotRunID.Valid {
+			requester = userID
+		}
+		restricted, ok = h.taskVisibility(w, r, workspaceID, task, http.StatusNotFound, "task not found", requester)
+		if !ok {
 			return
 		}
 		// Issue / autopilot / quick_create tasks are all visible on the
@@ -2116,6 +2122,11 @@ func (h *Handler) CancelTaskByUser(w http.ResponseWriter, r *http.Request) {
 
 	resp := CancelTaskByUserResponse{
 		AgentTaskResponse: taskToResponse(cancelled.Task, workspaceID),
+	}
+	if restricted {
+		resp.AgentTaskResponse = restrictedTaskResponse(resp.AgentTaskResponse)
+		writeJSON(w, http.StatusOK, resp)
+		return
 	}
 	h.hydrateTaskAttributions(r.Context(), []*TaskAttribution{resp.AgentTaskResponse.Attribution})
 	if cancelled.CancelledChatMessage != nil {

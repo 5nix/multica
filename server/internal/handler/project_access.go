@@ -2,15 +2,18 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -139,23 +142,41 @@ func (h *Handler) requireIssueIDVisible(w http.ResponseWriter, r *http.Request, 
 // issue (a run-only autopilot, a quick-create) still reads a project, so its
 // visibility comes from projectaccess.TaskProjects rather than its issue id.
 func (h *Handler) requireTaskVisible(w http.ResponseWriter, r *http.Request, workspaceID string, task db.AgentTaskQueue, status int, notFoundMsg string) bool {
+	_, ok := h.taskVisibility(w, r, workspaceID, task, status, notFoundMsg, "")
+	return ok
+}
+
+func (h *Handler) taskVisibility(w http.ResponseWriter, r *http.Request, workspaceID string, task db.AgentTaskQueue, status int, notFoundMsg, stopRequester string) (restricted, allowed bool) {
 	hidden, ok := h.requestHiddenProjects(w, r, workspaceID)
 	if !ok {
-		return false
+		return false, false
 	}
-	if hidden.Empty() {
-		return true
+	if hidden.Empty() && stopRequester == "" {
+		return false, true
 	}
 	projects, err := projectaccess.TaskProjects(r.Context(), h.Queries, task)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to resolve project access")
-		return false
+		return false, false
+	}
+	if stopRequester != "" && slices.Contains(projects, projectaccess.Unresolved) {
+		// A removed attachment has no current project. The requester may
+		// stop their run, but must still pass every recorded project gate.
+		var qc service.QuickCreateContext
+		if !task.IssueID.Valid && task.OriginatorUserID.Valid && uuidToString(task.OriginatorUserID) == stopRequester &&
+			json.Unmarshal(task.Context, &qc) == nil && qc.Type == service.QuickCreateContextType &&
+			qc.RequesterID == stopRequester && qc.WorkspaceID == workspaceID && len(qc.AttachmentIDs) != 0 &&
+			hidden.CanSeeProjects(slices.DeleteFunc(projects, func(id pgtype.UUID) bool { return id == projectaccess.Unresolved })) {
+			return true, true
+		}
+		writeError(w, status, notFoundMsg)
+		return false, false
 	}
 	if !hidden.CanSeeProjects(projects) {
 		writeError(w, status, notFoundMsg)
-		return false
+		return false, false
 	}
-	return true
+	return false, true
 }
 
 // commentInHiddenProject reports whether a comment sits on an issue in a
@@ -294,9 +315,56 @@ func (h *Handler) attachmentInHiddenProject(ctx context.Context, hidden projecta
 	return !hidden.CanSeeProject(projectID), nil
 }
 
+func (h *Handler) canReadCapturedAttachment(r *http.Request, att db.Attachment) bool {
+	capture, err := h.Queries.GetIssueSourceContextByID(r.Context(), db.GetIssueSourceContextByIDParams{
+		WorkspaceID: att.WorkspaceID, ID: att.SourceContextID,
+	})
+	if err != nil || isChatAttachment(att) || att.CommentID.Valid || att.IssueID.Valid {
+		return false
+	}
+	issueID := capture.IssueID
+	switch capture.State {
+	case "attached":
+		// A frozen copy follows the new issue, even after the source moves.
+	case "pending":
+		if isTaskTokenRequest(r) {
+			if !capture.OriginTaskID.Valid || r.Header.Get("X-Task-ID") != uuidToString(capture.OriginTaskID) {
+				return false
+			}
+			task, err := h.Queries.GetAgentTaskInWorkspace(r.Context(), db.GetAgentTaskInWorkspaceParams{
+				WorkspaceID: att.WorkspaceID, ID: capture.OriginTaskID,
+			})
+			if err != nil || (task.Status != "dispatched" && task.Status != "running") ||
+				uuidToString(task.AgentID) != r.Header.Get("X-Agent-ID") || task.OriginatorUserID != capture.CapturedByUserID {
+				return false
+			}
+		} else if r.Header.Get("X-Actor-Source") != "" || r.Header.Get("X-Agent-ID") != "" || requestUserID(r) != uuidToString(capture.CapturedByUserID) {
+			return false
+		}
+		issueID = capture.SourceIssueID
+	default:
+		return false
+	}
+	issue, err := h.Queries.GetIssueInWorkspace(r.Context(), db.GetIssueInWorkspaceParams{
+		WorkspaceID: att.WorkspaceID, ID: issueID,
+	})
+	if err != nil {
+		return false
+	}
+	hidden, err := h.hiddenProjects(r, uuidToString(att.WorkspaceID))
+	return err == nil && hidden.CanSeeProject(issue.ProjectID)
+}
+
 // requireAttachmentVisible 404s an attachment on an issue (or a comment on an
 // issue) in a project the caller cannot see.
 func (h *Handler) requireAttachmentVisible(w http.ResponseWriter, r *http.Request, workspaceID string, att db.Attachment) bool {
+	if att.SourceContextID.Valid {
+		if !h.canReadCapturedAttachment(r, att) {
+			writeError(w, http.StatusNotFound, "attachment not found")
+			return false
+		}
+		return true
+	}
 	if isChatAttachment(att) && !h.canAccessChatAttachment(r, att) {
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return false
@@ -348,8 +416,8 @@ func (h *Handler) visibleAttachmentIDs(w http.ResponseWriter, r *http.Request, w
 	}
 	drop := map[pgtype.UUID]bool{}
 	for _, att := range atts {
-		// An issue must never adopt a private chat file, even for its creator.
-		if isChatAttachment(att) {
+		// Captured copies and chat files remain bound to their original owner.
+		if isChatAttachment(att) || att.SourceContextID.Valid {
 			drop[att.ID] = true
 			continue
 		}

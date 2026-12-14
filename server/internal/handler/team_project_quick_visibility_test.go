@@ -22,7 +22,7 @@ func TestTeamProjectQuickCreateOutputRevocation(t *testing.T) {
 
 func TestTeamProjectQuickCreateAttachmentRevocation(t *testing.T) {
 	for _, source := range []string{"issue", "comment"} {
-		for _, when := range []string{"missing input", "owner excluded", "before claim", "before start", "after completion", "after moving issue"} {
+		for _, when := range []string{"missing input", "owner excluded", "before claim", "before start", "after completion", "after moving issue", "deleted during run", "deleted after revocation"} {
 			t.Run(source+"/"+when, func(t *testing.T) {
 				testQuickCreateRevocation(t, source, when)
 			})
@@ -117,6 +117,29 @@ func testQuickCreateRevocation(t *testing.T, source, when string) {
 	const output = "Draft rejected due to synthetic project finding"
 	report := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+id+"/messages", TaskMessageBatchRequest{Messages: []TaskMessageRequest{{Seq: 1, Type: "text", Content: logLine}}})
 	testutil.Call(t, testHandler.ReportTaskMessages, withURLParam(report, "taskId", id)).Want(http.StatusOK)
+	if when == "deleted during run" || when == "deleted after revocation" {
+		dbfx.Project(t, "Other private project", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
+		if when == "deleted after revocation" {
+			revoke(t, attachmentProject)
+		}
+		dbfx.Exec(t, "DELETE FROM attachment WHERE id=$1", file)
+		stop := withURLParam(request(http.MethodPost, "/api/tasks/"+id+"/cancel", nil), "taskId", id)
+		res := testutil.Call(t, testHandler.CancelTaskByUser, stop)
+		if when == "deleted after revocation" {
+			res.Want(http.StatusNotFound)
+			if taskStatus(t, id) != "running" {
+				t.Fatal("revoked user could still stop the run")
+			}
+			return
+		}
+		var result AgentTaskResponse
+		res.Want(http.StatusOK).JSON(&result)
+		if !result.Restricted || result.ID != id || result.Status != "cancelled" || taskStatus(t, id) != "cancelled" ||
+			strings.Contains(res.Body.String(), logLine) || strings.Contains(res.Body.String(), file) {
+			t.Fatal("requester must be able to stop without seeing restricted output")
+		}
+		return
+	}
 	complete := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+id+"/complete", map[string]string{"output": output, "runtime_id": claim.RuntimeID, "dispatched_at": *claim.DispatchedAt})
 	testutil.Call(t, testHandler.CompleteTask, withURLParam(complete, "taskId", id)).Want(http.StatusOK)
 
