@@ -435,13 +435,17 @@ describe("useRealtimeSync — ws instance change", () => {
     }
   });
 
-  it.each(["reconnect", "project:access_changed"] as const)(
+  it.each(["reconnect", "project:access_changed", "autopilot:project_visibility_changed"] as const)(
     "rechecks automation access on %s without unmounting authorized details",
     async (event) => {
       const ws = createMockWs();
       const refresh = () => act(async () => {
         if (event === "reconnect") vi.mocked(ws.onReconnect).mock.calls[0]![0]();
-        else vi.mocked(ws.onAny).mock.calls[0]![0]({ type: event, payload: {} });
+        else {
+          const receive = vi.mocked(ws.onAny).mock.calls[0]![0];
+          receive({ type: event, payload: {} });
+          if (event === "project:access_changed") receive({ type: "autopilot:access_changed", payload: {} });
+        }
       });
       let allowed = true;
       const visible = { id: "shared" };

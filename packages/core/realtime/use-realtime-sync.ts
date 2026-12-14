@@ -718,21 +718,27 @@ export function createChatReplyNotifier(
 function refreshProjectAccess(qc: QueryClient, wsId: string): void {
   // Invalidation alone reuses an unfinished first load, which may predate
   // the membership change. Keep mounted data while checking access again.
-  for (const queryKey of [projectKeys.all(wsId), issueKeys.all(wsId), autopilotKeys.all(wsId)]) {
+  for (const queryKey of [projectKeys.all(wsId), issueKeys.all(wsId)]) {
     void qc.cancelQueries({ queryKey, predicate: (query) => query.state.data === undefined });
     void qc.invalidateQueries({ queryKey });
   }
-  // Inactive queries (including disabled tab titles) won't refetch on
-  // invalidation. Don't surface their old payloads on the next mount.
-  void qc.resetQueries({
-    queryKey: autopilotKeys.all(wsId),
-    predicate: (query) => !query.isActive() && query.queryKey[2] !== "cron-preview" && query.queryKey[2] !== "usage",
-  });
   void qc.invalidateQueries({ queryKey: issueWorkflowKeys.all(wsId) });
   void qc.invalidateQueries({ queryKey: issueViewKeys.all(wsId) });
   void qc.invalidateQueries({ queryKey: subscribedIssueKeys.all(wsId) });
   void refreshIssueUnread(qc, wsId);
   void onInboxInvalidate(qc, wsId);
+}
+
+function refreshAutopilotAccess(qc: QueryClient, wsId: string): void {
+  const queryKey = autopilotKeys.all(wsId);
+  void qc.cancelQueries({ queryKey, predicate: (query) => query.state.data === undefined });
+  void qc.invalidateQueries({ queryKey });
+  // Inactive queries (including disabled tab titles) won't refetch on
+  // invalidation. Don't surface their old payloads on the next mount.
+  void qc.resetQueries({
+    queryKey,
+    predicate: (query) => !query.isActive() && query.queryKey[2] !== "cron-preview" && query.queryKey[2] !== "usage",
+  });
 }
 
 /**
@@ -744,6 +750,7 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient, userId?: string): voi
   const wsId = getCurrentWsId();
   if (wsId) {
     refreshProjectAccess(qc, wsId);
+    refreshAutopilotAccess(qc, wsId);
     qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.members(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.squads(wsId) });
@@ -1362,9 +1369,17 @@ export function useRealtimeSync(
 
     const unsubAny = ws.onAny((msg) => {
       if (specificEvents.has(msg.type)) return;
-      if (msg.type === "project:access_changed") {
+      if (msg.type === "autopilot:access_changed") {
         const wsId = getCurrentWsId();
-        if (wsId) refreshProjectAccess(qc, wsId);
+        if (wsId) refreshAutopilotAccess(qc, wsId);
+        return;
+      }
+      if (msg.type === "project:access_changed" || msg.type === "autopilot:project_visibility_changed") {
+        const wsId = getCurrentWsId();
+        if (wsId) {
+          refreshProjectAccess(qc, wsId);
+          if (msg.type === "autopilot:project_visibility_changed") refreshAutopilotAccess(qc, wsId);
+        }
         void onInboxSummaryInvalidate(qc);
         return;
       }

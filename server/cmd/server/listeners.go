@@ -88,6 +88,7 @@ func isChatPrivateEvent(e events.Event) bool {
 // memberPrivateEvents never leave their member, so one published without
 // MemberPrivateUserID is dropped instead of reaching the workspace.
 var memberPrivateEvents = map[string]bool{
+	protocol.EventAutopilotAccessChanged:     true,
 	protocol.EventProjectAccessChanged:       true,
 	protocol.EventIssueViewPreferenceChanged: true,
 	protocol.EventPinCreated:                 true,

@@ -14,7 +14,9 @@ func TestProjectAccessRefresh(t *testing.T) {
 	h := *testHandler
 	h.Bus = events.New()
 	var changes []events.Event
-	h.Bus.Subscribe("project:access_changed", func(e events.Event) { changes = append(changes, e) })
+	for _, kind := range []string{"project:access_changed", "autopilot:access_changed"} {
+		h.Bus.Subscribe(kind, func(e events.Event) { changes = append(changes, e) })
+	}
 	expect := func(recipient string) {
 		t.Helper()
 		defer func() { changes = nil }()
@@ -24,13 +26,14 @@ func TestProjectAccessRefresh(t *testing.T) {
 			}
 			return
 		}
-		if len(changes) != 1 {
-			t.Fatalf("got %d access refreshes, want one", len(changes))
+		if len(changes) != 2 || changes[0].Type != "project:access_changed" || changes[1].Type != "autopilot:access_changed" {
+			t.Fatalf("got %d access refreshes, want one per domain", len(changes))
 		}
-		e := changes[0]
-		b, err := json.Marshal(e.Payload)
-		if err != nil || string(b) != "{}" || e.ActorID != "" || e.ActorType != "system" || e.WorkspaceID != testWorkspaceID || e.MemberPrivateUserID != recipient {
-			t.Fatalf("want an empty member-scoped refresh, got %+v", e)
+		for _, e := range changes {
+			b, err := json.Marshal(e.Payload)
+			if err != nil || string(b) != "{}" || e.ActorID != "" || e.ActorType != "system" || e.WorkspaceID != testWorkspaceID || e.MemberPrivateUserID != recipient {
+				t.Fatalf("want an empty member-scoped refresh, got %+v", e)
+			}
 		}
 	}
 	path := "/api/projects/" + f.projectID
@@ -58,4 +61,30 @@ func TestProjectAccessRefresh(t *testing.T) {
 	req := withURLParam(asUser(newRequest(http.MethodPut, path, map[string]any{"member_ids": []string{f.insider, f.outsider}}), testUserID), "id", f.projectID)
 	testutil.Call(t, h.UpdateProject, req).Want(http.StatusOK)
 	expect(f.outsider)
+}
+
+func TestProjectVisibilityRefresh(t *testing.T) {
+	f := newPrivateProjectFixture(t)
+	h := *testHandler
+	h.Bus = events.New()
+	var changes []events.Event
+	h.Bus.Subscribe("autopilot:project_visibility_changed", func(e events.Event) { changes = append(changes, e) })
+	update := func(visibility string) {
+		t.Helper()
+		req := withURLParam(asUser(newRequest(http.MethodPut, "/api/projects/"+f.projectID, map[string]string{"visibility": visibility}), testUserID), "id", f.projectID)
+		testutil.Call(t, h.UpdateProject, req).Want(http.StatusOK)
+	}
+	for _, visibility := range []string{"workspace", "private"} {
+		changes = nil
+		update(visibility)
+		update(visibility)
+		if len(changes) != 1 {
+			t.Fatalf("switch to %s: got %d refreshes", visibility, len(changes))
+		}
+		event := changes[0]
+		b, err := json.Marshal(event.Payload)
+		if err != nil || string(b) != "{}" || event.ActorID != "" || event.ActorType != "system" || event.WorkspaceID != testWorkspaceID || event.MemberPrivateUserID != "" {
+			t.Fatal("visibility refresh must be anonymous and workspace-scoped")
+		}
+	}
 }

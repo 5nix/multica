@@ -276,7 +276,7 @@ func TestRegisterListeners_ChatRoutingKeepsInProcessListeners(t *testing.T) {
 
 // Private refreshes and pins published without their member reach nobody.
 func TestRegisterListeners_PrivateEventsWithoutMemberAreDropped(t *testing.T) {
-	for _, eventType := range []string{protocol.EventProjectAccessChanged, protocol.EventPinCreated, protocol.EventPinDeleted, protocol.EventPinReordered} {
+	for _, eventType := range []string{protocol.EventProjectAccessChanged, protocol.EventAutopilotAccessChanged, protocol.EventPinCreated, protocol.EventPinDeleted, protocol.EventPinReordered} {
 		t.Run(eventType, func(t *testing.T) {
 			bus := events.New()
 			fb := &fakeBroadcaster{}
@@ -299,7 +299,7 @@ func TestRegisterListeners_PrivateEventsWithoutMemberAreDropped(t *testing.T) {
 
 func TestRegisterListeners_MemberPrivateEventsGoOnlyToThatMember(t *testing.T) {
 	for _, eventType := range []string{
-		protocol.EventProjectAccessChanged, protocol.EventIssueViewPreferenceChanged, protocol.EventIssueViewChanged,
+		protocol.EventProjectAccessChanged, protocol.EventAutopilotAccessChanged, protocol.EventIssueViewPreferenceChanged, protocol.EventIssueViewChanged,
 		protocol.EventPinCreated, protocol.EventPinDeleted, protocol.EventPinReordered,
 	} {
 		t.Run(eventType, func(t *testing.T) {

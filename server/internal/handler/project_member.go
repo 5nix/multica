@@ -403,6 +403,11 @@ func (h *Handler) writeProjectUpdate(w http.ResponseWriter, r *http.Request, par
 	}
 	if len(access.addIDs) > 0 {
 		h.publishProjectMembersChanged(project, parseUUIDOrInvalid(actorUserID))
+	}
+	if access.visibility != "" {
+		// Members outside the new audience cannot receive the project update.
+		h.publish(protocol.EventAutopilotProjectVisibilityChanged, uuidToString(project.WorkspaceID), "system", "", struct{}{})
+	} else {
 		h.refreshAddedProjectMembers(inserted)
 	}
 	return project, true
@@ -678,13 +683,17 @@ func (h *Handler) refreshAddedProjectMembers(rows []db.ProjectMember) {
 }
 
 func (h *Handler) refreshProjectAccess(workspaceID, userID pgtype.UUID) {
-	h.Bus.Publish(events.Event{
-		Type:                protocol.EventProjectAccessChanged,
-		WorkspaceID:         uuidToString(workspaceID),
-		MemberPrivateUserID: uuidToString(userID),
-		ActorType:           "system",
-		Payload:             struct{}{},
-	})
+	// Installed clients invalidate by prefix. Send one signal per domain
+	// without disclosing the project or listing affected automations.
+	for _, kind := range []string{protocol.EventProjectAccessChanged, protocol.EventAutopilotAccessChanged} {
+		h.Bus.Publish(events.Event{
+			Type:                kind,
+			WorkspaceID:         uuidToString(workspaceID),
+			MemberPrivateUserID: uuidToString(userID),
+			ActorType:           "system",
+			Payload:             struct{}{},
+		})
+	}
 }
 
 func (h *Handler) publishProjectMembersChanged(project db.Project, actorUserID pgtype.UUID) {

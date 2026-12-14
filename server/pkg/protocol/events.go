@@ -183,6 +183,12 @@ const (
 	EventInvitationRevoked  = "invitation:revoked"
 
 	// Autopilot events
+	// Keep the autopilot prefix so existing clients refresh their lists.
+	// Member changes are private. A visibility switch affects the whole
+	// workspace. Neither signal carries resource or actor information.
+	EventAutopilotAccessChanged            = "autopilot:access_changed"
+	EventAutopilotProjectVisibilityChanged = "autopilot:project_visibility_changed"
+
 	EventAutopilotCreated  = "autopilot:created"
 	EventAutopilotUpdated  = "autopilot:updated"
 	EventAutopilotDeleted  = "autopilot:deleted"
