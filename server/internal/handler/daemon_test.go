@@ -3725,7 +3725,7 @@ func TestClaimTask_QuickCreatePopulatesThreadName(t *testing.T) {
 	agentID, runtimeID, daemonID := createRuntimeGuardAgent(t, ctx)
 
 	quickPrompt := "create a follow-up issue for Codex session titles"
-	attachmentID := "019ec09d-6222-722b-bdfa-427b105d80be"
+	attachmentID := seedPreviewAttachment(t, useThumbnailTestStorage(t), "drafts/notes.txt", "notes.txt", "text/plain", []byte("Draft notes"))
 	quickContext, _ := json.Marshal(map[string]any{
 		"type":           "quick_create",
 		"prompt":         quickPrompt,

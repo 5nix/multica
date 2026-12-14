@@ -27,6 +27,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/runtimeapps"
 	"github.com/multica-ai/multica/server/internal/teamquota"
@@ -1725,15 +1726,16 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 // onto the agent's Instructions, matching the behavior of issue-bound
 // tasks assigned to the squad.
 type QuickCreateContext struct {
-	Type          string   `json:"type"`
-	Prompt        string   `json:"prompt"`
-	RequesterID   string   `json:"requester_id"`
-	WorkspaceID   string   `json:"workspace_id"`
-	Priority      string   `json:"priority,omitempty"`
-	DueDate       string   `json:"due_date,omitempty"`
-	ProjectID     string   `json:"project_id,omitempty"`
-	SquadID       string   `json:"squad_id,omitempty"`
-	AttachmentIDs []string `json:"attachment_ids,omitempty"`
+	Type                 string   `json:"type"`
+	Prompt               string   `json:"prompt"`
+	RequesterID          string   `json:"requester_id"`
+	WorkspaceID          string   `json:"workspace_id"`
+	Priority             string   `json:"priority,omitempty"`
+	DueDate              string   `json:"due_date,omitempty"`
+	ProjectID            string   `json:"project_id,omitempty"`
+	SquadID              string   `json:"squad_id,omitempty"`
+	AttachmentProjectIDs []string `json:"attachment_project_ids,omitempty"`
+	AttachmentIDs        []string `json:"attachment_ids,omitempty"`
 	// ParentIssueID is the optional UUID of the parent issue the new issue
 	// should be filed under. Set when the user opens the modal from "Add
 	// sub issue" on an existing issue; the daemon claim handler resolves the
@@ -1808,11 +1810,23 @@ func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, r
 	if capture != nil {
 		payload.SourceContextID = util.UUIDToString(capture.ID)
 	}
+	var inputProjects []pgtype.UUID
 	if len(attachmentIDs) > 0 {
-		payload.AttachmentIDs = make([]string, 0, len(attachmentIDs))
+		scope, err := projectaccess.AttachmentProjects(ctx, s.Queries, workspaceID, attachmentIDs)
+		if err != nil {
+			return db.AgentTaskQueue{}, err
+		}
+		seen := make(map[pgtype.UUID]bool)
 		for _, id := range attachmentIDs {
-			if id.Valid {
-				payload.AttachmentIDs = append(payload.AttachmentIDs, util.UUIDToString(id))
+			pid, ok := scope[id]
+			if !ok {
+				return db.AgentTaskQueue{}, ErrProjectAccessDenied
+			}
+			payload.AttachmentIDs = append(payload.AttachmentIDs, util.UUIDToString(id))
+			if pid.Valid && !seen[pid] {
+				seen[pid] = true
+				inputProjects = append(inputProjects, pid)
+				payload.AttachmentProjectIDs = append(payload.AttachmentProjectIDs, util.UUIDToString(pid))
 			}
 		}
 	}
@@ -1838,7 +1852,7 @@ func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, r
 	}
 	// The claim hands this run the project's description and resources (and
 	// the parent issue for a sub-issue), so it is gated like an issue run.
-	if err := s.guardQuickCreateProjectAccess(ctx, workspaceID, agent, requesterID, attr.AccountableUserID, projectID, parentIssueID); err != nil {
+	if err := s.guardQuickCreateProjectAccess(ctx, workspaceID, agent, requesterID, attr.AccountableUserID, projectID, parentIssueID, inputProjects); err != nil {
 		return db.AgentTaskQueue{}, err
 	}
 	attrSource, _, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)

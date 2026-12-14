@@ -768,7 +768,7 @@ var ErrFallbackUnavailable = fmt.Errorf("selected runtime unavailable: %w", pgx.
 func (s *TaskService) CheckEntryProjectAccess(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
 	if t.TriggerEvidenceKind.String != "issue_wakeup" {
 		qc, ok := s.parseQuickCreateContext(t)
-		if !ok || (qc.ProjectID == "" && qc.ParentIssueID == "") {
+		if !ok || (qc.ProjectID == "" && qc.ParentIssueID == "" && len(qc.AttachmentIDs) == 0) {
 			return nil
 		}
 	}

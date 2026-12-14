@@ -1977,6 +1977,12 @@ type QuickAction struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
+type QuickCreateAttachmentScope struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	ProjectID   pgtype.UUID `json:"project_id"`
+}
+
 type RemoteAppConnection struct {
 	ID            pgtype.UUID        `json:"id"`
 	AppSlug       string             `json:"app_slug"`

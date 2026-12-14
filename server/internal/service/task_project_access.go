@@ -28,9 +28,9 @@ func (s *TaskService) guardRunProjectAccess(ctx context.Context, issue db.Issue,
 
 // guardQuickCreateProjectAccess covers a quick-create run, which has no issue
 // yet but is handed the target project's context and, for a sub-issue, its
-// parent. Both the chosen project and the parent's project are checked.
-func (s *TaskService) guardQuickCreateProjectAccess(ctx context.Context, workspaceID pgtype.UUID, agent db.Agent, requesterID, accountableUserID, projectID, parentIssueID pgtype.UUID) error {
-	projects := []pgtype.UUID{projectID}
+// parent. Attachments can belong to additional projects.
+func (s *TaskService) guardQuickCreateProjectAccess(ctx context.Context, workspaceID pgtype.UUID, agent db.Agent, requesterID, accountableUserID, projectID, parentIssueID pgtype.UUID, inputProjects []pgtype.UUID) error {
+	projects := append([]pgtype.UUID{projectID}, inputProjects...)
 	if parentIssueID.Valid {
 		parentProject, err := s.Queries.GetIssueProjectID(ctx, parentIssueID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

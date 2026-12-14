@@ -17,6 +17,21 @@ import (
 )
 
 func TestTeamProjectQuickCreateOutputRevocation(t *testing.T) {
+	testQuickCreateRevocation(t, "target issue", "after completion")
+}
+
+func TestTeamProjectQuickCreateAttachmentRevocation(t *testing.T) {
+	for _, source := range []string{"issue", "comment"} {
+		for _, when := range []string{"missing input", "owner excluded", "before claim", "before start", "after completion", "after moving issue"} {
+			t.Run(source+"/"+when, func(t *testing.T) {
+				testQuickCreateRevocation(t, source, when)
+			})
+		}
+	}
+}
+
+func testQuickCreateRevocation(t *testing.T, source, when string) {
+	t.Helper()
 	f := newFallbackChat(t, true)
 	f.capabilities = "task-scoped-repos-v1"
 	user := uuidToString(f.member.UserID)
@@ -28,10 +43,23 @@ func TestTeamProjectQuickCreateOutputRevocation(t *testing.T) {
 	addProjectMemberRow(t, parentProject, testUserID)
 	addProjectMemberRow(t, parentProject, user)
 	parent := dbfx.Issue(t, "Parent", testutil.Cols{"project_id": parentProject})
-	issue := dbfx.Issue(t, "Reference notes", testutil.Cols{"project_id": project})
+	attachmentProject := project
+	if source != "target issue" {
+		attachmentProject = dbfx.Project(t, "Source notes", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
+		if when != "owner excluded" {
+			addProjectMemberRow(t, attachmentProject, testUserID)
+		}
+		addProjectMemberRow(t, attachmentProject, user)
+	}
+	issue := dbfx.Issue(t, "Reference notes", testutil.Cols{"project_id": attachmentProject})
 	const notes = "Synthetic project notes"
 	file := seedPreviewAttachment(t, useThumbnailTestStorage(t), "review/notes.txt", "notes.txt", "text/plain", []byte(notes))
-	dbfx.Exec(t, "UPDATE attachment SET issue_id=$2 WHERE id=$1", file, issue)
+	if source != "comment" {
+		dbfx.Exec(t, "UPDATE attachment SET issue_id=$2 WHERE id=$1", file, issue)
+	} else {
+		comment := dbfx.Comment(t, issue, "Review these notes")
+		dbfx.Exec(t, "UPDATE attachment SET comment_id=$2 WHERE id=$1", file, comment)
+	}
 	request := func(method, path string, body any) *http.Request {
 		r := newRequestAs(user, method, path, body)
 		return r.WithContext(middleware.SetMemberContext(r.Context(), testWorkspaceID, f.member))
@@ -41,14 +69,48 @@ func TestTeamProjectQuickCreateOutputRevocation(t *testing.T) {
 	create := request(http.MethodPost, "/api/issues/quick-create", QuickCreateIssueRequest{
 		AgentID: f.agent, ProjectID: project, Prompt: "Draft a follow-up from the notes", ParentIssueID: parent, AttachmentIDs: []string{file},
 	})
+	if when == "missing input" {
+		dbfx.Exec(t, "DELETE FROM attachment WHERE id=$1", file)
+	}
+	if when == "owner excluded" || when == "missing input" {
+		testutil.Call(t, testHandler.QuickCreateIssue, create).Want(http.StatusForbidden)
+		if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE agent_id=$1", f.agent) != 0 {
+			t.Fatal("unavailable attachment entered the queue")
+		}
+		return
+	}
 	testutil.Call(t, testHandler.QuickCreateIssue, create).Want(http.StatusAccepted).JSON(&accepted)
 	id := accepted.TaskID
 	dbfx.Cleanup(t, "DELETE FROM task_message WHERE task_id=$1", id)
 	dbfx.Cleanup(t, "DELETE FROM inbox_item WHERE workspace_id=$1 AND recipient_id=$2 AND details->>'task_id'=$3", testWorkspaceID, user, id)
+	revoke := func(t *testing.T, target string) {
+		t.Helper()
+		remove := newRequest(http.MethodDelete, "/api/projects/"+target+"/members/"+user, nil)
+		testutil.Call(t, testHandler.RemoveProjectMember, withURLParams(remove, "id", target, "userId", user)).Want(http.StatusNoContent)
+	}
+	if when == "before claim" {
+		revoke(t, attachmentProject)
+		resp := decodeBatchClaim(t, postBatchClaimWithCapabilities(t, testWorkspaceID, []string{f.backup.RuntimeID}, 1, f.capabilities))
+		if len(resp.Tasks) != 0 || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", id) != 0 {
+			t.Fatal("backup received a task or token after attachment access was revoked")
+		}
+		return
+	}
 	task := nativeFallbackTask{id: id}
 	claim := f.deliver(t, task, f.backup, true)
 	if claim.InitiatorID != user || claim.AccountableUserID != user || claim.ProjectID != project || claim.DispatchedAt == nil || len(claim.QuickCreateAttachmentIDs) != 1 || claim.QuickCreateAttachmentIDs[0] != file {
 		t.Fatal("backup did not receive the requester's project and attachment")
+	}
+	if when == "before start" {
+		revoke(t, attachmentProject)
+		req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+id+"/start", map[string]string{"runtime_id": claim.RuntimeID, "dispatched_at": *claim.DispatchedAt})
+		testutil.Call(t, testHandler.StartTask, withURLParam(req, "taskId", id)).Want(http.StatusConflict)
+		if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id=$1 AND started_at IS NULL AND status='failed'", id) != 1 ||
+			dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", id) != 0 ||
+			dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", id) != 0 {
+			t.Fatal("revoked attachment claim was not retired")
+		}
+		return
 	}
 	startGenerationTask(t, task, claim.RuntimeID, *claim.DispatchedAt)
 	const logLine = "Read synthetic project notes"
@@ -80,18 +142,28 @@ func TestTeamProjectQuickCreateOutputRevocation(t *testing.T) {
 			dbfx.Exec(t, "UPDATE inbox_item SET archived=true WHERE id=$1", notice.ID)
 		}
 	}
-	for _, phase := range []string{"member", "revoked", "parent revoked"} {
+	if when == "after moving issue" {
+		dbfx.Exec(t, "UPDATE issue SET project_id=$2 WHERE id=$1", issue, project)
+	}
+	phases := []string{"member", "revoked", "parent revoked"}
+	if attachmentProject != project {
+		phases = []string{"member", "attachment revoked"}
+	}
+	for _, phase := range phases {
 		t.Run(phase, func(t *testing.T) {
 			revoked := phase != "member"
 			want := http.StatusOK
+			var target string
 			if revoked {
-				target := project
+				target = project
+				if phase == "attachment revoked" {
+					target = attachmentProject
+				}
 				if phase == "parent revoked" {
 					addProjectMemberRow(t, project, user)
 					target = parentProject
 				}
-				remove := newRequest(http.MethodDelete, "/api/projects/"+target+"/members/"+user, nil)
-				testutil.Call(t, testHandler.RemoveProjectMember, withURLParams(remove, "id", target, "userId", user)).Want(http.StatusNoContent)
+				revoke(t, target)
 				want = http.StatusNotFound
 			}
 			history := withURLParam(request(http.MethodGet, "/api/agents/"+f.agent+"/tasks", nil), "id", f.agent)
@@ -114,13 +186,13 @@ func TestTeamProjectQuickCreateOutputRevocation(t *testing.T) {
 			preview := withURLParam(request(http.MethodGet, "/api/attachments/"+file+"/content", nil), "id", file)
 			content := testutil.Call(t, testHandler.GetAttachmentContent, preview)
 			attachmentStatus := http.StatusOK
-			if phase == "revoked" {
+			if target == attachmentProject && when != "after moving issue" {
 				attachmentStatus = http.StatusNotFound
 			}
 			if content.Code != attachmentStatus || strings.Contains(content.Body.String(), notes) != (attachmentStatus == http.StatusOK) {
 				t.Errorf("unexpected attachment visibility, HTTP %d", content.Code)
 			}
-			checkNotice(t, !revoked)
+			t.Run("notification delivery", func(t *testing.T) { checkNotice(t, !revoked) })
 			for _, read := range []http.HandlerFunc{testHandler.ListArchivedInbox, testHandler.ListArchivedInboxPage} {
 				page := testutil.Call(t, read, request(http.MethodGet, "/api/inbox/archived", nil)).Want(http.StatusOK)
 				if strings.Contains(page.Body.String(), id) == revoked {
