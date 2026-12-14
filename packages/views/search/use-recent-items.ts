@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuthStore } from "@multica/core/auth";
 import { useMemo } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { autopilotListOptions } from "@multica/core/autopilots/queries";
@@ -35,8 +36,9 @@ const MAX_RECENT = 8;
  */
 export function useRecentItems(open: boolean): RecentItem[] {
   const wsId = useWorkspaceId();
-  const recentIssues = useRecentIssuesStore(selectRecentIssues(wsId));
-  const recentVisits = useRecentVisitsStore(selectRecentVisits(wsId));
+  const userId = useAuthStore((s) => s.user?.id);
+  const recentIssues = useRecentIssuesStore(selectRecentIssues(userId, wsId));
+  const recentVisits = useRecentVisitsStore(selectRecentVisits(userId, wsId));
 
   // Resolve each recent issue via its cached detail entry. Recent items are
   // typically already in the detail cache because the user has opened them;

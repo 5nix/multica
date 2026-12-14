@@ -253,13 +253,16 @@ function useIssueCreateMutation<TVariables>(
   const wsId = useWorkspaceId();
   return useMutation({
     mutationFn,
-    onSuccess: (newIssue) => {
+    onMutate: () => useAuthStore.getState()?.user?.id,
+    onSuccess: (newIssue, _variables, authorId) => {
+      // A completed request may belong to the account that just signed out.
+      if (authorId !== useAuthStore.getState()?.user?.id) return;
       for (const [key, data] of qc.getQueriesData<ListIssuesCache>({ queryKey: issueKeys.list(wsId) })) {
         if (data) qc.setQueryData<ListIssuesCache>(key, addIssueToBuckets(data, newIssue));
       }
       // Surface the just-created issue in cmd+k's Recent list without
       // requiring the user to open it first.
-      useRecentIssuesStore.getState().recordVisit(wsId, newIssue.id);
+      if (authorId) useRecentIssuesStore.getState().recordVisit(authorId, wsId, newIssue.id);
       // Invalidate parent's children query so sub-issues list updates immediately
       if (newIssue.parent_issue_id) {
         qc.invalidateQueries({ queryKey: issueKeys.children(wsId, newIssue.parent_issue_id) });

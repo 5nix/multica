@@ -2,14 +2,37 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useRecentIssuesStore, selectRecentIssues } from "./recent-issues-store";
 
 beforeEach(() => {
-  useRecentIssuesStore.setState({ byWorkspace: {} });
+  useRecentIssuesStore.setState({ ownerId: null, byWorkspace: {} });
 });
 
 describe("useRecentIssuesStore.recordVisit", () => {
+  it("never resolves another account's recent entries in a shared workspace", () => {
+    const { recordVisit } = useRecentIssuesStore.getState();
+    recordVisit("a", "shared", "first");
+    recordVisit("a", "other", "first");
+    const state = useRecentIssuesStore.getState();
+    const hidden = selectRecentIssues("b", "shared")(state);
+    expect(hidden).toEqual([]);
+    expect(selectRecentIssues(undefined, "shared")(state)).toBe(hidden);
+    recordVisit("b", "shared", "second");
+    const current = useRecentIssuesStore.getState();
+    expect(selectRecentIssues("a", "shared")(current)).toBe(hidden);
+    expect(selectRecentIssues("b", "other")(current)).toBe(hidden);
+    expect(selectRecentIssues("b", "shared")(current).map((entry) => entry.id)).toEqual(["second"]);
+  });
+
+  it("discards persisted history with no known owner", () => {
+    const legacy = { byWorkspace: { shared: [{ id: "first", visitedAt: 1 }] } };
+    expect(useRecentIssuesStore.persist.getOptions().migrate?.(legacy, 1)).toEqual({
+      ownerId: null,
+      byWorkspace: {},
+    });
+  });
+
   it("keeps visits namespaced by workspace id", () => {
     const { recordVisit } = useRecentIssuesStore.getState();
-    recordVisit("ws-a", "issue-1");
-    recordVisit("ws-b", "issue-2");
+    recordVisit("a", "ws-a", "issue-1");
+    recordVisit("a", "ws-b", "issue-2");
 
     const state = useRecentIssuesStore.getState().byWorkspace;
     expect(state["ws-a"]?.map((e) => e.id)).toEqual(["issue-1"]);
@@ -18,9 +41,9 @@ describe("useRecentIssuesStore.recordVisit", () => {
 
   it("moves the most recent visit to the front and dedupes", () => {
     const { recordVisit } = useRecentIssuesStore.getState();
-    recordVisit("ws-a", "issue-1");
-    recordVisit("ws-a", "issue-2");
-    recordVisit("ws-a", "issue-1");
+    recordVisit("a", "ws-a", "issue-1");
+    recordVisit("a", "ws-a", "issue-2");
+    recordVisit("a", "ws-a", "issue-1");
 
     const ids = useRecentIssuesStore
       .getState()
@@ -30,7 +53,7 @@ describe("useRecentIssuesStore.recordVisit", () => {
 
   it("caps each workspace's bucket at 20 entries", () => {
     const { recordVisit } = useRecentIssuesStore.getState();
-    for (let i = 0; i < 25; i++) recordVisit("ws-a", `issue-${i}`);
+    for (let i = 0; i < 25; i++) recordVisit("a", "ws-a", `issue-${i}`);
     expect(useRecentIssuesStore.getState().byWorkspace["ws-a"]).toHaveLength(20);
   });
 });
@@ -38,9 +61,9 @@ describe("useRecentIssuesStore.recordVisit", () => {
 describe("useRecentIssuesStore.forgetIssue", () => {
   it("removes a single id from the workspace bucket", () => {
     const { recordVisit, forgetIssue } = useRecentIssuesStore.getState();
-    recordVisit("ws-a", "issue-1");
-    recordVisit("ws-a", "issue-2");
-    recordVisit("ws-a", "issue-3");
+    recordVisit("a", "ws-a", "issue-1");
+    recordVisit("a", "ws-a", "issue-2");
+    recordVisit("a", "ws-a", "issue-3");
 
     forgetIssue("ws-a", "issue-2");
 
@@ -52,8 +75,8 @@ describe("useRecentIssuesStore.forgetIssue", () => {
 
   it("drops the bucket entirely when the last id is removed", () => {
     const { recordVisit, forgetIssue } = useRecentIssuesStore.getState();
-    recordVisit("ws-a", "issue-1");
-    recordVisit("ws-b", "issue-2");
+    recordVisit("a", "ws-a", "issue-1");
+    recordVisit("a", "ws-b", "issue-2");
 
     forgetIssue("ws-a", "issue-1");
 
@@ -64,8 +87,8 @@ describe("useRecentIssuesStore.forgetIssue", () => {
 
   it("does not touch other workspaces' buckets", () => {
     const { recordVisit, forgetIssue } = useRecentIssuesStore.getState();
-    recordVisit("ws-a", "issue-1");
-    recordVisit("ws-b", "issue-1");
+    recordVisit("a", "ws-a", "issue-1");
+    recordVisit("a", "ws-b", "issue-1");
 
     forgetIssue("ws-a", "issue-1");
 
@@ -76,7 +99,7 @@ describe("useRecentIssuesStore.forgetIssue", () => {
 
   it("is a no-op when the id is not in the bucket", () => {
     const { recordVisit, forgetIssue } = useRecentIssuesStore.getState();
-    recordVisit("ws-a", "issue-1");
+    recordVisit("a", "ws-a", "issue-1");
     const before = useRecentIssuesStore.getState().byWorkspace;
 
     forgetIssue("ws-a", "issue-missing");
@@ -97,9 +120,9 @@ describe("useRecentIssuesStore.forgetIssue", () => {
 describe("useRecentIssuesStore.pruneWorkspaces", () => {
   it("drops buckets for workspaces not in the active set", () => {
     const { recordVisit, pruneWorkspaces } = useRecentIssuesStore.getState();
-    recordVisit("ws-a", "issue-1");
-    recordVisit("ws-b", "issue-2");
-    recordVisit("ws-c", "issue-3");
+    recordVisit("a", "ws-a", "issue-1");
+    recordVisit("a", "ws-b", "issue-2");
+    recordVisit("a", "ws-c", "issue-3");
 
     pruneWorkspaces(["ws-a", "ws-c"]);
     const state = useRecentIssuesStore.getState().byWorkspace;
@@ -108,7 +131,7 @@ describe("useRecentIssuesStore.pruneWorkspaces", () => {
 
   it("is a no-op when every bucket is still active", () => {
     const { recordVisit, pruneWorkspaces } = useRecentIssuesStore.getState();
-    recordVisit("ws-a", "issue-1");
+    recordVisit("a", "ws-a", "issue-1");
     const before = useRecentIssuesStore.getState().byWorkspace;
     pruneWorkspaces(["ws-a"]);
     expect(useRecentIssuesStore.getState().byWorkspace).toBe(before);
@@ -117,15 +140,15 @@ describe("useRecentIssuesStore.pruneWorkspaces", () => {
 
 describe("selectRecentIssues", () => {
   it("returns the bucket for the given workspace", () => {
-    useRecentIssuesStore.getState().recordVisit("ws-a", "issue-1");
-    const items = selectRecentIssues("ws-a")(useRecentIssuesStore.getState());
+    useRecentIssuesStore.getState().recordVisit("a", "ws-a", "issue-1");
+    const items = selectRecentIssues("a", "ws-a")(useRecentIssuesStore.getState());
     expect(items.map((e) => e.id)).toEqual(["issue-1"]);
   });
 
   it("returns a stable empty array when wsId is null or unknown", () => {
-    const a = selectRecentIssues(null)(useRecentIssuesStore.getState());
-    const b = selectRecentIssues(null)(useRecentIssuesStore.getState());
-    const c = selectRecentIssues("missing")(useRecentIssuesStore.getState());
+    const a = selectRecentIssues("a", null)(useRecentIssuesStore.getState());
+    const b = selectRecentIssues("a", null)(useRecentIssuesStore.getState());
+    const c = selectRecentIssues("a", "missing")(useRecentIssuesStore.getState());
     expect(a).toBe(b);
     expect(a).toBe(c);
     expect(a).toEqual([]);

@@ -130,8 +130,9 @@ export function DocPage({
   const liveSettled = useLiveInfoSettled(docId);
   const loadedDocId = query.data?.id ?? null;
   useEffect(() => {
-    if (!wsId || !loadedDocId) return;
-    useRecentVisitsStore.getState().recordVisit(wsId, { type: "doc", id: loadedDocId });
+    const userId = useAuthStore.getState?.()?.user?.id;
+    if (!userId || !wsId || !loadedDocId) return;
+    useRecentVisitsStore.getState().recordVisit(userId, wsId, { type: "doc", id: loadedDocId });
   }, [wsId, loadedDocId]);
   // Also when it was open: a refetch answered 404 once someone deleted it.
   if (isDocNotFound(query.error)) return <DocNotFound docId={docId} />;

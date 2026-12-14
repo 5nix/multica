@@ -28,7 +28,7 @@ import {
   type IssueSortParam,
 } from "./queries";
 import { onIssueReactionAdded, onIssueUpdated, onIssueAuxiliaryRevision } from "./ws-updaters";
-import { usePendingCommentsStore } from "./stores";
+import { usePendingCommentsStore, useRecentIssuesStore } from "./stores";
 import { useStarPromptStore } from "../star-prompt";
 import { inboxKeys, inboxListOptions } from "../inbox/queries";
 import {
@@ -49,6 +49,9 @@ import type {
 vi.mock("../hooks", () => ({
   useWorkspaceId: () => "ws-1",
 }));
+
+const auth = vi.hoisted(() => ({ user: { id: "user-1" } }));
+vi.mock("../auth", () => ({ useAuthStore: { getState: () => auth } }));
 
 const WS_ID = "ws-1";
 
@@ -114,6 +117,40 @@ function createWrapper(qc: QueryClient) {
 }
 
 describe("useCreateCommentSubIssue", () => {
+  beforeEach(() => {
+    useRecentIssuesStore.setState({ ownerId: null, byWorkspace: {} });
+  });
+
+  it("does not add a late creation to the next account's cache or history", async () => {
+    const qc = new QueryClient();
+    const key = issueKeys.list(WS_ID);
+    qc.setQueryData<ListIssuesCache>(key, {
+      byStatus: { unstarted: { issues: [], total: 0 } },
+    });
+    onTestFinished(() => {
+      auth.user.id = "user-1";
+      qc.clear();
+    });
+    setApiInstance({
+      async createCommentSubIssue() {
+        auth.user.id = "user-2";
+        useRecentIssuesStore.getState().recordVisit("user-2", WS_ID, "other");
+        return makeIssue(2);
+      },
+    } as unknown as ApiClient);
+    const { result } = renderHook(() => useCreateCommentSubIssue(), { wrapper: createWrapper(qc) });
+    await act(async () => {
+      await result.current.mutateAsync({
+        anchorCommentId: "comment-1",
+        data: { mode: "manual", capture_token: "sha256:capture", issue: { title: "Child" } },
+      });
+    });
+    expect(qc.getQueryData<ListIssuesCache>(key)?.byStatus.unstarted?.issues).toEqual([]);
+    const history = useRecentIssuesStore.getState();
+    expect(history.ownerId).toBe("user-2");
+    expect(history.byWorkspace[WS_ID]?.map((entry) => entry.id)).toEqual(["other"]);
+  });
+
   it("applies the normal issue-create cache coordination", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const listKey = issueKeys.list(WS_ID);
@@ -146,6 +183,7 @@ describe("useCreateCommentSubIssue", () => {
     expect(
       qc.getQueryData<ListIssuesCache>(listKey)?.byStatus.unstarted?.issues,
     ).toContainEqual(child);
+    expect(useRecentIssuesStore.getState().byWorkspace[WS_ID]?.[0]?.id).toBe(child.id);
     expect(qc.getQueryState(listKey)?.isInvalidated).toBe(true);
     qc.clear();
   });

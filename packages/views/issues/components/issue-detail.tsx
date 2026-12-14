@@ -1682,9 +1682,9 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   const recordVisit = useRecentIssuesStore((s) => s.recordVisit);
   const recordRecentContext = useRecentContextStore((s) => s.recordVisit);
   useEffect(() => {
-    if (issue) {
-      recordVisit(wsId, issue.id);
-      if (user?.id) recordRecentContext(user.id, wsId, { type: "issue", id: issue.id });
+    if (issue && user?.id) {
+      recordVisit(user.id, wsId, issue.id);
+      recordRecentContext(user.id, wsId, { type: "issue", id: issue.id });
     }
   }, [issue?.id, user?.id, wsId]); // eslint-disable-line react-hooks/exhaustive-deps
 

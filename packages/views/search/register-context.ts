@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuthStore } from "@multica/core/auth";
 import { useEffect, useId } from "react";
 import {
   useCommandBarContextStore,
@@ -50,7 +51,8 @@ export function useRegisterCommandBarContext(context: CommandBarContext | null) 
   const visitType = visit?.type ?? null;
   const visitId = visit?.id ?? null;
   useEffect(() => {
-    if (!wsId || !visitType || !visitId) return;
-    useRecentVisitsStore.getState().recordVisit(wsId, { type: visitType, id: visitId });
+    const userId = useAuthStore.getState?.()?.user?.id;
+    if (!userId || !wsId || !visitType || !visitId) return;
+    useRecentVisitsStore.getState().recordVisit(userId, wsId, { type: visitType, id: visitId });
   }, [wsId, visitType, visitId]);
 }

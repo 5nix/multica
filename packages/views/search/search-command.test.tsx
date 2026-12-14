@@ -229,7 +229,7 @@ vi.mock("@multica/core/issues/stores", async (importOriginal) => {
       return selector ? selector(state) : state;
     },
     selectRecentIssues:
-      (wsId: string | null) =>
+      (_userId: string, wsId: string | null) =>
       (state: { byWorkspace: Record<string, typeof mockRecentItems.current> }) =>
         wsId ? (state.byWorkspace[wsId] ?? EMPTY) : EMPTY,
     openCreateIssueWithPreference: (data?: Record<string, unknown> | null) =>
@@ -2026,10 +2026,10 @@ describe("SearchCommand", () => {
       ]);
       act(() => {
         const { recordVisit } = useRecentVisitsStore.getState();
-        recordVisit("ws-test", { type: "doc", id: "doc-1" });
-        recordVisit("ws-test", { type: "chat", id: "chat-1" });
-        recordVisit("ws-test", { type: "chat", id: "chat-archived" });
-        recordVisit("ws-test", { type: "view", id: "view-1" });
+        recordVisit("user-me", "ws-test", { type: "doc", id: "doc-1" });
+        recordVisit("user-me", "ws-test", { type: "chat", id: "chat-1" });
+        recordVisit("user-me", "ws-test", { type: "chat", id: "chat-archived" });
+        recordVisit("user-me", "ws-test", { type: "view", id: "view-1" });
       });
 
       renderSearch();

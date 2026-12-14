@@ -22,8 +22,9 @@ export interface RecentVisitEntry {
 }
 
 interface RecentVisitsState {
+  ownerId: string | null;
   byWorkspace: Record<string, RecentVisitEntry[]>;
-  recordVisit: (wsId: string, entry: Pick<RecentVisitEntry, "type" | "id">) => void;
+  recordVisit: (userId: string, wsId: string, entry: Pick<RecentVisitEntry, "type" | "id">) => void;
   pruneWorkspaces: (activeWsIds: string[]) => void;
 }
 
@@ -36,16 +37,19 @@ const sameEntry = (a: Pick<RecentVisitEntry, "type" | "id">, b: Pick<RecentVisit
 export const useRecentVisitsStore = create<RecentVisitsState>()(
   persist(
     (set) => ({
+      ownerId: null,
       byWorkspace: {},
-      recordVisit: (wsId, entry) =>
+      recordVisit: (userId, wsId, entry) =>
         set((state) => {
-          const bucket = state.byWorkspace[wsId] ?? EMPTY;
+          if (!userId || !wsId) return state;
+          const previous = userId === state.ownerId ? state.byWorkspace : {};
+          const bucket = previous[wsId] ?? EMPTY;
           const next: RecentVisitEntry = { type: entry.type, id: entry.id, visitedAt: Date.now() };
           const nextBucket = [next, ...bucket.filter((item) => !sameEntry(item, entry))].slice(
             0,
             MAX_RECENT_VISITS,
           );
-          let byWorkspace = { ...state.byWorkspace, [wsId]: nextBucket };
+          let byWorkspace = { ...previous, [wsId]: nextBucket };
           const ids = Object.keys(byWorkspace);
           if (ids.length > MAX_WORKSPACES) {
             const oldest = ids.reduce((oldestId, candidateId) => {
@@ -56,7 +60,7 @@ export const useRecentVisitsStore = create<RecentVisitsState>()(
             const { [oldest]: _, ...rest } = byWorkspace;
             byWorkspace = rest;
           }
-          return { byWorkspace };
+          return { ownerId: userId, byWorkspace };
         }),
       pruneWorkspaces: (activeWsIds) =>
         set((state) => {
@@ -73,12 +77,15 @@ export const useRecentVisitsStore = create<RecentVisitsState>()(
     {
       name: "multica_recent_visits",
       storage: createJSONStorage(() => defaultStorage),
-      partialize: (state) => ({ byWorkspace: state.byWorkspace }),
-      version: 1,
+      partialize: ({ ownerId, byWorkspace }) => ({ ownerId, byWorkspace }),
+      // Do not assign another account's legacy visits to the first user who signs in.
+      version: 2,
+      migrate: () => ({ ownerId: null, byWorkspace: {} }),
     },
   ),
 );
 
-export function selectRecentVisits(wsId: string | null) {
-  return (state: RecentVisitsState) => (wsId ? (state.byWorkspace[wsId] ?? EMPTY) : EMPTY);
+export function selectRecentVisits(userId: string | undefined, wsId: string | null) {
+  return (state: RecentVisitsState) =>
+    userId && state.ownerId === userId && wsId ? (state.byWorkspace[wsId] ?? EMPTY) : EMPTY;
 }
