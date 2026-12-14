@@ -125,9 +125,15 @@ func NewIdentity(environment string, registered func(Claim) (ed25519.PublicKey, 
 }
 
 func (i *Identity) Challenge(c Claim) ([32]byte, error) {
+	n, _, err := i.challenge(c, pending)
+	return n, err
+}
+
+// Acquire reserves its challenge before exposing the nonce to the prover.
+func (i *Identity) challenge(c Claim, state proofState) ([32]byte, *proof, error) {
 	var n [32]byte
 	if i == nil || i.issuer == nil || !c.valid() {
-		return n, errProof
+		return n, nil, errProof
 	}
 	a := i.issuer
 	a.mu.Lock()
@@ -135,7 +141,7 @@ func (i *Identity) Challenge(c Claim) ([32]byte, error) {
 	a.mu.Unlock()
 	key, ok := a.registered(c)
 	if !ok || len(key) != ed25519.PublicKeySize || [32]byte(key) == [32]byte{} {
-		return n, errProof
+		return n, nil, errProof
 	}
 	rand.Read(n[:])
 	a.mu.Lock()
@@ -147,10 +153,59 @@ func (i *Identity) Challenge(c Claim) ([32]byte, error) {
 		}
 	}
 	if revision != a.revision || n == [32]byte{} || a.proofs[n] != nil || len(a.proofs) >= maxProofs {
-		return [32]byte{}, errProof
+		return [32]byte{}, nil, errProof
 	}
-	a.proofs[n] = &proof{claim: c, key: [32]byte(key), expires: now.Add(proofLifetime)}
-	return n, nil
+	r := &proof{state: state, claim: c, key: [32]byte(key), expires: now.Add(proofLifetime)}
+	a.proofs[n] = r
+	return n, r, nil
+}
+
+// Prover must independently verify the assignment before signing and
+// return promptly on context cancellation. Acquire calls it synchronously.
+type Prover func(context.Context, Claim, [32]byte) ([]byte, error)
+
+// Acquire requests a single proof. The caller owns the returned permit
+// and must release it when done. Signing time counts against its lifetime.
+func (i *Identity) Acquire(ctx context.Context, c Claim, prove Prover) (*Permit, error) {
+	if ctx == nil || prove == nil {
+		return nil, errProof
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	n, r, err := i.challenge(c, checking)
+	if err != nil {
+		return nil, err
+	}
+	a := i.issuer
+	defer func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.proofs[n] == r && r.state == checking {
+			a.retire(n, r)
+		}
+	}()
+	ctx, cancel := context.WithDeadline(ctx, r.expires)
+	defer cancel()
+	a.mu.Lock()
+	if a.proofs[n] != r {
+		a.mu.Unlock()
+		return nil, errProof
+	}
+	// Revoke can interrupt the prover before a permit exists.
+	r.cancel = cancel
+	a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sig, err := prove(ctx, c, n)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return a.finishVerify(ctx, c, n, r, sig)
 }
 
 // Verify consumes the challenge before calling external checks. A failed
@@ -168,11 +223,18 @@ func (i *Identity) Verify(c Claim, n [32]byte, signature []byte) (*Permit, error
 	}
 	r.state = checking
 	a.mu.Unlock()
+	return a.finishVerify(context.Background(), c, n, r, signature)
+}
+
+func (a *issuer) finishVerify(ctx context.Context, c Claim, n [32]byte, r *proof, signature []byte) (*Permit, error) {
 	ok := r.claim == c && ed25519.Verify(r.key[:], transcript(a.environment, c, n), signature) && a.authorized(r)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.proofs[n] != r {
 		return nil, errProof
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !ok || !time.Now().Before(r.expires) {
 		delete(a.proofs, n)

@@ -51,7 +51,8 @@ type PersonalRun struct {
 	user, agent, session string
 	reviewVersion        int64
 	permit               atomic.Pointer[teammanaged.Permit]
-	stopWatch            func() bool // protected by personalRuns.mu
+	stopController       context.CancelFunc // protected by personalRuns.mu
+	stopWatch            func() bool        // protected by personalRuns.mu
 	closed               atomic.Bool
 	mu                   sync.Mutex
 	version              string
@@ -145,7 +146,12 @@ func (r *PersonalRun) invalidateLocked(runs *personalRuns) {
 	}
 	if runs.active[r.claim.Task] == r {
 		r.permit.Load().Release()
-		delete(runs.active, r.claim.Task)
+		if r.stopController != nil {
+			// Keep the slot until the controller has joined its child.
+			r.stopController()
+		} else {
+			delete(runs.active, r.claim.Task)
+		}
 		if reader := runs.readers[r.claim.Task]; reader != nil {
 			reader.cancel()
 		}
@@ -153,7 +159,14 @@ func (r *PersonalRun) invalidateLocked(runs *personalRuns) {
 }
 
 func (r *PersonalRun) Close() {
-	r.invalidate()
+	runs := r.h.personalRuns
+	runs.mu.Lock()
+	if r.stopController != nil {
+		r.stopController()
+		r.stopController = nil
+	}
+	r.invalidateLocked(runs)
+	runs.mu.Unlock()
 	r.mu.Lock()
 	clear(r.files)
 	clear(r.repos)

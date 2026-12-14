@@ -22,6 +22,7 @@ type personalFixture struct {
 	chat     fallbackChatFixture
 	claim    teammanaged.Claim
 	id       *teammanaged.Identity
+	prove    teammanaged.Prover
 	permit   func() *teammanaged.Permit
 	isolated atomic.Bool
 }
@@ -81,6 +82,12 @@ func personalChatFixture(t *testing.T, shared bool) *personalFixture {
 	x.id, err = teammanaged.NewIdentity("fixture", func(v teammanaged.Claim) (ed25519.PublicKey, bool) { return pub, v == c }, func(v teammanaged.Claim) bool { return v == c && x.isolated.Load() })
 	if err != nil {
 		t.Fatal(err)
+	}
+	x.prove = func(ctx context.Context, claim teammanaged.Claim, nonce [32]byte) ([]byte, error) {
+		if ctx.Err() != nil || claim != c {
+			return nil, teamfiles.ErrDenied
+		}
+		return teammanaged.SignChallenge(secret, "fixture", c, nonce)
 	}
 	x.permit = func() *teammanaged.Permit {
 		t.Helper()

@@ -30,7 +30,7 @@ func (h *Handler) personalTasks(ws, user string) []*PersonalRun {
 	defer runs.mu.Unlock()
 	var out []*PersonalRun
 	for _, r := range runs.active {
-		if r.user == user && r.claim.Workspace == ws {
+		if !r.closed.Load() && r.user == user && r.claim.Workspace == ws {
 			out = append(out, r)
 		}
 	}
