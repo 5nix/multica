@@ -227,6 +227,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityProjectHandoffV2,
 		protocol.DaemonCapabilityProjectBranchV1,
 		protocol.DaemonCapabilityProjectCreateV1,
+		protocol.DaemonCapabilityProjectDirectoriesV1,
 		protocol.DaemonCapabilityProjectSparseV1,
 		protocol.DaemonCapabilityProjectMultiV1,
 		protocol.DaemonCapabilityJoinedWakeupsV1,
@@ -545,6 +546,9 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 	var negotiated bool
 	if task.ProjectHandoffDigest != "" {
 		capabilities = append(capabilities, protocol.DaemonCapabilityProjectHandoffV2)
+		if task.ProjectDirectoriesSupported {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectDirectoriesV1)
+		}
 		if task.ProjectHandoff != nil && len(task.ProjectHandoff.Checkout.Repositories) > 0 {
 			capabilities = append(capabilities, protocol.DaemonCapabilityProjectMultiV1)
 		}
@@ -573,7 +577,8 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 			}
 		}
 		if task.ProjectHandoffDigest != "" {
-			if task.ProjectHandoff == nil || task.ProjectHandoffDigest != response.ProjectHandoff.Digest() || !task.ProjectHandoff.Checkout.Equal(response.ProjectHandoff.Checkout) {
+			if task.ProjectHandoff == nil || task.ProjectHandoffDigest != response.ProjectHandoff.Digest() || !task.ProjectHandoff.Checkout.Equal(response.ProjectHandoff.Checkout) ||
+				(response.ProjectHandoff.NeedsDirectories() && !task.ProjectDirectoriesSupported) {
 				return fmt.Errorf("%w: missing or mismatched project work at start", errInvalidResponseBody)
 			}
 			*task.ProjectHandoff = *response.ProjectHandoff

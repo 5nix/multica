@@ -104,7 +104,8 @@ func openProjectCheckout(ctx context.Context, bare, dir string, p protocol.Proje
 }
 
 // Look up only the requested paths. With -t, Git includes their parent
-// trees even for absent files. A missing parent is never a draft location.
+// trees even for absent files. Check the first missing component separately:
+// a path below a tracked file or submodule also yields no tree entry.
 // Keep the results local to one validation pass; restore and release each
 // check the checkout and its ignore rules again.
 func projectEntries(ctx context.Context, bare, dir, ref string, files []protocol.ProjectEdit) (map[string]string, error) {
@@ -131,7 +132,7 @@ func projectEntries(ctx context.Context, bare, dir, ref string, files []protocol
 			entries[string(name)] = string(meta)
 			raw = rest
 		}
-		var drafts []string
+		var drafts, parents []string
 		for _, file := range group {
 			if _, tracked := entries[file.Path]; tracked {
 				continue
@@ -139,10 +140,24 @@ func projectEntries(ctx context.Context, bare, dir, ref string, files []protocol
 			if !file.Created || strings.HasPrefix(file.Path, ":") {
 				return nil, errProjectHandoff
 			}
-			if parent := path.Dir(file.Path); parent != "." && !strings.HasPrefix(entries[parent], "040000 tree ") {
+			parent := path.Dir(file.Path)
+			for parent != "." && entries[parent] == "" {
+				next := path.Dir(parent)
+				if next == "." || entries[next] != "" {
+					parents = append(parents, parent)
+				}
+				parent = next
+			}
+			if parent != "." && !strings.HasPrefix(entries[parent], "040000 tree ") {
 				return nil, errProjectHandoff
 			}
 			drafts = append(drafts, file.Path)
+		}
+		if len(parents) > 0 {
+			args := []string{"--literal-pathspecs", "--git-dir", bare, "ls-tree", "-z", ref, "--"}
+			if raw, err := runGitOutputContext(ctx, append(args, parents...)...); err != nil || len(raw) != 0 {
+				return nil, errProjectHandoff
+			}
 		}
 		if len(drafts) > 0 {
 			args := []string{"-C", dir, "check-ignore", "--no-index", "--"}
@@ -156,7 +171,30 @@ func projectEntries(ctx context.Context, bare, dir, ref string, files []protocol
 	return entries, nil
 }
 
-func projectFile(root *os.Root, entries map[string]string, name string, recorded bool) (protocol.ProjectEdit, error) {
+// On restore, an existing untracked directory must already contain a
+// receipt file. Every such file is checked before any writes are made.
+func draftDirectories(files []protocol.ProjectEdit, restoring *os.Root) map[string]bool {
+	dirs := make(map[string]bool)
+	for _, file := range files {
+		if file.CreatedParents == 0 {
+			continue
+		}
+		if restoring != nil {
+			info, err := restoring.Lstat(filepath.FromSlash(file.Path))
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+		}
+		dir := path.Dir(file.Path)
+		for range file.CreatedParents {
+			dirs[dir] = true
+			dir = path.Dir(dir)
+		}
+	}
+	return dirs
+}
+
+func projectFile(root *os.Root, entries map[string]string, name string, recorded bool, dirs map[string]bool) (protocol.ProjectEdit, error) {
 	var out protocol.ProjectEdit
 	local, err := filepath.Localize(name)
 	if err != nil || !filepath.IsLocal(local) {
@@ -164,6 +202,17 @@ func projectFile(root *os.Root, entries map[string]string, name string, recorded
 	}
 	for current := filepath.Dir(local); current != "."; current = filepath.Dir(current) {
 		info, err := root.Lstat(current)
+		parent := filepath.ToSlash(current)
+		if entries[parent] == "" {
+			out.CreatedParents++
+			if errors.Is(err, os.ErrNotExist) && !dirs[parent] {
+				continue
+			}
+			// Never adopt an unrelated local directory as a new draft tree.
+			if !dirs[parent] {
+				return out, errProjectHandoff
+			}
+		}
 		if err != nil || !info.IsDir() {
 			return out, errProjectHandoff
 		}
@@ -248,19 +297,40 @@ func verifyProjectWork(ctx context.Context, bare, dir string, h *protocol.Projec
 	if err != nil {
 		return err
 	}
+	dirs := draftDirectories(h.Files, nil)
 	for _, edit := range h.Files {
-		old, err := projectFile(root, entries, edit.Path, edit.Created)
-		if err != nil || old.BaseBlob != edit.BaseBlob || !bytes.Equal(old.Content, edit.Content) {
+		old, err := projectFile(root, entries, edit.Path, edit.Created, dirs)
+		if err != nil || old.CreatedParents != edit.CreatedParents || old.BaseBlob != edit.BaseBlob || !bytes.Equal(old.Content, edit.Content) {
 			return errProjectHandoff
 		}
 	}
 	return nil
 }
 
-func writeProjectFile(root *os.Root, edit protocol.ProjectEdit, create bool) error {
+func writeProjectFile(root *os.Root, edit protocol.ProjectEdit, create bool, known map[string]bool) error {
 	local := filepath.FromSlash(edit.Path)
 	if !create {
 		return root.WriteFile(local, edit.Content, 0600)
+	}
+	// Create only the absent suffix proven against the pinned tree. Never
+	// use MkdirAll, which can traverse an existing link or recreate a deleted
+	// tracked parent.
+	var dirs []string
+	for dir := filepath.Dir(local); len(dirs) < edit.CreatedParents; dir = filepath.Dir(dir) {
+		dirs = append(dirs, dir)
+	}
+	for _, dir := range slices.Backward(dirs) {
+		name := filepath.ToSlash(dir)
+		if known[name] {
+			if info, err := root.Lstat(dir); err != nil || !info.IsDir() {
+				return errProjectHandoff
+			}
+			continue
+		}
+		if err := root.Mkdir(dir, 0700); err != nil {
+			return err
+		}
+		known[name] = true
 	}
 	f, err := root.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -290,8 +360,12 @@ func restoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 	if err != nil {
 		return err
 	}
+	dirs := draftDirectories(h.Files, root)
 	for _, edit := range h.Files {
-		old, err := projectFile(root, entries, edit.Path, edit.Created)
+		old, err := projectFile(root, entries, edit.Path, edit.Created, dirs)
+		if old.CreatedParents != edit.CreatedParents {
+			return errProjectHandoff
+		}
 		if edit.Created && errors.Is(err, os.ErrNotExist) {
 			pending = append(pending, edit)
 			continue
@@ -314,7 +388,7 @@ func restoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := writeProjectFile(root, edit, edit.Created); err != nil {
+		if err := writeProjectFile(root, edit, edit.Created, dirs); err != nil {
 			return errProjectHandoff
 		}
 	}
@@ -324,11 +398,12 @@ func restoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 // ProjectEditor records only writes routed through the daemon. A raw diff
 // cannot prove how an unobserved change was produced.
 type ProjectEditor struct {
-	mu          sync.Mutex
-	bare, dir   string
-	expected    protocol.ProjectHandoff
-	closed      bool
-	allowCreate bool
+	mu               sync.Mutex
+	bare, dir        string
+	expected         protocol.ProjectHandoff
+	closed           bool
+	allowCreate      bool
+	allowDirectories bool
 }
 
 func NewProjectEditor(bare, dir string, work *protocol.ProjectHandoff, allowCreate bool) *ProjectEditor {
@@ -362,7 +437,12 @@ func (e *ProjectEditor) current(ctx context.Context, path string, allowCreate bo
 		root.Close()
 		return nil, empty, -1, err
 	}
-	old, err := projectFile(root, entries, name, created)
+	old, err := projectFile(root, entries, name, created, draftDirectories(files, nil))
+	if (index >= 0 && old.CreatedParents != files[index].CreatedParents) ||
+		(index < 0 && old.CreatedParents > 0 && !e.allowDirectories) {
+		root.Close()
+		return nil, empty, -1, errProjectHandoff
+	}
 	if allowCreate && index < 0 && old.Created && errors.Is(err, os.ErrNotExist) {
 		return root, old, index, nil
 	}
@@ -421,7 +501,7 @@ func (e *ProjectEditor) write(ctx context.Context, path string, content []byte, 
 	if !next.Valid() || (accept != nil && !accept(next)) {
 		return errProjectHandoff
 	}
-	if err := writeProjectFile(root, old, create); err != nil {
+	if err := writeProjectFile(root, old, create, draftDirectories(e.expected.Files, nil)); err != nil {
 		return errProjectHandoff
 	}
 	e.expected = next

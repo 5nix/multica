@@ -21,7 +21,12 @@ type ProjectTree struct {
 	Bare, Dir string
 }
 
-func RestoreProjectWorkspace(ctx context.Context, trees []ProjectTree, work *protocol.ProjectHandoff, allowCreate bool) (*ProjectWorkspace, error) {
+type ProjectWriteOptions struct {
+	CreateFiles       bool
+	CreateDirectories bool
+}
+
+func RestoreProjectWorkspace(ctx context.Context, trees []ProjectTree, work *protocol.ProjectHandoff, options ProjectWriteOptions) (*ProjectWorkspace, error) {
 	if !work.Valid() || len(trees) != len(work.Checkout.Members()) {
 		return nil, errProjectHandoff
 	}
@@ -36,7 +41,9 @@ func RestoreProjectWorkspace(ctx context.Context, trees []ProjectTree, work *pro
 				return nil, err
 			}
 		}
-		w.editors = append(w.editors, NewProjectEditor(tree.Bare, tree.Dir, &part, allowCreate))
+		editor := NewProjectEditor(tree.Bare, tree.Dir, &part, options.CreateFiles)
+		editor.allowDirectories = options.CreateFiles && options.CreateDirectories
+		w.editors = append(w.editors, editor)
 	}
 	for _, e := range w.editors {
 		if err := RestoreProjectWork(ctx, e.bare, e.dir, &e.expected); err != nil {

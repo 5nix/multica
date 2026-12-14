@@ -410,8 +410,13 @@ type AgentTaskResponse struct {
 	projectHandoffCapable     bool
 	projectBranchCapable      bool
 	projectCreateCapable      bool
+	projectDirectoriesCapable bool
 	projectSparseCapable      bool
 	projectMultiCapable       bool
+
+	// Directory support alone does not grant permission to create files.
+	ProjectDirectoriesSupported bool `json:"project_directories_supported,omitempty"`
+
 	ProjectCreateSupported    bool                     `json:"project_create_supported,omitempty"`
 	ProjectHandoffDigest      string                   `json:"project_handoff_digest,omitempty"`
 	ProjectHandoff            *protocol.ProjectHandoff `json:"project_handoff,omitempty"`

@@ -391,6 +391,79 @@ func TestTeamProjectNewFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Run("nested drafts", func(t *testing.T) {
+		src := checkout()
+		trees := []repocache.ProjectTree{{Bare: bare, Dir: src}}
+		w, err := repocache.RestoreProjectWorkspace(ctx, trees, input, repocache.ProjectWriteOptions{CreateFiles: true, CreateDirectories: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		draft := filepath.Join(src, "src/review/count.py")
+		if data, err := w.Read(ctx, draft); data != nil || err != protocol.ErrProjectFileAbsent {
+			t.Fatalf("probe absent nested draft: %v", err)
+		}
+		for _, name := range []string{"src/local.txt", "src/settings.json", "identity.txt/child.py", ".env/data.md", "src/.private/task.md"} {
+			if w.Write(ctx, filepath.Join(src, name), []byte("refuse")) == nil {
+				t.Fatalf("unexpected write to %s", name)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(src, "src")); !os.IsNotExist(err) {
+			t.Fatal("probe or refused write created a directory")
+		}
+		for _, name := range []string{"src/review/count.py", "src/review/tasks.md", "src/docs/next.md"} {
+			if err := w.Write(ctx, filepath.Join(src, name), []byte(name)); err != nil {
+				t.Fatalf("create %s: %v", name, err)
+			}
+		}
+		if err := w.Write(ctx, draft, []byte("src/review/count.py")); err != nil {
+			t.Fatal(err)
+		}
+		work, err := w.Finish(ctx)
+		if err != nil || len(work.Files) != 3 || !work.NeedsDirectories() {
+			t.Fatalf("missing drafts: %v", err)
+		}
+		dst := checkout()
+		legacy := repocache.NewProjectEditor(bare, dst, input, true)
+		if legacy.Write(ctx, filepath.Join(dst, "src/review/tasks.md"), []byte("old")) == nil {
+			t.Fatal("created directories without support")
+		}
+		work.Files[2].CreatedParents--
+		if repocache.RestoreProjectWork(ctx, bare, dst, work) == nil {
+			t.Fatal("accepted incorrect parent count")
+		}
+		work.Files[2].CreatedParents++
+		if _, err := os.Stat(filepath.Join(dst, "src")); !os.IsNotExist(err) {
+			t.Fatal("invalid receipt partially restored")
+		}
+		if err := os.Mkdir(filepath.Join(dst, "src"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if repocache.RestoreProjectWork(ctx, bare, dst, work) == nil {
+			t.Fatal("adopted an unrelated local directory")
+		}
+		if err := os.Remove(filepath.Join(dst, "src")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("unrelated", filepath.Join(dst, "src")); err != nil {
+			t.Fatal(err)
+		}
+		if repocache.RestoreProjectWork(ctx, bare, dst, work) == nil {
+			t.Fatal("restored through link")
+		}
+		if err := os.Remove(filepath.Join(dst, "src")); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := repocache.RestoreProjectWork(ctx, bare, dst, work); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, file := range work.Files {
+			if data, err := os.ReadFile(filepath.Join(dst, file.Path)); err != nil || string(data) != file.Path {
+				t.Fatalf("missing %s: %v", file.Path, err)
+			}
+		}
+	})
 	t.Run("read only dependencies", func(t *testing.T) {
 		dir := checkout()
 		editor := repocache.NewProjectEditor(bare, dir, input, true)
@@ -766,7 +839,16 @@ func TestTeamProjectSparseCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	editor := repocache.NewProjectEditor(bare, r.Path, input, true)
+	editor, err := repocache.RestoreProjectWorkspace(ctx, []repocache.ProjectTree{{Bare: bare, Dir: r.Path}}, input, repocache.ProjectWriteOptions{CreateFiles: true, CreateDirectories: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Write(ctx, filepath.Join(r.Path, "docs/guide/drafts/new.md"), []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if editor.Write(ctx, filepath.Join(r.Path, "other/new/notes.md"), []byte("outside")) == nil {
+		t.Fatal("created a directory outside the selected paths")
+	}
 	if err := editor.Write(ctx, filepath.Join(r.Path, "資料", "notes.md"), []byte("updated")); err != nil {
 		t.Fatal(err)
 	}
@@ -826,7 +908,7 @@ func TestTeamProjectMultiWorkspace(t *testing.T) {
 		}
 	}
 	src := checkout()
-	ws, err := repocache.RestoreProjectWorkspace(ctx, src, &protocol.ProjectHandoff{Checkout: project}, true)
+	ws, err := repocache.RestoreProjectWorkspace(ctx, src, &protocol.ProjectHandoff{Checkout: project}, repocache.ProjectWriteOptions{CreateFiles: true, CreateDirectories: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -864,7 +946,7 @@ func TestTeamProjectMultiWorkspace(t *testing.T) {
 	if err := os.WriteFile(identity(dst[1]), []byte("conflict"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repocache.RestoreProjectWorkspace(ctx, dst, work, true); err == nil {
+	if _, err := repocache.RestoreProjectWorkspace(ctx, dst, work, repocache.ProjectWriteOptions{CreateFiles: true, CreateDirectories: true}); err == nil {
 		t.Fatal("accepted conflict")
 	}
 	check(dst[1], "conflict")
@@ -873,7 +955,7 @@ func TestTeamProjectMultiWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		ws, err = repocache.RestoreProjectWorkspace(ctx, dst, work, true)
+		ws, err = repocache.RestoreProjectWorkspace(ctx, dst, work, repocache.ProjectWriteOptions{CreateFiles: true, CreateDirectories: true})
 		if err != nil {
 			t.Fatal(err)
 		}

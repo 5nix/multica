@@ -154,3 +154,32 @@ func TestProjectDependencyReads(t *testing.T) {
 		t.Error("changed source limit")
 	}
 }
+
+func TestProjectCreatedParents(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	work := ProjectHandoff{Checkout: ProjectCheckout{ProjectID: "project", ResourceID: "repo", URL: "https://example.invalid/repo", Ref: base}}
+	edit := ProjectEdit{Path: "src/new/task.md", Created: true, CreatedParents: 2}
+	work.Files = []ProjectEdit{edit}
+	digest := work.Digest()
+	if digest == "" || !work.NeedsDirectories() {
+		t.Fatal("missing directory receipt")
+	}
+	for _, n := range []int{-1, 3} {
+		work.Files[0].CreatedParents = n
+		if work.Valid() {
+			t.Fatalf("accepted parent count %d", n)
+		}
+	}
+	work.Files[0].CreatedParents = 0
+	if work.Digest() == "" || work.Digest() == digest || work.NeedsDirectories() {
+		t.Fatal("directory count not bound to receipt")
+	}
+	work.Files[0] = ProjectEdit{Path: edit.Path, BaseBlob: base, CreatedParents: 1}
+	if work.Valid() {
+		t.Fatal("tracked file cannot have new parents")
+	}
+	work.Files = []ProjectEdit{{Path: "src.md", Created: true}, {Path: "src.md/item.md", Created: true, CreatedParents: 1}}
+	if work.Valid() {
+		t.Fatal("file is also a directory")
+	}
+}

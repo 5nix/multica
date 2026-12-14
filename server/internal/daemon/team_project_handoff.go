@@ -96,7 +96,10 @@ func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *exec
 	if !work.Checkout.Accepts(bound.Checkout) {
 		return nil, invalid
 	}
-	workspace, err := repocache.RestoreProjectWorkspace(ctx, trees, &bound, task.ProjectCreateSupported)
+	workspace, err := repocache.RestoreProjectWorkspace(ctx, trees, &bound, repocache.ProjectWriteOptions{
+		CreateFiles:       task.ProjectCreateSupported,
+		CreateDirectories: task.ProjectDirectoriesSupported,
+	})
 	if err != nil {
 		return nil, err
 	}

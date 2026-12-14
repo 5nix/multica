@@ -5002,11 +5002,12 @@ func (s *TaskService) maybeLogClaimSlow(agentID pgtype.UUID, outcome string, sta
 type TaskStartCapabilities struct {
 	// Filled under the generation lock. Only the successful start response
 	// may carry the previously authorized edits.
-	ProjectWork    *protocol.ProjectHandoff
-	ProjectSparse  bool
-	ProjectMulti   bool
-	Supplement     bool
-	ProcessCleanup bool
+	ProjectWork        *protocol.ProjectHandoff
+	ProjectSparse      bool
+	ProjectMulti       bool
+	ProjectDirectories bool
+	Supplement         bool
+	ProcessCleanup     bool
 }
 
 // StartTask transitions a dispatched task to running.
@@ -5083,7 +5084,8 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 			if err := json.Unmarshal(route.ProjectHandoff, &work); err != nil {
 				return nil, err
 			}
-			if (work.Checkout.Sparse() && !capabilities[0].ProjectSparse) || (len(work.Checkout.Repositories) > 0 && !capabilities[0].ProjectMulti) {
+			if (work.NeedsDirectories() && !capabilities[0].ProjectDirectories) ||
+				(work.Checkout.Sparse() && !capabilities[0].ProjectSparse) || (len(work.Checkout.Repositories) > 0 && !capabilities[0].ProjectMulti) {
 				return nil, errFallbackDenied
 			}
 			*capabilities[0].ProjectWork = work

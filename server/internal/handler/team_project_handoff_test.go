@@ -17,7 +17,7 @@ func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskRe
 	t.Helper()
 	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtime+"/tasks/claim", nil)
 	if supported {
-		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1,project-multi-v1")
+		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1,project-multi-v1,project-directories-v1")
 	}
 	var out struct {
 		Task *AgentTaskResponse `json:"task"`
@@ -143,7 +143,7 @@ func TestTeamProjectHandoff(t *testing.T) {
 }
 
 func TestTeamProjectHandoffRefusal(t *testing.T) {
-	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "tracked-only successor", "non-sparse successor", "cancelled"} {
+	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "v2 branch successor", "tracked-only successor", "flat-only successor", "non-sparse successor", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, project, base, _, _ := newProjectWork(t)
 			if scenario == "non-sparse successor" {
@@ -178,6 +178,12 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 					t.Fatal("missing create capability")
 				}
 				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "draft.txt", Created: true, Content: []byte("new draft")}}
+			}
+			if scenario == "flat-only successor" {
+				if !got.ProjectDirectoriesSupported {
+					t.Fatal("missing directory support")
+				}
+				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "src/review/draft.md", Created: true, CreatedParents: 2, Content: []byte("nested")}}
 			}
 			report.ExecutionRelease.ProjectEditDigest = got.ProjectHandoff.Digest()
 			replace := func() {
@@ -216,7 +222,7 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 				}
 				dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
 				var invalid *AgentTaskResponse
-				if scenario == "v1 successor" || scenario == "v2 branch successor" || scenario == "tracked-only successor" || scenario == "non-sparse successor" {
+				if scenario == "v1 successor" || scenario == "v2 branch successor" || scenario == "tracked-only successor" || scenario == "flat-only successor" || scenario == "non-sparse successor" {
 					req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+f.primary.RuntimeID+"/tasks/claim", nil)
 					caps := "project-handoff-v1,task-scoped-repos-v1"
 					if scenario == "v2 branch successor" {
@@ -224,6 +230,9 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 					}
 					if scenario == "tracked-only successor" {
 						caps = "project-handoff-v2,task-scoped-repos-v1,project-branch-v1"
+					}
+					if scenario == "flat-only successor" {
+						caps = "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1,project-multi-v1"
 					}
 					if scenario == "non-sparse successor" {
 						caps = "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1"
@@ -250,6 +259,13 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 					next := claimProjectWork(t, f.backup.RuntimeID, true)
 					if next == nil || next.ID != child || next.ProjectHandoffDigest != report.ExecutionRelease.ProjectEditDigest || len(next.ProjectHandoff.Files) != 0 {
 						t.Fatal("compatible backup could not resume the same queued task")
+					}
+					if scenario == "flat-only successor" {
+						legacy := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+child+"/start", map[string]any{"runtime_id": next.RuntimeID, "dispatched_at": *next.DispatchedAt, "capabilities": []string{"project-handoff-v2", "project-create-v1"}})
+						testutil.Call(t, testHandler.StartTask, withURLParam(legacy, "taskId", child)).Want(http.StatusConflict)
+						if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id=$1 AND status='dispatched'", child) != 1 {
+							t.Fatal("incompatible start consumed the claim")
+						}
 					}
 				}
 				return

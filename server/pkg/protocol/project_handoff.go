@@ -14,6 +14,7 @@ import (
 
 const DaemonCapabilityProjectMultiV1 = "project-multi-v1"
 const DaemonCapabilityProjectHandoffV2 = "project-handoff-v2"
+const DaemonCapabilityProjectDirectoriesV1 = "project-directories-v1"
 const DaemonCapabilityProjectCreateV1 = "project-create-v1"
 const DaemonCapabilityProjectSparseV1 = "project-sparse-v1"
 const DaemonCapabilityProjectBranchV1 = "project-branch-v1"
@@ -157,6 +158,8 @@ type ProjectEdit struct {
 	BaseBlob   string `json:"base_blob"`
 	Created    bool   `json:"created,omitempty"`
 	Content    []byte `json:"content"`
+	// Number of trailing parent directories absent from the pinned tree.
+	CreatedParents int `json:"created_parents,omitempty"`
 }
 
 // ErrProjectFileAbsent means a permitted read path was absent both from
@@ -177,9 +180,9 @@ func (edit ProjectEdit) validText(limit int) bool {
 		}
 	}
 	if edit.Created {
-		return edit.BaseBlob == ""
+		return edit.BaseBlob == "" && edit.CreatedParents >= 0 && edit.CreatedParents <= strings.Count(name, "/")
 	}
-	return projectCommit(edit.BaseBlob)
+	return edit.CreatedParents == 0 && projectCommit(edit.BaseBlob)
 }
 
 func (edit ProjectEdit) editable() bool {
@@ -218,6 +221,10 @@ func (edit ProjectEdit) CanReportAbsence() bool {
 	return edit.Created && len(edit.Content) == 0 && edit.validText(edit.ReadLimit())
 }
 
+func (h *ProjectHandoff) NeedsDirectories() bool {
+	return slices.ContainsFunc(h.Files, func(edit ProjectEdit) bool { return edit.CreatedParents > 0 })
+}
+
 func (h *ProjectHandoff) Valid() bool {
 	if h == nil || !h.Checkout.Pinned() || len(h.Files) > 64 {
 		return false
@@ -241,6 +248,13 @@ func (h *ProjectHandoff) Valid() bool {
 			return false
 		}
 		seen[key] = true
+	}
+	for key := range seen {
+		for parent := path.Dir(key.path); parent != "."; parent = path.Dir(parent) {
+			if seen[location{key.resource, parent}] {
+				return false
+			}
+		}
 	}
 	return true
 }
