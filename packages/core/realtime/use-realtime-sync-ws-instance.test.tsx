@@ -15,7 +15,7 @@ import { defaultStorage } from "../platform/storage";
 import { issueKeys } from "../issues/queries";
 import { issueSystemWakeupsOptions, issueWakeupsOptions } from "../issues/wakeups";
 import { chatKeys } from "../chat/queries";
-import { runtimeKeys } from "../runtimes/queries";
+import { runtimeKeys, teamQuotaOptions, teamQuotaUsageOptions } from "../runtimes/queries";
 import { agentActivityKeys, agentRunCountsKeys, agentTaskSnapshotKeys, agentTaskSnapshotOptions, agentTasksKeys, taskUsageKeys, workspaceWorkingAgentsKeys, workspaceWorkingAgentsOptions } from "../agents/queries";
 import { myInvitationListOptions, workspaceKeys } from "../workspace/queries";
 import { issueStatusKeys } from "../issue-statuses/queries";
@@ -430,6 +430,46 @@ describe("useRealtimeSync — ws instance change", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("refreshes the current viewer's open usage report after reconnect", async () => {
+    const ws = createMockWs();
+    const read = vi.fn().mockResolvedValue({ usage: [] });
+    const { unmount } = renderHook(() => {
+      useRealtimeSync(ws, stores);
+      useQuery({ ...teamQuotaUsageOptions("ws-1", "u1"), queryFn: read });
+    }, { wrapper: createWrapper(qc) });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await act(async () => { vi.mocked(ws.onReconnect).mock.calls[0]![0](); });
+    expect(read).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it.each(["reconnect", "member:updated"])("replaces an unfinished quota request on %s", async (event) => {
+    const ws = createMockWs();
+    const late = Promise.withResolvers<{ subscriptions: []; can_view_usage: boolean }>();
+    const read = vi.fn().mockReturnValueOnce(late.promise)
+      .mockResolvedValue({ subscriptions: [], can_view_usage: false });
+    const { result, unmount } = renderHook(() => {
+      useRealtimeSync(ws, stores);
+      return useQuery({ ...teamQuotaOptions("ws-1", "u1"), queryFn: read });
+    }, { wrapper: createWrapper(qc) });
+    const updated = vi.mocked(ws.on).mock.calls.find(([name]) => name === "member:updated")?.[1];
+    const member = (user_id: string, workspace_id = "ws-1") => ({ member: { user_id, workspace_id, role: "member" } });
+    await act(async () => {
+      updated?.(member("u2"));
+      updated?.(member("u1", "ws-2"));
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      if (event === "reconnect") vi.mocked(ws.onReconnect).mock.calls[0]![0]();
+      else updated?.(member("u1"));
+      late.resolve({ subscriptions: [], can_view_usage: true });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data?.can_view_usage).toBe(false);
+    expect(read).toHaveBeenCalledTimes(2);
+    unmount();
   });
 
   it("invalidates per-chat-session caches (no wsId in key) on ws instance change", () => {

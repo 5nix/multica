@@ -30,7 +30,7 @@ import { projectKeys } from "../projects/queries";
 import { projectResourceKeys } from "../projects/resource-queries";
 import { pinKeys } from "../pins/queries";
 import { autopilotKeys } from "../autopilots/queries";
-import { runtimeKeys } from "../runtimes/queries";
+import { runtimeKeys, teamQuotaOptions, teamQuotaUsageOptions } from "../runtimes/queries";
 import { labelKeys } from "../labels/queries";
 import { propertyKeys } from "../properties/queries";
 import { issueStatusKeys } from "../issue-statuses/queries";
@@ -114,6 +114,7 @@ import type {
   IssueTableFacetsRequest,
   IssueTableQuerySpec,
   MemberAddedPayload,
+  MemberUpdatedPayload,
   WorkspaceDeletedPayload,
   WorkspaceUpdatedPayload,
   MemberRemovedPayload,
@@ -719,7 +720,7 @@ export function createChatReplyNotifier(
  * new WSClient instance is detected (workspace switch) to recover events
  * missed while disconnected.
  */
-function invalidateWorkspaceScopedQueries(qc: QueryClient): void {
+function invalidateWorkspaceScopedQueries(qc: QueryClient, userId?: string): void {
   const wsId = getCurrentWsId();
   if (wsId) {
     qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
@@ -735,6 +736,12 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient): void {
     qc.invalidateQueries({ queryKey: workspaceKeys.skills(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.invitations(wsId) });
     qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
+    if (userId) {
+      // Don't let a first load started before disconnect answer the refresh.
+      // Usage is separate from runtime liveness to avoid polling on daemon events.
+      void qc.cancelQueries({ queryKey: teamQuotaOptions(wsId, userId).queryKey, exact: true });
+      void qc.resetQueries({ queryKey: teamQuotaUsageOptions(wsId, userId).queryKey, exact: true });
+    }
     qc.invalidateQueries({ queryKey: runtimeKeys.all(wsId) });
     qc.invalidateQueries({ queryKey: autopilotKeys.all(wsId) });
     // Every open tab reconnects, and these two stay mounted for the whole
@@ -1858,6 +1865,16 @@ export function useRealtimeSync(
       }
     });
 
+    const unsubMemberUpdated = ws.on("member:updated", (p) => {
+      const member = (p as MemberUpdatedPayload | null)?.member;
+      const userId = authStore.getState().user?.id;
+      const wsId = getCurrentWsId();
+      if (wsId && userId && member?.user_id === userId && member.workspace_id === wsId) {
+        // Drop the previous role's summary while the server rechecks usage access.
+        void qc.resetQueries({ queryKey: teamQuotaOptions(wsId, userId).queryKey, exact: true });
+      }
+    });
+
     const unsubMemberRemoved = ws.on("member:removed", (p) => {
       const { user_id, workspace_id } = p as MemberRemovedPayload;
       const myUserId = authStore.getState().user?.id;
@@ -2399,6 +2416,7 @@ export function useRealtimeSync(
       unsubSubscriberRemoved();
       unsubWsUpdated();
       unsubWsDeleted();
+      unsubMemberUpdated();
       unsubMemberRemoved();
       unsubMemberAdded();
       unsubInvitationCreated();
@@ -2442,14 +2460,14 @@ export function useRealtimeSync(
     const unsub = client.onReconnect(async () => {
       logger.info("reconnected, refetching all data");
       try {
-        invalidateWorkspaceScopedQueries(qc);
+        invalidateWorkspaceScopedQueries(qc, authStore.getState().user?.id);
       } catch (e) {
         logger.error("reconnect refetch failed", e);
       }
     });
 
     return unsub;
-  }, [client, qc]);
+  }, [authStore, client, qc]);
 
   // New WSClient instance (workspace switch) -> invalidate workspace-scoped
   // queries to recover events missed while the previous instance was torn down.
@@ -2466,6 +2484,6 @@ export function useRealtimeSync(
     wsInstanceRef.current = client;
 
     logger.info("new WSClient instance detected, invalidating workspace queries");
-    invalidateWorkspaceScopedQueries(qc);
-  }, [client, qc]);
+    invalidateWorkspaceScopedQueries(qc, authStore.getState().user?.id);
+  }, [authStore, client, qc]);
 }
