@@ -18,7 +18,11 @@ import (
 // A muted or inaccessible notice is final for this wait, even after a restart.
 func deliverFallbackWait(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, workspace pgtype.UUID, notices *inbox.Deferred) error {
 	recipient := t.OriginatorUserID
-	if !recipient.Valid || t.OriginatorSource.String != attribution.SourceDirectHuman.String() || t.DelegatedFromTaskID.Valid {
+	// Scheduled and webhook runs retain the member who armed the trigger.
+	// Never substitute a rule publisher or agent owner from audit attribution.
+	source := attribution.Source(t.OriginatorSource.String)
+	if !recipient.Valid || t.DelegatedFromTaskID.Valid ||
+		(source != attribution.SourceDirectHuman && source != attribution.SourceTriggerOwner) {
 		return nil
 	}
 	a, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: t.AgentID, WorkspaceID: workspace})
