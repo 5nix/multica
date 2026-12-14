@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { RESOURCES } from "@multica/views/locales";
 import TeamGitHubCallback from "./page";
@@ -98,4 +98,29 @@ it("offers a fresh start after an uncertain exchange without replaying the code"
   expect(mock.complete).toHaveBeenCalledTimes(1);
   expect(mock.replace).not.toHaveBeenCalled();
   expect(screen.getByRole("link").getAttribute("href")).toBe("/team/settings?tab=profile");
+});
+
+it.each(["success", "error"])("ignores a late %s after an identity change", async (result) => {
+  let finish!: () => void;
+  mock.complete.mockReturnValue(new Promise<void>((resolve, reject) => {
+    finish = () => result === "success" ? resolve() : reject(new Error("unavailable"));
+  }));
+  const page = callback();
+  expect(mock.complete).toHaveBeenCalledTimes(1);
+  mock.user = { id: "other" };
+  page.rerender(view());
+  mock.user = { id: "user" };
+  page.rerender(view());
+  await act(async () => { finish(); });
+  expect(mock.replace).not.toHaveBeenCalled();
+  expect(screen.getByRole("link").getAttribute("href")).toBe("/login");
+});
+
+it("does not navigate away from a page opened during the exchange", async () => {
+  let finish!: () => void;
+  mock.complete.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+  callback().unmount();
+  await act(async () => { finish(); });
+  expect(mock.complete).toHaveBeenCalledTimes(1);
+  expect(mock.replace).not.toHaveBeenCalled();
 });

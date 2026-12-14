@@ -48,10 +48,23 @@ export default function TeamGitHubCallback() {
   const enabled = useFeatureEnabled("team_repos", false);
   const callback = useRef<ReturnType<typeof takeCallback> | undefined>(undefined);
   const handled = useRef(false);
+  const owner = useRef<string | null>(null);
+  const mounted = useRef(false);
   const [failure, setFailure] = useState<Failure | null>(null);
 
   useLayoutEffect(() => {
-    if (handled.current) return;
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (handled.current) {
+      if (owner.current && (userId !== owner.current || status !== "authenticated" || !enabled)) {
+        owner.current = null;
+        setFailure({});
+      }
+      return;
+    }
     if (callback.current === undefined) callback.current = takeCallback();
     if (status === "authenticating" || config === "idle" || config === "loading") return;
     handled.current = true;
@@ -62,14 +75,19 @@ export default function TeamGitHubCallback() {
       return;
     }
     const { context, code, cancelled } = result;
+    owner.current = context.userId;
     const settings = paths.workspace(context.slug).settings() + "?tab=profile";
     if (!enabled || config !== "ready" || isDesktopShell() || !code?.trim()) {
       setFailure({ settings, cancelled });
       return;
     }
     void api.completeTeamGitHub(context.wsId, context.installationId, context.state, code).then(
-      () => router.replace(settings),
-      () => setFailure({ settings }),
+      () => {
+        if (mounted.current && owner.current === context.userId) router.replace(settings);
+      },
+      () => {
+        if (mounted.current && owner.current === context.userId) setFailure({ settings });
+      },
     );
   }, [config, enabled, router, status, userId]);
 

@@ -247,6 +247,23 @@ describe("proxy runtime upstream rewrites", () => {
     }
   });
 
+  it.each(["/auth/team-github", "/auth/team-github/"])(
+    "protects the one-time callback URL before page scripts load on %s",
+    (path) => {
+      vi.stubEnv("REMOTE_API_URL", "https://backend.test");
+      try {
+        const res = proxy(makeRequest(path + "?code=example&state=test"));
+        expect(res.headers.get("x-middleware-rewrite")).toBeNull();
+        expect(res.headers.get("location")).toBeNull();
+        expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+        expect(res.headers.get("cache-control")).toBe("private, no-store");
+        expect(proxy(makeRequest("/login")).headers.get("referrer-policy")).toBeNull();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("does not rewrite frontend auth callback pages", () => {
     const previous = process.env.REMOTE_API_URL;
     process.env.REMOTE_API_URL = "http://backend:8080";
