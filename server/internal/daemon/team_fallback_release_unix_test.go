@@ -34,6 +34,7 @@ while IFS= read -r line; do
     *'"method":"session/prompt"'*)
       if test -f repo/identity.txt; then
         test ! -e repo/.env || exit 3
+        printf private > repo/.env
         case "$(cat repo/identity.txt)" in
           base) next=primary ;;
           primary) next=primarybackup ;;
@@ -55,6 +56,11 @@ done
 
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	repo := createNamedDaemonTestRepo(t, "base")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".env\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runDaemonTestGit(t, "-C", repo, "add", ".gitignore")
+	runDaemonTestGit(t, "-C", repo, "commit", "-m", "Ignore local settings")
 	ref := runDaemonTestGit(t, "-C", repo, "rev-parse", "HEAD")
 	work := &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{ProjectID: "89afcefd-bd2a-46b2-a8e6-c3bf813b77b5", ResourceID: "409118d9-6147-4511-aa81-a5dcb7e6600b", URL: repo, Ref: ref}}
 	var sourceDir string
@@ -64,6 +70,7 @@ done
 	}{
 		{"supported", nil},
 		{"project direct write", nil},
+		{"project staged change", nil},
 		{"project untracked file", nil},
 		{"project start denied", nil},
 		{"project handoff", nil},
@@ -77,9 +84,12 @@ done
 		t.Run(tc.name, func(t *testing.T) {
 			transfer := strings.HasPrefix(tc.name, "project ")
 			executable := fake
-			if tc.name == "project direct write" || tc.name == "project untracked file" {
+			if tc.name == "project direct write" || tc.name == "project untracked file" || tc.name == "project staged change" {
 				executable = filepath.Join(t.TempDir(), "traecli")
 				extra := "printf unknown >> repo/identity.txt"
+				if tc.name == "project staged change" {
+					extra = "git -C repo add identity.txt || exit 7"
+				}
 				if tc.name == "project untracked file" {
 					extra = "printf unknown > repo/extra.txt"
 				}

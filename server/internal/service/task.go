@@ -4961,6 +4961,9 @@ func (s *TaskService) maybeLogClaimSlow(agentID pgtype.UUID, outcome string, sta
 // TaskStartCapabilities records the capabilities offered for this exact run.
 // Persist these in the same transaction as running, before cancellation can win.
 type TaskStartCapabilities struct {
+	// Filled under the generation lock. Only the successful start response
+	// may carry the previously authorized edits.
+	ProjectWork    *protocol.ProjectHandoff
 	Supplement     bool
 	ProcessCleanup bool
 }
@@ -4979,6 +4982,16 @@ func (s *TaskService) StartTask(ctx context.Context, taskID pgtype.UUID, capabil
 		task, err = q.StartAgentTaskWithSupplement(ctx, db.StartAgentTaskWithSupplementParams{TaskID: taskID, EnableTaskSupplement: offered.Supplement, EnableProcessCleanup: offered.ProcessCleanup})
 		if err != nil {
 			return err
+		}
+		// A legacy start has no generation fence and cannot receive project edits.
+		if task.RetryOfTaskID.Valid && IsTeamFallbackTask(task) {
+			route, _, err := loadFallback(ctx, q, task)
+			if err != nil {
+				return err
+			}
+			if len(route.ProjectHandoff) > 0 {
+				return errFallbackDenied
+			}
 		}
 		if err := s.checkFallbackLaunch(ctx, q, task); err != nil {
 			return err
@@ -5013,6 +5026,23 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 	}
 	var change *qoderIssueChange
 	replay := task.Status == "running"
+	if task.RetryOfTaskID.Valid && IsTeamFallbackTask(task) {
+		route, _, err := loadFallback(ctx, qtx, task)
+		if err != nil {
+			return nil, err
+		}
+		if len(route.ProjectHandoff) > 0 {
+			if len(capabilities) == 0 || capabilities[0].ProjectWork == nil {
+				return nil, errFallbackDenied
+			}
+			if err := s.checkFallbackStart(ctx, qtx, task, route); err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(route.ProjectHandoff, capabilities[0].ProjectWork); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if !replay {
 		if err := s.checkFallbackLaunch(ctx, qtx, task); err != nil {
 			return nil, err

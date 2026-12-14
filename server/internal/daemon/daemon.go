@@ -9675,6 +9675,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	checkoutCtx, cancelCheckout := context.WithTimeout(ctx, prepareTimeout)
 	projectCheckout, err := d.prepareProjectHandoff(checkoutCtx, originalTask, env, envReused)
 	cancelCheckout()
+	if err != nil && originalTask.ProjectHandoff != nil && len(originalTask.ProjectHandoff.Files) == 0 {
+		taskLog.Warn("project handoff unavailable for this run", "task_id", task.ID)
+	}
 	if err != nil && originalTask.ProjectHandoff != nil && len(originalTask.ProjectHandoff.Files) > 0 {
 		return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("restore project work: %w", err))
 	}

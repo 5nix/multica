@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -57,4 +60,72 @@ func checkProjectHandoff(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 		return nil
 	}
 	return validateProjectCheckout(ctx, q, t, f.WorkspaceID, expected)
+}
+
+// DeferProjectHandoff preserves the exact undelivered generation's edits.
+// Advance past this worker if another authorized runtime exists. Otherwise
+// leave it queued for a capable poll without waking the same old daemon.
+func (s *TaskService) DeferProjectHandoff(ctx context.Context, task db.AgentTaskQueue) error {
+	var queued db.AgentTaskQueue
+	var notices inbox.Deferred
+	err := s.runInTx(ctx, func(q *db.Queries) error {
+		a, err := q.GetAgentForClaimUpdate(ctx, task.AgentID)
+		if err != nil {
+			return err
+		}
+		queued, err = q.RequeueAgentTaskAfterClaimFailure(ctx, db.RequeueAgentTaskAfterClaimFailureParams{
+			TaskID: task.ID, RuntimeID: task.RuntimeID, DispatchedAt: task.DispatchedAt,
+		})
+		if err != nil {
+			return err
+		}
+		f, targets, err := loadFallback(ctx, q, queued)
+		if err != nil {
+			return err
+		}
+		if len(f.ProjectHandoff) == 0 {
+			return errFallbackDenied
+		}
+		if err := s.checkFallbackStart(ctx, q, queued, f); err != nil {
+			return err
+		}
+		cfg, live, err := fallbackConfig(ctx, q, a)
+		if err != nil {
+			return err
+		}
+		if cfg.Version < f.Version || !primaryMatches(a, live) || !slices.Contains(live, targets[f.RowIndex].Row) {
+			return errFallbackDenied
+		}
+		for i := range targets {
+			if targets[i].RuntimeID == util.UUIDToString(task.RuntimeID) {
+				targets[i].Blocked = true
+			}
+		}
+		id, err := s.chooseFallback(ctx, q, a, &f, targets, live, fallbackAdvance)
+		if errors.Is(err, errFallbackDenied) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		queued, err = saveFallbackSelection(ctx, q, queued, f, id, false)
+		if err != nil {
+			return err
+		}
+		if f.Waiting {
+			return deliverFallbackWait(ctx, q, queued, f.WorkspaceID, &notices)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	notices.Flush(s.Bus)
+	s.forgetTaskReclaim(queued)
+	s.ReconcileAgentStatus(ctx, queued.AgentID)
+	s.broadcastTaskEvent(ctx, protocol.EventTaskQueued, queued)
+	if queued.RuntimeID != task.RuntimeID {
+		s.notifyRuntimeMayHaveWork(queued.RuntimeID, util.UUIDToString(queued.ID))
+	}
+	return nil
 }

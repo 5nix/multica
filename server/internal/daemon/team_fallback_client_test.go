@@ -247,3 +247,38 @@ func TestTeamFallbackCompletionReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamProjectStartReceipt(t *testing.T) {
+	checkout := protocol.ProjectCheckout{ProjectID: "project", ResourceID: "resource", URL: "https://example.invalid/project.git", Ref: "0123456789abcdef0123456789abcdef01234567"}
+	expected := &protocol.ProjectHandoff{Checkout: checkout, Files: []protocol.ProjectEdit{{Path: "pending.txt", BaseBlob: checkout.Ref, Content: []byte("preserve")}}}
+	for _, scenario := range []string{"valid", "empty", "changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Capabilities []string `json:"capabilities"`
+				}
+				if json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body.Capabilities, []string{protocol.DaemonCapabilityProjectHandoffV2}) {
+					t.Error("missing receipt negotiation")
+				}
+				out := map[string]any{}
+				switch scenario {
+				case "valid":
+					out["project_handoff"] = expected
+				case "changed":
+					out["project_handoff"] = &protocol.ProjectHandoff{Checkout: checkout}
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			}))
+			defer srv.Close()
+			task := Task{ID: "task", RuntimeID: "worker", DispatchedAt: "2026-01-02T03:04:05Z", StartClaimSupported: true, ProjectHandoff: &protocol.ProjectHandoff{Checkout: checkout}, ProjectHandoffDigest: expected.Digest()}
+			_, err := NewClient(srv.URL).StartTask(t.Context(), task)
+			if scenario == "valid" {
+				if err != nil || task.ProjectHandoff.Digest() != expected.Digest() {
+					t.Fatal("authorized project work was lost")
+				}
+			} else if err == nil || len(task.ProjectHandoff.Files) != 0 {
+				t.Fatal("accepted missing or inconsistent project work")
+			}
+		})
+	}
+}

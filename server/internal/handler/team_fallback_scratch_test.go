@@ -44,9 +44,11 @@ func startScratchDisconnect(t *testing.T, claim AgentTaskResponse, owner string)
 
 func startTraeDisconnect(t *testing.T, claim AgentTaskResponse, owner string) protocol.TaskFailRequest {
 	t.Helper()
-	start := newRequestAs(owner, http.MethodPost, "/api/daemon/tasks/"+claim.ID+"/start", map[string]string{
-		"runtime_id": claim.RuntimeID, "dispatched_at": *claim.DispatchedAt,
-	})
+	body := map[string]any{"runtime_id": claim.RuntimeID, "dispatched_at": *claim.DispatchedAt}
+	if claim.ProjectHandoffDigest != "" {
+		body["capabilities"] = []string{protocol.DaemonCapabilityProjectHandoffV2}
+	}
+	start := newRequestAs(owner, http.MethodPost, "/api/daemon/tasks/"+claim.ID+"/start", body)
 	testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", claim.ID)).Want(http.StatusOK)
 	const disconnect = `traecli session/prompt failed: session/prompt: Internal error (code=-32603, data={"message":"stream disconnected before completion: llm response empty stream","trae_error_info":"other","trae_stream_errors":[{"trae_error_info":{"response_stream_disconnected":{"http_status_code":200}}}]})`
 	reason := taskfailure.Classify(disconnect)

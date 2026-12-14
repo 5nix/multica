@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-const DaemonCapabilityProjectHandoffV1 = "project-handoff-v1"
+const DaemonCapabilityProjectHandoffV2 = "project-handoff-v2"
 
 // ProjectCheckout identifies a single immutable project resource. A branch
 // name or an equivalent replacement resource cannot stand in for this grant.

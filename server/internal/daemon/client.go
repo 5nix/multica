@@ -224,7 +224,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityPlatformSkillV1,
 		protocol.DaemonCapabilityCheckoutKeepsWorkV1,
 		protocol.DaemonCapabilityTaskScopedReposV1,
-		protocol.DaemonCapabilityProjectHandoffV1,
+		protocol.DaemonCapabilityProjectHandoffV2,
 		protocol.DaemonCapabilityJoinedWakeupsV1,
 		protocol.DaemonCapabilityWorkflowStatusRulesV1,
 		protocol.DaemonCapabilityWorkflowStatusMapV1,
@@ -539,6 +539,9 @@ var errStartClaimRejected = errors.New("task start claim rejected")
 
 func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...string) (bool, error) {
 	var negotiated bool
+	if task.ProjectHandoffDigest != "" {
+		capabilities = append(capabilities, protocol.DaemonCapabilityProjectHandoffV2)
+	}
 	var decodeResponse responseDecoder = func(r io.Reader) error {
 		data, err := io.ReadAll(io.LimitReader(r, maxStartTaskResponseBytes+1))
 		if err != nil {
@@ -548,8 +551,9 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 			return fmt.Errorf("%w: task start exceeds %d bytes", errInvalidResponseBody, maxStartTaskResponseBytes)
 		}
 		var response struct {
-			SupplementCapability     string `json:"supplement_capability"`
-			ProcessCleanupCapability string `json:"process_cleanup_capability"`
+			ProjectHandoff           *protocol.ProjectHandoff `json:"project_handoff"`
+			SupplementCapability     string                   `json:"supplement_capability"`
+			ProcessCleanupCapability string                   `json:"process_cleanup_capability"`
 		}
 		// Empty acknowledgements start the task without negotiating supplements.
 		// Invalid JSON fails without retrying; transport read failures can retry.
@@ -557,6 +561,12 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 			if err := json.Unmarshal(data, &response); err != nil {
 				return fmt.Errorf("%w: task start: %w", errInvalidResponseBody, err)
 			}
+		}
+		if task.ProjectHandoffDigest != "" {
+			if task.ProjectHandoff == nil || task.ProjectHandoffDigest != response.ProjectHandoff.Digest() || task.ProjectHandoff.Checkout != response.ProjectHandoff.Checkout {
+				return fmt.Errorf("%w: missing or mismatched project work at start", errInvalidResponseBody)
+			}
+			*task.ProjectHandoff = *response.ProjectHandoff
 		}
 		negotiated = response.SupplementCapability == protocol.DaemonCapabilityTaskSupplementV1
 		if slices.Contains(capabilities, protocol.DaemonCapabilityMuseAppProcessCleanupV1) && response.ProcessCleanupCapability != protocol.DaemonCapabilityMuseAppProcessCleanupV1 {

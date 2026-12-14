@@ -80,6 +80,7 @@ type ProjectWorkflowData struct {
 // Task represents a claimed task from the server.
 // Agent data (name, skills) is populated by the claim endpoint.
 type Task struct {
+	ProjectHandoffDigest      string                   `json:"project_handoff_digest,omitempty"`
 	ProjectHandoff            *protocol.ProjectHandoff `json:"project_handoff,omitempty"`
 	ExecutionReleaseSupported bool                     `json:"execution_release_supported,omitempty"`
 	// StartClaimSupported gates retries when talking to older servers.

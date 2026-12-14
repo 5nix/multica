@@ -2774,11 +2774,15 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			return err
 		}
 		if len(route.ProjectHandoff) != 0 {
+			if !resp.projectHandoffCapable || !resp.taskScopedRepos {
+				return &service.ClaimDeliveryAuthzError{Reason: "error_project_worker_upgrade", Detail: "worker cannot receive pending edits at start"}
+			}
 			var work protocol.ProjectHandoff
 			if json.Unmarshal(route.ProjectHandoff, &work) != nil || !work.Valid() || work.Checkout != checkout || resp.PriorSessionID != "" || resp.PriorWorkDir != "" {
 				return &service.ClaimDeliveryAuthzError{Reason: "error_team_project_handoff", Detail: "worker cannot restore the authorized project checkout"}
 			}
-			resp.ProjectHandoff = &work
+			resp.ProjectHandoffDigest = work.Digest()
+			resp.ProjectHandoff = &protocol.ProjectHandoff{Checkout: work.Checkout}
 		}
 	}
 	resp.ExecutionReleaseSupported = resp.StartClaimSupported && task.DispatchedAt.Valid &&
@@ -2924,12 +2928,13 @@ func (h *Handler) finalizeClaimDelivery(
 			response.RequestingUserProfileDescription = owner.ProfileDescription
 		}
 		if service.IsTeamFallbackTask(*task) {
-			if agent.RuntimeID != task.RuntimeID && !response.taskScopedRepos && slices.ContainsFunc(response.ProjectResources, func(resource ProjectResourceData) bool { return resource.ResourceType == "github_repo" }) {
-				return &service.ClaimDeliveryAuthzError{Reason: "error_team_worker_version", Detail: "backup runtime must support task-scoped repository checkout"}
-			}
 			if err := recordFallbackReleaseGrant(ctx, qtx, *task, agent, locked, response); err != nil {
 				return err
 			}
+			if agent.RuntimeID != task.RuntimeID && !response.taskScopedRepos && slices.ContainsFunc(response.ProjectResources, func(resource ProjectResourceData) bool { return resource.ResourceType == "github_repo" }) {
+				return &service.ClaimDeliveryAuthzError{Reason: "error_team_worker_version", Detail: "backup runtime must support task-scoped repository checkout"}
+			}
+
 		}
 		// The runtime row is locked for the duration of FinalizeTaskClaim. Use
 		// its current owner as the task-token identity rather than the stale
@@ -2953,6 +2958,11 @@ func (h *Handler) finalizeClaimDelivery(
 		return nil, h.cancelClaimedTaskBeforeLaunch(ctx, task, authzErr.Reason, authzErr.Detail), nil
 	case "error_entry_project_changed":
 		return nil, h.failClaimedTaskBeforeLaunch(ctx, task, "Project access changed before delivery.", taskfailure.ReasonInvalidTaskIdentity, "error_entry_project_changed", http.StatusConflict, "project unavailable"), nil
+	case "error_project_worker_upgrade":
+		if err := h.TaskService.DeferProjectHandoff(ctx, *task); err != nil {
+			return nil, nil, err
+		}
+		return nil, &claimBuildFailure{outcome: authzErr.Reason, settled: true}, nil
 	case "error_team_worker_version", "error_team_project_handoff":
 		return nil, h.failClaimedTaskBeforeLaunch(ctx, task,
 			"This worker cannot safely resume project work. Check its version and the original project repository before retrying.",
@@ -3412,7 +3422,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// Build response with fresh agent data (name + skills + custom_env + custom_args).
 	resp = taskToResponse(*task, runtimeWorkspaceID)
 	resp.taskScopedRepos = requestHasClientCapability(r, protocol.DaemonCapabilityTaskScopedReposV1)
-	resp.projectHandoffCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectHandoffV1)
+	resp.projectHandoffCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectHandoffV2)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
 	// squad-leader signal (daemon/prompt.go:taskIsSquadLeader). Clear the row's
 	// attribution SquadID here so non-leader squad member runs are never promoted
@@ -5489,6 +5499,9 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 		Supplement:     slices.Contains(req.Capabilities, protocol.DaemonCapabilityTaskSupplementV1),
 		ProcessCleanup: slices.Contains(req.Capabilities, protocol.DaemonCapabilityPiProcessCleanupV1) || slices.Contains(req.Capabilities, protocol.DaemonCapabilityMuseAppProcessCleanupV1),
 	}
+	if !legacy && slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectHandoffV2) {
+		offered.ProjectWork = &protocol.ProjectHandoff{}
+	}
 	var task *db.AgentTaskQueue
 	var err error
 	if legacy {
@@ -5524,6 +5537,9 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("task started", "task_id", taskID, "agent_id", uuidToString(task.AgentID))
 	resp := taskToResponse(*task, workspaceID)
+	if offered.ProjectWork.Valid() {
+		resp.ProjectHandoff = offered.ProjectWork
+	}
 	var result struct {
 		ProcessCleanupCapability string `json:"process_cleanup_capability"`
 	}

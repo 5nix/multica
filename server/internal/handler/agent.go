@@ -408,6 +408,7 @@ type AgentTaskResponse struct {
 
 	taskScopedRepos           bool
 	projectHandoffCapable     bool
+	ProjectHandoffDigest      string                   `json:"project_handoff_digest,omitempty"`
 	ProjectHandoff            *protocol.ProjectHandoff `json:"project_handoff,omitempty"`
 	ExecutionReleaseSupported bool                     `json:"execution_release_supported,omitempty"`
 	StartClaimSupported       bool                     `json:"start_claim_supported,omitempty"`

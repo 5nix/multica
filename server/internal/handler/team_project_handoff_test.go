@@ -17,7 +17,7 @@ func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskRe
 	t.Helper()
 	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtime+"/tasks/claim", nil)
 	if supported {
-		req.Header.Set("X-Client-Capabilities", "project-handoff-v1,task-scoped-repos-v1")
+		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1")
 	}
 	var out struct {
 		Task *AgentTaskResponse `json:"task"`
@@ -52,6 +52,22 @@ func TestTeamProjectHandoff(t *testing.T) {
 			got.IssueID != issueID || got.PriorSessionID != "" || got.PriorWorkDir != "" || got.AuthToken == "" || got.RuntimeID != row.RuntimeID {
 			t.Fatalf("attempt %d did not receive authorized project work", attempt)
 		}
+		if len(got.ProjectHandoff.Files) != 0 {
+			t.Fatal("claim leaked project files before start")
+		}
+		if attempt > 0 {
+			old := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+got.ID+"/start", map[string]string{"runtime_id": got.RuntimeID, "dispatched_at": *got.DispatchedAt})
+			testutil.Call(t, testHandler.StartTask, withURLParam(old, "taskId", got.ID)).Want(http.StatusConflict)
+		}
+		start := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+got.ID+"/start", map[string]any{"runtime_id": got.RuntimeID, "dispatched_at": *got.DispatchedAt, "capabilities": []string{"project-handoff-v2"}})
+		var ack AgentTaskResponse
+		testutil.Call(t, testHandler.StartTask, withURLParam(start, "taskId", got.ID)).Want(http.StatusOK).JSON(&ack)
+		if attempt > 0 {
+			if !ack.ProjectHandoff.Valid() || len(ack.ProjectHandoff.Files) != 1 || ack.ProjectHandoff.Digest() != got.ProjectHandoffDigest {
+				t.Fatal("authorized start did not release prior edits")
+			}
+			got.ProjectHandoff = ack.ProjectHandoff
+		}
 		cache := repocache.New(t.TempDir(), slog.Default())
 		dir := cachedBoardCheckout(t, *got, base, cache)()
 		bare := cache.Lookup(got.WorkspaceID, boardRepoURL)
@@ -73,6 +89,22 @@ func TestTeamProjectHandoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		if attempt == 3 {
+			// A replay of the same start is allowed only while this exact
+			// project resource remains authorized.
+			repeat := func(want int) {
+				req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+got.ID+"/start", map[string]any{"runtime_id": got.RuntimeID, "dispatched_at": *got.DispatchedAt, "capabilities": []string{"project-handoff-v2"}})
+				res := testutil.Call(t, testHandler.StartTask, withURLParam(req, "taskId", got.ID)).Want(want)
+				if want == http.StatusOK {
+					var replay AgentTaskResponse
+					res.JSON(&replay)
+					if replay.ProjectHandoff.Digest() != got.ProjectHandoffDigest {
+						t.Fatal("replayed start changed edits")
+					}
+				}
+			}
+			repeat(http.StatusOK)
+			dbfx.Exec(t, "UPDATE project_resource SET id=gen_random_uuid() WHERE project_id=$1", project)
+			repeat(http.StatusConflict)
 			if got.Agent.Model != row.Model || !strings.Contains(boardGit(t, dir, "diff"), strings.Repeat("+in progress\n", 3)+"+in progress") {
 				t.Fatal("backup did not continue the primary edits")
 			}
@@ -111,7 +143,7 @@ func TestTeamProjectHandoff(t *testing.T) {
 }
 
 func TestTeamProjectHandoffRefusal(t *testing.T) {
-	for _, scenario := range []string{"old client", "missing evidence", "unobserved edit", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "cancelled"} {
+	for _, scenario := range []string{"old client", "missing evidence", "digest mismatch", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "v1 successor", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, project, _, _ := newProjectWork(t)
 			got := claimProjectWork(t, f.primary.RuntimeID, scenario != "old client")
@@ -126,6 +158,9 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 			}
 			report := startTraeDisconnect(t, *got, testUserID)
 			report.ExecutionRelease.ProjectHandoff = got.ProjectHandoff
+			if strings.HasSuffix(scenario, "successor") {
+				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "work.txt", BaseBlob: strings.Repeat("a", 40), Content: []byte("pending")}}
+			}
 			report.ExecutionRelease.ProjectEditDigest = got.ProjectHandoff.Digest()
 			replace := func() {
 				dbfx.Exec(t, "UPDATE project_resource SET id=gen_random_uuid() WHERE project_id=$1", project)
@@ -133,7 +168,7 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 			switch scenario {
 			case "missing evidence":
 				report.ExecutionRelease.ProjectHandoff = nil
-			case "unobserved edit":
+			case "digest mismatch":
 				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "work.txt", BaseBlob: strings.Repeat("0", 40), Content: []byte("unobserved")}}
 			case "writer active":
 				report.ExecutionRelease.WriterReleased = false
@@ -155,15 +190,39 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 			if scenario != "cancelled" {
 				resp.Want(http.StatusOK)
 			}
-			if scenario == "replaced after failure" || scenario == "legacy successor" {
+			if scenario == "replaced after failure" || strings.HasSuffix(scenario, "successor") {
 				var child string
 				dbfx.QueryRow(t, "SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID).Scan(&child)
 				if scenario == "replaced after failure" {
 					replace()
 				}
 				dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
-				if claimProjectWork(t, f.primary.RuntimeID, scenario != "legacy successor") != nil || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", child) != 0 {
+				var invalid *AgentTaskResponse
+				if scenario == "v1 successor" {
+					req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+f.primary.RuntimeID+"/tasks/claim", nil)
+					req.Header.Set("X-Client-Capabilities", "project-handoff-v1,task-scoped-repos-v1")
+					var response struct {
+						Task *AgentTaskResponse `json:"task"`
+					}
+					testutil.Call(t, testHandler.ClaimTaskByRuntime, withURLParam(req, "runtimeId", f.primary.RuntimeID)).Want(http.StatusOK).JSON(&response)
+					invalid = response.Task
+				} else {
+					invalid = claimProjectWork(t, f.primary.RuntimeID, scenario == "replaced after failure")
+				}
+				if invalid != nil || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", child) != 0 {
 					t.Fatal("unauthorized successor received project work")
+				}
+				if strings.HasSuffix(scenario, "successor") {
+					if dbfx.Count(t, "SELECT count(*) FROM team_task_fallback WHERE task_id=$1 AND project_handoff IS NOT NULL", child) != 1 {
+						t.Fatal("old worker discarded project handoff")
+					}
+					if old := claimProjectWork(t, f.backup.RuntimeID, false); old != nil {
+						t.Fatal("last row disclosed files to old worker")
+					}
+					next := claimProjectWork(t, f.backup.RuntimeID, true)
+					if next == nil || next.ID != child || next.ProjectHandoffDigest != report.ExecutionRelease.ProjectEditDigest || len(next.ProjectHandoff.Files) != 0 {
+						t.Fatal("compatible backup could not resume the same queued task")
+					}
 				}
 				return
 			}
