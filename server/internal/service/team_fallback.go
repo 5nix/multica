@@ -122,6 +122,24 @@ func checkFallbackSource(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 		}
 	}
 	if len(projects) > 0 {
+		// Project membership and permission to invoke a shared agent can
+		// change independently while a task is waiting for its runtime.
+		if IsTeamFallbackTask(t) && t.OriginatorUserID.Valid && t.OriginatorUserID != owner {
+			agent, err := q.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: t.AgentID, WorkspaceID: workspace})
+			if err != nil {
+				return err
+			}
+			if agent.OwnerID != owner || agent.ArchivedAt.Valid {
+				return errFallbackDenied
+			}
+			allowed, err := memberMayInvokeAgent(ctx, q, agent, t.OriginatorUserID, workspace)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return errProjectInvocationRevoked
+			}
+		}
 		hidden, err := projectaccess.ForPrincipals(ctx, q, workspace, projectaccess.RunPrincipals(t, owner)...)
 		if err != nil {
 			return err
@@ -650,7 +668,9 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	if quick && quickWorkspace != util.UUIDToString(f.WorkspaceID) {
 		return nil, errFallbackDenied
 	}
-	if quick || (automation && prelaunch) {
+	// An offline runtime can mask a simultaneous access change at start.
+	// Check the source before carrying any unstarted dispatch forward.
+	if prelaunch && !discussion {
 		if err := checkFallbackSource(ctx, q, t, f.WorkspaceID, f.OwnerID); err != nil {
 			return nil, err
 		}
@@ -831,6 +851,10 @@ func releasedForClaim(t db.AgentTaskQueue, release *protocol.TaskExecutionReleas
 // then settle the exact dispatch without holding the start transaction open.
 var ErrFallbackUnavailable = fmt.Errorf("selected runtime unavailable: %w", pgx.ErrNoRows)
 
+// Like an unavailable runtime, a revoked invocation must be checked again
+// after the start transaction rolls back. It must never select another row.
+var errProjectInvocationRevoked = fmt.Errorf("project agent invocation revoked: %w", ErrFallbackUnavailable)
+
 // Read the rule and the creator's current authority in the same transaction
 // as the start or retry. A claim can outlive a rule edit or disable.
 func checkWakeupDispatch(ctx context.Context, q *db.Queries, task db.AgentTaskQueue) error {
@@ -948,6 +972,10 @@ func (s *TaskService) SettleUnavailableFallback(ctx context.Context, t db.AgentT
 		return false, nil
 	}
 	reason, err := s.fallbackLaunchBlock(ctx, s.Queries, t)
+	if errors.Is(err, errProjectInvocationRevoked) {
+		_, err = s.FailClaimedTask(ctx, t, "Agent access changed before launch.", taskfailure.ReasonInvalidTaskIdentity.String())
+		return err == nil, err
+	}
 	if err != nil || reason == "" {
 		return false, err
 	}
