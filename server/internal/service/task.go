@@ -5005,6 +5005,7 @@ type TaskStartCapabilities struct {
 	ProjectWork        *protocol.ProjectHandoff
 	ProjectSparse      bool
 	ProjectMulti       bool
+	ProjectAutopilot   bool
 	ProjectChat        bool
 	ProjectDirectories bool
 	Supplement         bool
@@ -5085,7 +5086,8 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 			if err := json.Unmarshal(route.ProjectHandoff, &work); err != nil {
 				return nil, err
 			}
-			if (task.ChatSessionID.Valid && !capabilities[0].ProjectChat) || (work.NeedsDirectories() && !capabilities[0].ProjectDirectories) ||
+			if (task.AutopilotRunID.Valid && !capabilities[0].ProjectAutopilot) || (task.ChatSessionID.Valid && !capabilities[0].ProjectChat) ||
+				(work.NeedsDirectories() && !capabilities[0].ProjectDirectories) ||
 				(work.Checkout.Sparse() && !capabilities[0].ProjectSparse) || (len(work.Checkout.Repositories) > 0 && !capabilities[0].ProjectMulti) {
 				return nil, errFallbackDenied
 			}
@@ -6002,6 +6004,9 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		if createRetry {
 			var child db.AgentTaskQueue
 			_, cerr := qtx.LockAgentForTaskEnqueue(ctx, t.AgentID)
+			if cerr == nil && plan != nil && t.AutopilotRunID.Valid {
+				_, cerr = qtx.LockTeamAutopilotRetry(ctx, db.LockTeamAutopilotRetryParams{RunID: t.AutopilotRunID, TaskID: t.ID})
+			}
 			if cerr == nil {
 				child, cerr = qtx.CreateRetryTask(ctx, db.CreateRetryTaskParams{
 					NewTaskID:            dbid.NewV7(),
@@ -6037,6 +6042,13 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 						ChildTaskID: child.ID, ParentTaskID: taskID,
 					}); err != nil {
 						return fmt.Errorf("copy retry channel delivery: %w", err)
+					}
+					if plan != nil && t.AutopilotRunID.Valid {
+						// LockTeamAutopilotRetry pinned the active attempt. Move
+						// the existing run before a waiter or listener sees it.
+						if _, err := qtx.UpdateAutopilotRunRunning(ctx, db.UpdateAutopilotRunRunningParams{ID: t.AutopilotRunID, TaskID: child.ID}); err != nil {
+							return fmt.Errorf("link automation retry: %w", err)
+						}
 					}
 					if plan != nil && plan.route.Waiting {
 						if err := deliverFallbackWait(ctx, qtx, child, plan.route.WorkspaceID, &notices); err != nil {

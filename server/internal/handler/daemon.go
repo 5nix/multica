@@ -2798,7 +2798,8 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 				return &service.ClaimDeliveryAuthzError{Reason: "error_team_project_handoff", Detail: "invalid project work"}
 			}
 			needsCreate := slices.ContainsFunc(work.Files, func(edit protocol.ProjectEdit) bool { return edit.Created })
-			if (task.ChatSessionID.Valid && !resp.projectChatCapable) || !resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.NeedsBranch() && !resp.projectBranchCapable) ||
+			if (task.AutopilotRunID.Valid && !resp.projectAutopilotCapable) || (task.ChatSessionID.Valid && !resp.projectChatCapable) ||
+				!resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.NeedsBranch() && !resp.projectBranchCapable) ||
 				(len(work.Checkout.Repositories) > 0 && !resp.projectMultiCapable) ||
 				(work.NeedsDirectories() && !resp.projectDirectoriesCapable) ||
 				(work.Checkout.Sparse() && !resp.projectSparseCapable) || (needsCreate && !resp.projectCreateCapable) {
@@ -2813,14 +2814,16 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			resp.ProjectHandoff = &protocol.ProjectHandoff{Checkout: work.Checkout}
 		}
 	}
-	issue := task.IssueID.Valid && !task.ChatSessionID.Valid
-	projectChat := !task.IssueID.Valid && task.ChatSessionID.Valid && task.ChatInputTaskID.Valid &&
+	issue := task.IssueID.Valid && !task.ChatSessionID.Valid && !task.AutopilotRunID.Valid
+	projectChat := !task.AutopilotRunID.Valid && !task.IssueID.Valid && task.ChatSessionID.Valid && task.ChatInputTaskID.Valid &&
 		resp.projectChatCapable && checkout.Grant() && !resp.ChatIntro && resp.ChatChannelType == "" &&
 		resp.ChatSkillMessage != nil && len(resp.ChatMessageAttachments) == 0
+	automation := task.AutopilotRunID.Valid && !task.IssueID.Valid && !task.ChatSessionID.Valid &&
+		resp.projectAutopilotCapable && checkout.Grant() && service.MatchesAutopilotGoal(task, resp.AutopilotID, resp.AutopilotTitle, resp.AutopilotDescription)
 	resp.ExecutionReleaseSupported = resp.StartClaimSupported && task.DispatchedAt.Valid &&
 		rt.Provider == "traecli" && !rt.ProfileID.Valid && !fallbackHasOverrides(agent) &&
-		(issue || projectChat) && service.CanReleaseFallbackRerun(task, checkout.Grant()) && !task.AutopilotRunID.Valid &&
-		!task.DocID.Valid && !task.SquadID.Valid && !task.RuleVersionID.Valid && !task.ChannelContextRevision.Valid &&
+		(issue || projectChat || automation) && service.CanReleaseFallbackRerun(task, checkout.Grant()) &&
+		!task.DocID.Valid && !task.SquadID.Valid && (!task.RuleVersionID.Valid || automation) && !task.ChannelContextRevision.Valid &&
 		(scratch || checkout.Pinned() || (resp.projectBranchCapable && checkout.Grant())) && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
 		len(resp.ConnectedApps)+len(resp.RemoteMCPConnections)+len(resp.PluginHookTools) == 0 &&
 		len(resp.Agent.CustomArgs)+len(resp.Agent.CustomEnv) == 0 && claimHasNoMCP(resp.Agent.McpConfig)
@@ -3462,6 +3465,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	resp.projectBranchCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectBranchV1)
 	resp.projectMultiCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectMultiV1)
 	resp.projectSparseCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectSparseV1)
+	resp.projectAutopilotCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectAutopilotV1)
 	resp.projectChatCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectChatV1)
 	resp.projectDirectoriesCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectDirectoriesV1)
 	resp.projectCreateCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectCreateV1)
@@ -5543,6 +5547,7 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if !legacy && slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectHandoffV2) {
 		offered.ProjectWork = &protocol.ProjectHandoff{}
+		offered.ProjectAutopilot = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectAutopilotV1)
 		offered.ProjectChat = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectChatV1)
 		offered.ProjectDirectories = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectDirectoriesV1)
 		offered.ProjectMulti = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectMultiV1)

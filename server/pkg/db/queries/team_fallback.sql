@@ -169,7 +169,8 @@ JOIN team_task_fallback next_route ON next_route.task_id = child.id AND next_rou
 WHERE parent.id = @task_id AND parent.status = 'failed'
   AND child.attempt > parent.attempt AND child.retry_of_task_id IS NOT NULL
   AND child.status IN ('queued', 'deferred', 'dispatched', 'running', 'waiting_local_directory')
-  AND (parent.issue_id IS NOT NULL OR parent.chat_session_id IS NOT NULL OR parent.doc_id IS NOT NULL)
+  AND (parent.issue_id IS NOT NULL OR parent.chat_session_id IS NOT NULL OR parent.doc_id IS NOT NULL OR parent.autopilot_run_id IS NOT NULL)
+  AND child.autopilot_run_id IS NOT DISTINCT FROM parent.autopilot_run_id
   AND child.issue_id IS NOT DISTINCT FROM parent.issue_id
   AND child.chat_session_id IS NOT DISTINCT FROM parent.chat_session_id
   AND child.chat_input_task_id IS NOT DISTINCT FROM parent.chat_input_task_id
@@ -180,7 +181,7 @@ WHERE parent.id = @task_id AND parent.status = 'failed'
 -- name: GetContinuousHandoffProject :one
 -- Rejoining must not revive a previous execution's file grant. Compare
 -- against the original dispatch, even after several retries or a requeue.
-SELECT p.id
+SELECT p.id, ap.id AS automation_id, ap.title AS automation_title, ap.description AS automation_description
 FROM team_task_fallback route
 JOIN agent_task_queue root ON root.id = route.root_task_id AND root.agent_id = route.agent_id
 LEFT JOIN issue i ON i.id = root.issue_id AND i.workspace_id = route.workspace_id
@@ -189,7 +190,13 @@ LEFT JOIN chat_session c ON c.id = root.chat_session_id AND c.workspace_id = rou
     AND root.issue_id IS NULL AND c.agent_id = root.agent_id AND c.creator_id = root.initiator_user_id
     AND c.id = @chat_session_id AND root.chat_input_task_id = root.id AND root.id = @chat_input_task_id
     AND c.project_id::text = root.context->>'chat_project_id'
-JOIN project p ON p.id = COALESCE(i.project_id, c.project_id) AND p.workspace_id = route.workspace_id
+LEFT JOIN autopilot_run r ON r.id = root.autopilot_run_id AND r.id = @autopilot_run_id
+    AND root.issue_id IS NULL AND root.chat_session_id IS NULL
+    AND r.task_id = route.task_id AND r.status = 'running'
+LEFT JOIN autopilot ap ON ap.id = r.autopilot_id AND ap.workspace_id = route.workspace_id
+    AND ap.assignee_id = root.agent_id AND ap.assignee_type = 'agent' AND ap.execution_mode = 'run_only'
+    AND ap.project_id::text = root.context->>'autopilot_project_id'
+JOIN project p ON p.id = COALESCE(i.project_id, c.project_id, ap.project_id) AND p.workspace_id = route.workspace_id
 WHERE route.task_id = @task_id AND route.workspace_id = @workspace_id
   AND route.agent_id = @agent_id
   AND NOT EXISTS (
@@ -203,3 +210,10 @@ WHERE route.task_id = @task_id AND route.workspace_id = @workspace_id
           (pm.user_id IS NULL OR pm.created_at > COALESCE(root.dispatched_at, root.created_at)))
     )
   );
+
+-- name: LockTeamAutopilotRetry :one
+-- Hold the active run through child insertion and relinking. A retired
+-- attempt must not change a terminal run or claim another dispatch.
+SELECT id FROM autopilot_run
+WHERE id = @run_id AND task_id = @task_id AND status = 'running'
+FOR NO KEY UPDATE;

@@ -21,7 +21,8 @@ JOIN team_task_fallback next_route ON next_route.task_id = child.id AND next_rou
 WHERE parent.id = $1 AND parent.status = 'failed'
   AND child.attempt > parent.attempt AND child.retry_of_task_id IS NOT NULL
   AND child.status IN ('queued', 'deferred', 'dispatched', 'running', 'waiting_local_directory')
-  AND (parent.issue_id IS NOT NULL OR parent.chat_session_id IS NOT NULL OR parent.doc_id IS NOT NULL)
+  AND (parent.issue_id IS NOT NULL OR parent.chat_session_id IS NOT NULL OR parent.doc_id IS NOT NULL OR parent.autopilot_run_id IS NOT NULL)
+  AND child.autopilot_run_id IS NOT DISTINCT FROM parent.autopilot_run_id
   AND child.issue_id IS NOT DISTINCT FROM parent.issue_id
   AND child.chat_session_id IS NOT DISTINCT FROM parent.chat_session_id
   AND child.chat_input_task_id IS NOT DISTINCT FROM parent.chat_input_task_id
@@ -212,7 +213,7 @@ func (q *Queries) GetChatSessionForClaim(ctx context.Context, id pgtype.UUID) (G
 }
 
 const getContinuousHandoffProject = `-- name: GetContinuousHandoffProject :one
-SELECT p.id
+SELECT p.id, ap.id AS automation_id, ap.title AS automation_title, ap.description AS automation_description
 FROM team_task_fallback route
 JOIN agent_task_queue root ON root.id = route.root_task_id AND root.agent_id = route.agent_id
 LEFT JOIN issue i ON i.id = root.issue_id AND i.workspace_id = route.workspace_id
@@ -221,11 +222,17 @@ LEFT JOIN chat_session c ON c.id = root.chat_session_id AND c.workspace_id = rou
     AND root.issue_id IS NULL AND c.agent_id = root.agent_id AND c.creator_id = root.initiator_user_id
     AND c.id = $2 AND root.chat_input_task_id = root.id AND root.id = $3
     AND c.project_id::text = root.context->>'chat_project_id'
-JOIN project p ON p.id = COALESCE(i.project_id, c.project_id) AND p.workspace_id = route.workspace_id
-WHERE route.task_id = $4 AND route.workspace_id = $5
-  AND route.agent_id = $6
+LEFT JOIN autopilot_run r ON r.id = root.autopilot_run_id AND r.id = $4
+    AND root.issue_id IS NULL AND root.chat_session_id IS NULL
+    AND r.task_id = route.task_id AND r.status = 'running'
+LEFT JOIN autopilot ap ON ap.id = r.autopilot_id AND ap.workspace_id = route.workspace_id
+    AND ap.assignee_id = root.agent_id AND ap.assignee_type = 'agent' AND ap.execution_mode = 'run_only'
+    AND ap.project_id::text = root.context->>'autopilot_project_id'
+JOIN project p ON p.id = COALESCE(i.project_id, c.project_id, ap.project_id) AND p.workspace_id = route.workspace_id
+WHERE route.task_id = $5 AND route.workspace_id = $6
+  AND route.agent_id = $7
   AND NOT EXISTS (
-    SELECT 1 FROM unnest($7::uuid[]) AS actor(user_id)
+    SELECT 1 FROM unnest($8::uuid[]) AS actor(user_id)
     LEFT JOIN member m ON m.workspace_id = p.workspace_id AND m.user_id = actor.user_id
     LEFT JOIN project_member pm ON pm.workspace_id = p.workspace_id
       AND pm.project_id = p.id AND pm.user_id = actor.user_id
@@ -241,27 +248,41 @@ type GetContinuousHandoffProjectParams struct {
 	IssueID         pgtype.UUID   `json:"issue_id"`
 	ChatSessionID   pgtype.UUID   `json:"chat_session_id"`
 	ChatInputTaskID pgtype.UUID   `json:"chat_input_task_id"`
+	AutopilotRunID  pgtype.UUID   `json:"autopilot_run_id"`
 	TaskID          pgtype.UUID   `json:"task_id"`
 	WorkspaceID     pgtype.UUID   `json:"workspace_id"`
 	AgentID         pgtype.UUID   `json:"agent_id"`
 	Principals      []pgtype.UUID `json:"principals"`
 }
 
+type GetContinuousHandoffProjectRow struct {
+	ID                    pgtype.UUID `json:"id"`
+	AutomationID          pgtype.UUID `json:"automation_id"`
+	AutomationTitle       pgtype.Text `json:"automation_title"`
+	AutomationDescription pgtype.Text `json:"automation_description"`
+}
+
 // Rejoining must not revive a previous execution's file grant. Compare
 // against the original dispatch, even after several retries or a requeue.
-func (q *Queries) GetContinuousHandoffProject(ctx context.Context, arg GetContinuousHandoffProjectParams) (pgtype.UUID, error) {
+func (q *Queries) GetContinuousHandoffProject(ctx context.Context, arg GetContinuousHandoffProjectParams) (GetContinuousHandoffProjectRow, error) {
 	row := q.db.QueryRow(ctx, getContinuousHandoffProject,
 		arg.IssueID,
 		arg.ChatSessionID,
 		arg.ChatInputTaskID,
+		arg.AutopilotRunID,
 		arg.TaskID,
 		arg.WorkspaceID,
 		arg.AgentID,
 		arg.Principals,
 	)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i GetContinuousHandoffProjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.AutomationID,
+		&i.AutomationTitle,
+		&i.AutomationDescription,
+	)
+	return i, err
 }
 
 const getTeamFallbackConfig = `-- name: GetTeamFallbackConfig :one
@@ -530,6 +551,26 @@ func (q *Queries) ListTeamFallbackPending(ctx context.Context, arg ListTeamFallb
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTeamAutopilotRetry = `-- name: LockTeamAutopilotRetry :one
+SELECT id FROM autopilot_run
+WHERE id = $1 AND task_id = $2 AND status = 'running'
+FOR NO KEY UPDATE
+`
+
+type LockTeamAutopilotRetryParams struct {
+	RunID  pgtype.UUID `json:"run_id"`
+	TaskID pgtype.UUID `json:"task_id"`
+}
+
+// Hold the active run through child insertion and relinking. A retired
+// attempt must not change a terminal run or claim another dispatch.
+func (q *Queries) LockTeamAutopilotRetry(ctx context.Context, arg LockTeamAutopilotRetryParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockTeamAutopilotRetry, arg.RunID, arg.TaskID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockTeamFallbackPending = `-- name: LockTeamFallbackPending :one

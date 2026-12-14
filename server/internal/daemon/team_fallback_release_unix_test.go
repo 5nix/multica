@@ -811,6 +811,10 @@ func TestTeamProjectResumePrompt(t *testing.T) {
 	if got := projectWorkspacePrompt(task); strings.Contains(got, "issue") || !strings.Contains(got, "current chat request") {
 		t.Fatalf("wrong resumption instructions for a direct chat: %q", got)
 	}
+	task.ChatSessionID, task.AutopilotRunID = "", "run"
+	if got := projectWorkspacePrompt(task); strings.Contains(got, "issue") || !strings.Contains(got, "automation instructions") {
+		t.Fatalf("wrong resumption instructions for an automation: %q", got)
+	}
 	task.ProjectHandoff.Files[0].Content = []byte(strings.Repeat("- [X] marker\n", 10000))
 	if got := projectWorkspacePrompt(task); len(got) > 1024 || !strings.Contains(got, "checked on line 1") {
 		t.Fatalf("unbounded or missing checklist summary (%d bytes)", len(got))

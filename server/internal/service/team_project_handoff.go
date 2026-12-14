@@ -18,7 +18,10 @@ import (
 // A retry is tied to the original resource, not to whatever repository
 // happens to be attached when the next runtime asks for work.
 func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, f db.TeamTaskFallback, expected protocol.ProjectCheckout) error {
-	if !expected.Grant() || t.IssueID.Valid == t.ChatSessionID.Valid {
+	if !expected.Grant() || (t.IssueID.Valid && t.ChatSessionID.Valid) {
+		return errFallbackDenied
+	}
+	if t.AutopilotRunID.Valid && (t.IssueID.Valid || t.ChatSessionID.Valid) {
 		return errFallbackDenied
 	}
 	principals := projectaccess.RunPrincipals(t, f.OwnerID)
@@ -27,7 +30,7 @@ func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQ
 	}
 	project, err := q.GetContinuousHandoffProject(ctx, db.GetContinuousHandoffProjectParams{
 		TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, IssueID: t.IssueID,
-		ChatSessionID: t.ChatSessionID, ChatInputTaskID: t.ChatInputTaskID, Principals: principals,
+		ChatSessionID: t.ChatSessionID, ChatInputTaskID: t.ChatInputTaskID, AutopilotRunID: t.AutopilotRunID, Principals: principals,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errFallbackDenied
@@ -35,10 +38,13 @@ func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQ
 	if err != nil {
 		return err
 	}
-	if expected.ProjectID != util.UUIDToString(project) {
+	if t.AutopilotRunID.Valid && !MatchesAutopilotGoal(t, util.UUIDToString(project.AutomationID), project.AutomationTitle.String, project.AutomationDescription.String) {
 		return errFallbackDenied
 	}
-	resources, err := q.ListProjectResourcesInWorkspace(ctx, db.ListProjectResourcesInWorkspaceParams{ProjectID: project, WorkspaceID: f.WorkspaceID})
+	if expected.ProjectID != util.UUIDToString(project.ID) {
+		return errFallbackDenied
+	}
+	resources, err := q.ListProjectResourcesInWorkspace(ctx, db.ListProjectResourcesInWorkspaceParams{ProjectID: project.ID, WorkspaceID: f.WorkspaceID})
 	if err != nil {
 		return err
 	}

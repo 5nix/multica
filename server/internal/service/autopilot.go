@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1239,7 +1240,10 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 	var linked db.AutopilotRun
 	var notices inbox.Deferred
 	if ap.AssigneeType == "agent" && s.TaskSvc.fallbackEnabled(ctx) {
-		params.Context, err = json.Marshal(map[string]string{"autopilot_project_id": util.UUIDToString(ap.ProjectID)})
+		params.Context, err = json.Marshal(map[string]string{
+			"autopilot_project_id": util.UUIDToString(ap.ProjectID),
+			"autopilot_goal":       autopilotGoal(util.UUIDToString(ap.ID), ap.Title, ap.Description.String),
+		})
 		if err != nil {
 			return err
 		}
@@ -1413,14 +1417,29 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 	}
 }
 
+// Pin the instructions without copying automation text into queue metadata.
+func autopilotGoal(id, title, description string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(id+"\x00"+title+"\x00"+description)))
+}
+
+// MatchesAutopilotGoal guards file handoff across edits to a run-only automation.
+func MatchesAutopilotGoal(t db.AgentTaskQueue, id, title, description string) bool {
+	var input struct {
+		Goal string `json:"autopilot_goal"`
+	}
+	return json.Unmarshal(t.Context, &input) == nil && input.Goal == autopilotGoal(id, title, description)
+}
+
 // SyncRunFromTask updates the autopilot run when a run_only task completes or fails.
 func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTaskQueue) {
 	if !task.AutopilotRunID.Valid {
 		return
 	}
 
+	// Failure events can arrive after the successor started or completed.
+	// Only the run's current attempt may settle its result and reservation.
 	run, err := s.Queries.GetAutopilotRun(ctx, task.AutopilotRunID)
-	if err != nil {
+	if err != nil || (IsTeamFallbackTask(task) && (run.TaskID != task.ID || run.Status != "running")) {
 		return
 	}
 
@@ -1510,10 +1529,13 @@ func (s *AutopilotService) SyncRunFromLinkedIssueTask(ctx context.Context, task 
 	if !chain.contains(task.ID) {
 		return
 	}
-	if task.Status == "failed" && chain.active() {
-		// A still-active attempt — typically the auto-retry FailTask just
-		// enqueued — means the dispatch isn't terminal yet; wait for it.
-		return
+	if task.Status == "failed" {
+		// A newer attempt may have committed success before its completion
+		// event arrives. A delayed failure cannot settle that attempt.
+		latest, ok := chain.last()
+		if chain.active() || (ok && latest.ID != task.ID && latest.Status != "cancelled") {
+			return
+		}
 	}
 	s.settleRunFromDispatchTask(ctx, run, task)
 }

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 )
 
+const DaemonCapabilityProjectAutopilotV1 = "project-autopilot-v1"
 const DaemonCapabilityProjectChatV1 = "project-chat-v1"
 const DaemonCapabilityProjectMultiV1 = "project-multi-v1"
 const DaemonCapabilityProjectHandoffV2 = "project-handoff-v2"

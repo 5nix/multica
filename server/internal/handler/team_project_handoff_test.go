@@ -17,7 +17,7 @@ func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskRe
 	t.Helper()
 	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtime+"/tasks/claim", nil)
 	if supported {
-		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1,project-multi-v1,project-directories-v1,project-chat-v1")
+		req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1,project-multi-v1,project-directories-v1,project-chat-v1,project-autopilot-v1")
 	}
 	var out struct {
 		Task *AgentTaskResponse `json:"task"`

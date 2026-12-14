@@ -108,6 +108,9 @@ func checkFallbackSource(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 			ap.ExecutionMode != "run_only" || (run.TaskID.Valid && run.TaskID != t.ID) {
 			return errFallbackDenied
 		}
+		if t.RetryOfTaskID.Valid && (run.Status != "running" || run.TaskID != t.ID || !MatchesAutopilotGoal(t, util.UUIDToString(ap.ID), ap.Title, ap.Description.String)) {
+			return errFallbackDenied
+		}
 		if ap.ProjectID.Valid {
 			projects = append(projects, ap.ProjectID)
 		}
@@ -598,9 +601,19 @@ func CanReleaseFallbackRerun(t db.AgentTaskQueue, projectCheckout bool) bool {
 
 func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, prelaunch bool) (*fallbackRetry, error) {
 	direct := !t.IssueID.Valid && t.ChatSessionID.Valid && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid
+	automation := t.AutopilotRunID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
 	discussion := prelaunch && t.DocID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
-	if !s.fallbackEnabled(ctx) || (!t.IssueID.Valid && !direct && !discussion) || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
+	if !s.fallbackEnabled(ctx) || (!t.IssueID.Valid && !direct && !discussion && !automation) || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || (t.AutopilotRunID.Valid && !automation) || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
 		return nil, nil
+	}
+	if automation && prelaunch {
+		// Only a current, project-bound run can transfer its dispatch.
+		var input struct {
+			ProjectID string `json:"autopilot_project_id"`
+		}
+		if json.Unmarshal(t.Context, &input) != nil || input.ProjectID == "" {
+			return nil, nil
+		}
 	}
 	if discussion {
 		if err := checkFallbackDoc(ctx, q, t); err != nil {
@@ -613,6 +626,14 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 	f, targets, err := loadFallback(ctx, q, t)
 	if err != nil {
 		return nil, err
+	}
+	if automation && prelaunch {
+		if err := checkFallbackSource(ctx, q, t, f.WorkspaceID, f.OwnerID); err != nil {
+			return nil, err
+		}
+		if err := checkProjectHandoff(ctx, q, t, f); err != nil {
+			return nil, err
+		}
 	}
 	code := t.FailureReason.String
 	// Only the server can settle a monitored login failure before launch.
@@ -652,14 +673,14 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 			report.ExecutionRelease.ScratchTaskID != util.UUIDToString(t.ID) ||
 			rt.Provider != "traecli" || rt.ProfileID.Valid || code != taskfailure.ReasonAgentProviderNetwork.String() ||
 			!taskfailure.IsSingleTraePromptDisconnect(report.Error) || !CanReleaseFallbackRerun(t, len(f.ReleaseProject) > 0) ||
-			(t.ChatSessionID.Valid && !direct) || t.DocID.Valid || t.SquadID.Valid || t.RuleVersionID.Valid ||
+			(t.ChatSessionID.Valid && !direct) || t.DocID.Valid || t.SquadID.Valid || (t.RuleVersionID.Valid && !automation) ||
 			t.ChannelContextRevision.Valid || report.RetiredSessionID != "" || report.SessionRolloutMissing {
 			return nil, nil
 		}
-		// A direct chat can continue only with its original project grant.
+		// Direct chats and run-only automations can continue only with their original project grant.
 		// Scratch retries are reserved for issues without a project.
-		requiresCheckout := direct
-		if !direct {
+		requiresCheckout := direct || automation
+		if t.IssueID.Valid {
 			issue, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: t.IssueID, WorkspaceID: f.WorkspaceID})
 			if err != nil {
 				return nil, err
