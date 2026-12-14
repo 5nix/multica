@@ -26,6 +26,28 @@ var lockfileNames = []string{
 	"Gemfile.lock",
 }
 
+const excludeDonorDir = ".no-dependency-reuse"
+
+// ExcludeDonor persists across daemon restarts and sidecar cleanup. Keep
+// the marker in the daemon-owned task root, outside the repository.
+func ExcludeDonor(taskRoot string) error {
+	err := os.Mkdir(filepath.Join(taskRoot, excludeDonorDir), 0700)
+	if os.IsExist(err) {
+		return nil
+	}
+	return err
+}
+
+func excludedDonor(taskRoot string) bool {
+	// Older project tasks have the project sidecar but no root marker.
+	for _, path := range []string{filepath.Join(taskRoot, excludeDonorDir), filepath.Join(taskRoot, "workdir", ".multica", "project")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
 // FindSiblingDonor searches recent sibling task directories inside
 // `<workspacesRoot>/<workspaceID>` for a worktree of the same repository
 // (matching `repoDirName`) whose lockfile fingerprint matches `destWorktreeDir`
@@ -70,7 +92,11 @@ func FindSiblingDonor(workspacesRoot, workspaceID, repoDirName, destWorktreeDir 
 			if !t.IsDir() || strings.HasPrefix(t.Name(), ".") {
 				continue
 			}
-			cand := filepath.Join(wsDir, t.Name(), "workdir", repoDirName)
+			taskRoot := filepath.Join(wsDir, t.Name())
+			if excludedDonor(taskRoot) {
+				continue
+			}
+			cand := filepath.Join(taskRoot, "workdir", repoDirName)
 			absCand, err := filepath.Abs(cand)
 			if err != nil {
 				continue

@@ -1,5 +1,9 @@
 {
   "web": {
+    "fresh_rerun": "Volver a ejecutar desde cero",
+    "fresh_rerun_tooltip": "Se iniciará una sesión nueva con un directorio de trabajo nuevo, sin los cambios anteriores.",
+    "fresh_rerun_blocked": "No se puede volver a ejecutar porque se denegó el acceso al proyecto.",
+    "fresh_rerun_unknown": "No se pudo confirmar la nueva ejecución. Revisa el historial antes de volver a intentarlo.",
     "open_in_desktop": "Abrir en la aplicación de escritorio"
   },
   "desktop": {

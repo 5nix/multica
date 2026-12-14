@@ -18,6 +18,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
@@ -1084,11 +1085,17 @@ func (h *Handler) SendChatMessage(w http.ResponseWriter, r *http.Request) {
 	// creator-only), so they are the task initiator and the run's originator —
 	// surfaced to the agent under `## On Behalf Of`. actorType/actorID were
 	// resolved above for the invoke gate.
+	sendCtx := r.Context()
+	if actorType == "member" && actorID == userID && (h.FeatureFlags.IsEnabled(sendCtx, featureflags.TeamFiles, false) || h.FeatureFlags.IsEnabled(sendCtx, featureflags.TeamRepos, false)) {
+		if sub, _, ok := authenticatedTeamSession(r); ok && sub == userID {
+			sendCtx = service.WithInteractiveChat(sendCtx, parseUUID(userID), session.ID)
+		}
+	}
 	var sent *service.DirectChatSendResult
 	if submissionID.Valid {
-		sent, err = h.TaskService.SendDirectChatMessageWithSubmission(r.Context(), session, agent, parseUUID(userID), req.Content, attachmentIDs, actorType, parseUUID(actorID), submissionID, req.Steer)
+		sent, err = h.TaskService.SendDirectChatMessageWithSubmission(sendCtx, session, agent, parseUUID(userID), req.Content, attachmentIDs, actorType, parseUUID(actorID), submissionID, req.Steer)
 	} else {
-		sent, err = h.TaskService.SendDirectChatMessage(r.Context(), session, agent, parseUUID(userID), req.Content, attachmentIDs, actorType, parseUUID(actorID), req.Steer)
+		sent, err = h.TaskService.SendDirectChatMessage(sendCtx, session, agent, parseUUID(userID), req.Content, attachmentIDs, actorType, parseUUID(actorID), req.Steer)
 	}
 	if err != nil {
 		switch {
@@ -1997,6 +2004,7 @@ func (h *Handler) CancelTaskByUser(w http.ResponseWriter, r *http.Request) {
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
 
 	var (
+		restricted      bool
 		queuedOnly      bool
 		expectedSession pgtype.UUID
 		queueAction     string
@@ -2063,7 +2071,12 @@ func (h *Handler) CancelTaskByUser(w http.ResponseWriter, r *http.Request) {
 		// A run on a private project is listed as restricted to members
 		// outside the project (MUL-8472); its id alone must not let them
 		// stop it.
-		if !h.requireTaskVisible(w, r, workspaceID, task, http.StatusNotFound, "task not found") {
+		var requester string
+		if actorType == "member" && !task.IssueID.Valid && !task.DocID.Valid && !task.AutopilotRunID.Valid {
+			requester = userID
+		}
+		restricted, ok = h.taskVisibility(w, r, workspaceID, task, http.StatusNotFound, "task not found", requester)
+		if !ok {
 			return
 		}
 		// Issue / autopilot / quick_create tasks are all visible on the
@@ -2100,15 +2113,15 @@ func (h *Handler) CancelTaskByUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if cancelled.Task.IssueID.Valid {
-		h.recordIssueActivity(r.Context(), wsUUID, cancelled.Task.IssueID, actorType, actorID, "task_cancelled", map[string]string{
-			"task_id":  uuidToString(cancelled.Task.ID),
-			"agent_id": uuidToString(cancelled.Task.AgentID),
-		})
-	}
+	h.recordTaskCancellation(r.Context(), wsUUID, actorType, actorID, cancelled)
 
 	resp := CancelTaskByUserResponse{
 		AgentTaskResponse: taskToResponse(cancelled.Task, workspaceID),
+	}
+	if restricted {
+		resp.AgentTaskResponse = restrictedTaskResponse(resp.AgentTaskResponse)
+		writeJSON(w, http.StatusOK, resp)
+		return
 	}
 	h.hydrateTaskAttributions(r.Context(), []*TaskAttribution{resp.AgentTaskResponse.Attribution})
 	if cancelled.CancelledChatMessage != nil {

@@ -52,6 +52,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
+	"github.com/multica-ai/multica/server/internal/teamquota"
 	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/internal/util/secretbox"
@@ -514,9 +515,18 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	h.Metrics = opts.BusinessMetrics
 	h.InboxReads.Metrics = opts.InboxReadMetrics
 	h.FeatureFlags = opts.FeatureFlags
+	if raw := os.Getenv("MULTICA_TEAM_QUOTA_BINDINGS"); raw != "" {
+		registry, err := teamquota.NewRegistry([]byte(raw))
+		if err != nil {
+			slog.Error("Invalid team quota bindings, collector disabled")
+		} else {
+			h.TeamQuota = registry
+		}
+	}
 	h.AgentSecrets = opts.AgentSecrets
 	if h.TaskService != nil {
 		h.TaskService.AgentSecrets = opts.AgentSecrets
+		h.TaskService.TeamQuota = h.TeamQuota
 	}
 	collabClient, err := collab.NewClient(os.Getenv("COLLAB_INTERNAL_URL"), os.Getenv("COLLAB_SECRET"))
 	if err != nil {
@@ -1689,6 +1699,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		}
 		return util.UUIDToString(ws.ID), nil
 	})
+	r.Put("/internal/team/v1/quota/batch", h.ReportTeamQuota)
+	r.Put("/internal/team/v1/login", h.ReportTeamLogin)
 	r.Get("/ws", func(w http.ResponseWriter, r *http.Request) {
 		realtime.HandleWebSocket(hub, mc, pr, slugResolver, w, r)
 	})
@@ -2864,6 +2876,28 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/versions/{version}/restore", h.RestoreSkillVersion)
 				})
 			})
+
+			r.Get("/api/team/v1/agents/{agentId}/template", h.TeamTemplate)
+			r.Put("/api/team/v1/agents/{agentId}/template", h.TeamTemplate)
+			r.Get("/api/team/v1/agents/{agentId}/fallback", h.TeamFallbackConfig)
+			r.Get("/api/team/v1/tasks/{taskId}/fallback", h.GetTeamFallbackTrace)
+			r.Put("/api/team/v1/agents/{agentId}/fallback", h.TeamFallbackConfig)
+			r.Get("/api/team/v1/quota", h.GetTeamQuota)
+			r.Get("/api/team/v1/github", h.TeamGitHubRequest)
+			r.Post("/api/team/v1/github/{installationId}/{action}", h.TeamGitHubRequest)
+			r.Get("/api/team/v1/repositories", h.TeamRepoRequest)
+			r.Get("/api/team/v1/repositories/{installationId}/tasks", h.TeamRepoTasks)
+			r.Put("/api/team/v1/repositories/{installationId}/tasks/{taskId}", h.TeamRepoTasks)
+			r.Get("/api/team/v1/repositories/{installationId}", h.TeamRepoRequest)
+			r.Put("/api/team/v1/repositories/{installationId}", h.TeamRepoRequest)
+			r.Get("/api/team/v1/files/{fileId}/tasks", h.TeamFileTasks)
+			r.Put("/api/team/v1/files/{fileId}/tasks/{taskId}", h.TeamFileTasks)
+			r.Get("/api/team/v1/files", h.TeamFileRequest)
+			r.Post("/api/team/v1/files", h.TeamFileRequest)
+			r.Get("/api/team/v1/files/{fileId}", h.TeamFileRequest)
+			r.Patch("/api/team/v1/files/{fileId}", h.TeamFileRequest)
+			r.Delete("/api/team/v1/files/{fileId}", h.TeamFileRequest)
+			r.Get("/api/team/v1/quota/usage", h.GetTeamQuotaUsage)
 
 			// Dashboard — workspace-wide token + run-time rollups for the
 			// "/{slug}/dashboard" page. Optional ?project_id filter scopes

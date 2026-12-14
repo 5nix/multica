@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,6 +41,8 @@ const releaseAPIBaseURLEnv = "MULTICA_RELEASE_API_BASE_URL"
 const releaseDownloadBaseURLEnv = "MULTICA_RELEASE_DOWNLOAD_BASE_URL"
 
 const DefaultUpdateDownloadTimeout = 120 * time.Second
+
+var ErrManagedUpdate = errors.New("CLI updates on this machine are managed by deployment")
 
 func releaseAPIBaseURL() string {
 	if value := strings.TrimRight(strings.TrimSpace(os.Getenv(releaseAPIBaseURLEnv)), "/"); value != "" {
@@ -349,6 +352,9 @@ func GetBrewPrefix() string {
 // UpdateViaBrew runs `brew upgrade multica-ai/tap/multica`.
 // Returns the combined output and any error.
 func UpdateViaBrew() (string, error) {
+	if ManagedBuild {
+		return "", ErrManagedUpdate
+	}
 	cmd := exec.Command("brew", "upgrade", "multica-ai/tap/multica")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -389,6 +395,9 @@ func UpdateViaDownload(targetVersion string) (string, error) {
 
 // UpdateViaDownloadWithTimeout downloads the latest release binary with a caller-selected timeout.
 func UpdateViaDownloadWithTimeout(targetVersion string, downloadTimeout time.Duration) (string, error) {
+	if ManagedBuild {
+		return "", ErrManagedUpdate
+	}
 	// Determine current binary path.
 	exePath, err := selfexec.Resolve()
 	if err != nil {

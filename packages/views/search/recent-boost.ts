@@ -1,3 +1,4 @@
+import { useAuthStore } from "@multica/core/auth";
 import { isIssueDirectHit } from "@multica/core/search/cancelled-rank";
 import { selectRecentVisits, useRecentVisitsStore } from "@multica/core/command-bar";
 import { selectRecentIssues, useRecentIssuesStore } from "@multica/core/issues/stores";
@@ -14,14 +15,16 @@ export const RECENT_VISIT_BONUS = 8;
 /** Snapshot of recently visited issue IDs for imperative (non-React) callers. */
 export function getRecentIssueIdSet(wsId: string | null): Set<string> {
   if (!wsId) return new Set();
-  const entries = selectRecentIssues(wsId)(useRecentIssuesStore.getState());
+  const userId = useAuthStore.getState().user?.id;
+  const entries = selectRecentIssues(userId, wsId)(useRecentIssuesStore.getState());
   return new Set(entries.map((entry) => entry.id));
 }
 
 /** Snapshot of recently visited doc IDs for imperative (non-React) callers. */
 export function getRecentDocIdSet(wsId: string | null): Set<string> {
   if (!wsId) return new Set();
-  const entries = selectRecentVisits(wsId)(useRecentVisitsStore.getState());
+  const userId = useAuthStore.getState().user?.id;
+  const entries = selectRecentVisits(userId, wsId)(useRecentVisitsStore.getState());
   return new Set(entries.filter((entry) => entry.type === "doc").map((entry) => entry.id));
 }
 

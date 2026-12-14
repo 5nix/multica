@@ -14,8 +14,8 @@ beforeEach(() => {
 describe("cleanupDeletedIssueCaches — recent issues store", () => {
   it("removes the deleted issue from the recent issues bucket", () => {
     const { recordVisit } = useRecentIssuesStore.getState();
-    recordVisit(WS_ID, "issue-1");
-    recordVisit(WS_ID, "issue-2");
+    recordVisit("a", WS_ID, "issue-1");
+    recordVisit("a", WS_ID, "issue-2");
 
     const qc = new QueryClient();
     cleanupDeletedIssueCaches(qc, WS_ID, "issue-1");
@@ -28,8 +28,8 @@ describe("cleanupDeletedIssueCaches — recent issues store", () => {
 
   it("does not touch the recent bucket of an unrelated workspace", () => {
     const { recordVisit } = useRecentIssuesStore.getState();
-    recordVisit(WS_ID, "issue-1");
-    recordVisit("ws-b", "issue-1");
+    recordVisit("a", WS_ID, "issue-1");
+    recordVisit("a", "ws-b", "issue-1");
 
     const qc = new QueryClient();
     cleanupDeletedIssueCaches(qc, WS_ID, "issue-1");

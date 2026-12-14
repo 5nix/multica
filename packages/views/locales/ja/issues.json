@@ -1,5 +1,9 @@
 {
   "web": {
+    "fresh_rerun": "最初から再実行",
+    "fresh_rerun_tooltip": "新しいセッションと作業ディレクトリで開始します。前回の変更は引き継ぎません。",
+    "fresh_rerun_blocked": "プロジェクトへのアクセスが拒否されたため、再実行できません。",
+    "fresh_rerun_unknown": "再実行を確認できませんでした。再試行する前に実行履歴を確認してください。",
     "open_in_desktop": "デスクトップで開く"
   },
   "desktop": {

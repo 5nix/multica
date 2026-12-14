@@ -24,6 +24,7 @@ export type RouteIconName =
   | "MessageSquare"
   | "CircleUser"
   | "ListTodo"
+  | "Folder"
   | "FolderKanban"
   | "Layers"
   | "Zap"
@@ -50,6 +51,7 @@ export type NavLabelKey =
   | "chat"
   | "my_issues"
   | "issues"
+  | "files"
   | "projects"
   | "views"
   | "autopilots"
@@ -68,6 +70,7 @@ export type WorkspacePageKey =
   | "chat"
   | "myIssues"
   | "issues"
+  | "files"
   | "projects"
   | "views"
   | "autopilots"
@@ -98,6 +101,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   chat: { segment: "chat", icon: "MessageSquare", navKey: "chat" },
   myIssues: { segment: "my-issues", icon: "CircleUser", navKey: "my_issues" },
   issues: { segment: "issues", icon: "ListTodo", navKey: "issues" },
+  files: { segment: "files", icon: "Folder", navKey: "files" },
   projects: { segment: "projects", icon: "FolderKanban", navKey: "projects" },
   views: { segment: "views", icon: "Layers", navKey: "views" },
   autopilots: { segment: "autopilots", icon: "Zap", navKey: "autopilots" },

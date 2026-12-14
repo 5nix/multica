@@ -89,6 +89,7 @@ import {
   type RuntimeMachine,
 } from "../../runtimes/components/runtime-machines";
 import { useT } from "../../i18n";
+import { PersonalRepositoryPicker } from "./personal-repository-picker";
 import { repoShortLabel } from "../../common/github-url";
 import {
   ObjectSection,
@@ -478,12 +479,20 @@ function AddResourceMenu({
       </DropdownMenu>
       <Popover open={repoOpen} onOpenChange={setRepoOpen}>
         <PopoverContent anchor={anchor} align="end" className="w-72 p-2">
-          <AddRepositoryPanel
-            workspaceRepos={workspaceRepos}
+          <PersonalRepositoryPicker
+            key={JSON.stringify([wsId, projectId])}
+            wsId={wsId}
             attachedUrls={attachedUrls}
             busy={createResource.isPending}
             onAttach={attachRepo}
-          />
+          >
+            <AddRepositoryPanel
+              workspaceRepos={workspaceRepos}
+              attachedUrls={attachedUrls}
+              busy={createResource.isPending}
+              onAttach={attachRepo}
+            />
+          </PersonalRepositoryPicker>
         </PopoverContent>
       </Popover>
       <Dialog

@@ -86,7 +86,10 @@ vi.mock("@multica/core/api", () => ({
 // to identify the current user when filtering personal agents.
 const authState = { user: { id: "u1" } as { id: string } | null };
 vi.mock("@multica/core/auth", () => ({
-  useAuthStore: { getState: () => authState },
+  useAuthStore: Object.assign(
+    (selector: (state: typeof authState) => unknown) => selector(authState),
+    { getState: () => authState },
+  ),
 }));
 
 vi.mock("../../common/actor-avatar", () => ({
@@ -1726,9 +1729,7 @@ describe("MentionList cancelled demotion", () => {
     });
 
     it("boosts recently visited live issues within their match tier in MentionList", async () => {
-      useRecentIssuesStore.setState({
-        byWorkspace: { "ws-1": [{ id: "i-2", visitedAt: Date.now() }] },
-      });
+      useRecentIssuesStore.getState().recordVisit("u1", "ws-1", "i-2");
       searchIssuesMock.mockResolvedValue({
         issues: [
           { id: "i-1", identifier: "MUL-1", title: "Fix ranking bug", status: "todo", match_source: "title" },

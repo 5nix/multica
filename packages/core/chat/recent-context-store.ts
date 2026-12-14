@@ -3,7 +3,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { defaultStorage } from "../platform/storage";
-import type { IssueStatus, ProjectStatus } from "../types";
 
 const MAX_RECENT_CONTEXTS = 20;
 const MAX_WORKSPACES = 50;
@@ -14,17 +13,13 @@ export type RecentContextType = "issue" | "project";
 export interface RecentContextEntry {
   type: RecentContextType;
   id: string;
-  label?: string;
-  subtitle?: string;
-  status?: IssueStatus;
-  projectStatus?: ProjectStatus;
-  icon?: string | null;
   visitedAt: number;
 }
 
 interface RecentContextState {
+  ownerId: string | null;
   byWorkspace: Record<string, RecentContextEntry[]>;
-  recordVisit: (wsId: string, entry: Pick<RecentContextEntry, "type" | "id"> & Partial<Pick<RecentContextEntry, "label" | "subtitle" | "status" | "projectStatus" | "icon">>) => void;
+  recordVisit: (userId: string, wsId: string, entry: Pick<RecentContextEntry, "type" | "id">) => void;
   forgetContext: (wsId: string, entry: Pick<RecentContextEntry, "type" | "id">) => void;
   pruneWorkspaces: (activeWsIds: string[]) => void;
 }
@@ -36,26 +31,24 @@ function entryKey(entry: Pick<RecentContextEntry, "type" | "id">): string {
 export const useRecentContextStore = create<RecentContextState>()(
   persist(
     (set) => ({
+      ownerId: null,
       byWorkspace: {},
-      recordVisit: (wsId, entry) =>
+      recordVisit: (userId, wsId, entry) =>
         set((state) => {
-          const bucket = state.byWorkspace[wsId] ?? EMPTY;
+          if (!userId || !wsId) return state;
+          const previous = state.ownerId === userId ? state.byWorkspace : {};
+          const bucket = previous[wsId] ?? EMPTY;
           const key = entryKey(entry);
           const filtered = bucket.filter((item) => entryKey(item) !== key);
           const updated: RecentContextEntry = {
             type: entry.type,
             id: entry.id,
-            label: entry.label,
-            subtitle: entry.subtitle,
-            status: entry.status,
-            projectStatus: entry.projectStatus,
-            icon: entry.icon,
             visitedAt: Date.now(),
           };
           const nextBucket = [updated, ...filtered].slice(0, MAX_RECENT_CONTEXTS);
 
           let nextByWorkspace = {
-            ...state.byWorkspace,
+            ...previous,
             [wsId]: nextBucket,
           };
 
@@ -70,7 +63,7 @@ export const useRecentContextStore = create<RecentContextState>()(
             nextByWorkspace = rest;
           }
 
-          return { byWorkspace: nextByWorkspace };
+          return { ownerId: userId, byWorkspace: nextByWorkspace };
         }),
       forgetContext: (wsId, entry) =>
         set((state) => {
@@ -102,14 +95,15 @@ export const useRecentContextStore = create<RecentContextState>()(
     {
       name: "multica_recent_contexts",
       storage: createJSONStorage(() => defaultStorage),
-      partialize: (state) => ({ byWorkspace: state.byWorkspace }),
-      version: 1,
-      migrate: () => ({ byWorkspace: {} }),
+      partialize: ({ ownerId, byWorkspace }) => ({ ownerId, byWorkspace }),
+      version: 2,
+      // Older entries include display snapshots and have no verified owner.
+      migrate: () => ({ ownerId: null, byWorkspace: {} }),
     },
   ),
 );
 
-export function selectRecentContexts(wsId: string | null) {
+export function selectRecentContexts(userId: string | undefined, wsId: string | null) {
   return (state: RecentContextState) =>
-    wsId ? (state.byWorkspace[wsId] ?? EMPTY) : EMPTY;
+    userId && state.ownerId === userId && wsId ? (state.byWorkspace[wsId] ?? EMPTY) : EMPTY;
 }

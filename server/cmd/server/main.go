@@ -22,6 +22,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/dbstartup"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/integrations/wecom"
@@ -34,6 +35,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/scheduler"
 	"github.com/multica-ai/multica/server/internal/selfhosttelemetry"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/teammanaged"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
 	"github.com/multica-ai/multica/server/pkg/llm"
@@ -724,6 +726,38 @@ func main() {
 		LLMMaxRetries:       llmMaxRetries,
 		LLMDisableThinking:  llmDisableThinking,
 	})
+	managedHosts, err := teammanaged.Parse(os.Getenv("MULTICA_TEAM_MANAGED_HOSTS"))
+	if err != nil {
+		slog.Error("Invalid managed host registry", "error", err)
+		os.Exit(1)
+	}
+	h.TeamManaged = managedHosts
+	fileDir, repoDir := os.Getenv("MULTICA_TEAM_FILES_DIR"), os.Getenv("MULTICA_TEAM_REPO_STATE_DIR")
+	uploads := os.Getenv("LOCAL_UPLOAD_DIR")
+	if directory := os.Getenv("MULTICA_TEAM_GITHUB_INSTALLATIONS"); directory != "" && flags.IsEnabled(context.Background(), featureflags.TeamRepos, false) {
+		if closeStores, err := openTeamGitHub(h, directory, repoDir, fileDir, uploads, nil); err != nil {
+			slog.Error("Team GitHub catalog or private storage unavailable")
+		} else {
+			defer closeStores()
+		}
+	} else if raw := os.Getenv("MULTICA_TEAM_REPO_FIXTURES"); raw != "" && os.Getenv("APP_ENV") == "development" && flags.IsEnabled(context.Background(), featureflags.TeamRepos, false) {
+		if !teamStorageSeparated(repoDir, uploads, fileDir) {
+			slog.Error("Development repository policies require separate private storage")
+		} else if err := h.OpenTeamRepos([]byte(raw), repoDir); err != nil {
+			slog.Error("Development repository catalog or private policy storage unavailable")
+		} else {
+			defer h.TeamRepos.Close()
+		}
+	}
+	if fileDir != "" && flags.IsEnabled(context.Background(), featureflags.TeamFiles, false) {
+		if !teamStorageSeparated(fileDir, uploads, repoDir) {
+			slog.Error("Team files require separate private storage")
+		} else if err := h.OpenTeamFiles(fileDir); err != nil {
+			slog.Error("Team file storage unavailable")
+		} else {
+			defer h.TeamFiles.Close()
+		}
+	}
 	// member_delegation_day exists only for self-host telemetry; DO_NOT_TRACK
 	// stops writing it as well as sending the snapshot.
 	h.TaskService.RecordMemberActivity = telemetryConfig.Enabled
@@ -744,6 +778,13 @@ func main() {
 	// daemon:register refresh the sync transition path publishes. Wired before
 	// the scheduler's Run goroutine starts so the field write is race-free.
 	heartbeatScheduler.RecoveryNotifier = h
+
+	closeController, err := openTeamController(h, os.Getenv("MULTICA_TEAM_CONTROLLER"), uploads, fileDir, repoDir, os.Getenv("MULTICA_TEAM_GITHUB_CREDENTIAL_DIR"))
+	if err != nil {
+		slog.Error("Private execution controller unavailable")
+		os.Exit(1)
+	}
+	defer closeController()
 
 	srv := newMainHTTPServer(":"+port, r)
 	collabCallbackServer := newCollabCallbackServer(h, os.Getenv("COLLAB_CALLBACK_ADDR"))
@@ -806,6 +847,7 @@ func main() {
 		go h.ConnectedApps.RunSweeper(sweepCtx)
 	}
 	go heartbeatScheduler.Run(sweepCtx)
+	go runAutopilotRunReconciler(autopilotCtx, autopilotSvc)
 	go runAutopilotFailureMonitor(autopilotCtx, queries, bus, envFailureMonitorConfig())
 	if autopilotSvc.QuotaEnabled() {
 		go runAutopilotQuotaReconciler(autopilotCtx, autopilotSvc)
@@ -1002,6 +1044,7 @@ func main() {
 	// Restore the default behavior so another signal during graceful shutdown
 	// can still terminate the process instead of being left unread in quit.
 	signal.Stop(quit)
+	closeController()
 
 	slog.Info("shutting down server")
 

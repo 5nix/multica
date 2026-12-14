@@ -1,5 +1,9 @@
 {
   "web": {
+    "fresh_rerun": "Rerun from scratch",
+    "fresh_rerun_tooltip": "Start with a new session and working directory. Previous changes won’t carry over.",
+    "fresh_rerun_blocked": "Cannot rerun because project access was denied.",
+    "fresh_rerun_unknown": "Could not confirm the new run. Check the run history before trying again.",
     "open_in_desktop": "Open in Desktop"
   },
   "desktop": {

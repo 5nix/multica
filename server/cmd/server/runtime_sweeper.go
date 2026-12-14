@@ -263,9 +263,15 @@ func sweepStaleRuntimes(ctx context.Context, queries *db.Queries, liveness handl
 
 	// Collect unique workspace IDs to notify.
 	workspaces := make(map[string]bool)
+	offline := make([]pgtype.UUID, 0, len(staleRows))
 	for _, row := range staleRows {
+		offline = append(offline, row.ID)
 		wsID := util.UUIDToString(row.WorkspaceID)
 		workspaces[wsID] = true
+	}
+
+	if taskSvc != nil {
+		taskSvc.RefreshTeamFallback(ctx, offline)
 	}
 
 	// Drop liveness records for confirmed-offline runtimes so a future

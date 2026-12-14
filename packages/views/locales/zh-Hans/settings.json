@@ -1492,6 +1492,27 @@
     "toast_disconnect_failed": "断开失败",
     "bot_token_label": "机器人 token"
   },
+  "team_repos": {
+    "task_access": "勾选你正在运行的受管任务，授予此仓库的只读权限。取消勾选可撤销权限，仅影响后续读取。",
+    "personal": "个人仓库",
+    "organization": "组织仓库",
+    "github": "个人 GitHub 仓库授权",
+    "disconnect_failed": "无法断开 GitHub 连接，请重试。",
+    "unconfirmed": "GitHub 未确认撤销授权，请在 GitHub 检查已授权的应用。",
+    "cancelled": "已取消 GitHub 授权。",
+    "back": "返回设置",
+    "all": "全部仓库",
+    "search": "搜索仓库",
+    "include": "包含此账号拥有的现有仓库和以后新建的仓库。",
+    "restore": "保存后将恢复上次手选且仍有权限的仓库。",
+    "expand": "要开启全部仓库，请先将此账号的 GitHub App 安装权限扩大到全部仓库。",
+    "configure": "打开 GitHub 设置",
+    "return_confirm": "在 GitHub 保存修改后，回到这里验证权限并开启全部仓库。",
+    "verify_enable": "验证并开启",
+    "failed": "无法加载仓库权限。",
+    "retry": "重试",
+    "changed": "权限或选择已变更，请核对最新设置后重试。"
+  },
   "repositories": {
     "section_title": "代码仓库",
     "description": "智能体可使用这些仓库处理代码。",

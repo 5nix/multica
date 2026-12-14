@@ -14,6 +14,17 @@ func IsTraePromptStreamDisconnect(raw string) bool {
 // Trae wraps prompt errors in the same ACP internal error. Only discard that
 // wrapper when every recorded reconnect points to an interrupted response.
 func classifyTraePromptStreamFailure(lower string) Reason {
+	return traePromptStreamFailure(lower, false)
+}
+
+// IsSingleTraePromptDisconnect requires one explicit disconnect. The ordinary
+// classifier also accepts a history of internal reconnects, which cannot
+// establish that only one provider attempt ran.
+func IsSingleTraePromptDisconnect(raw string) bool {
+	return traePromptStreamFailure(strings.ToLower(strings.TrimSpace(raw)), true) == ReasonAgentProviderNetwork
+}
+
+func traePromptStreamFailure(lower string, single bool) Reason {
 	const prefix = "traecli session/prompt failed: session/prompt: internal error (code=-32603, data="
 	data, ok := strings.CutPrefix(lower, prefix)
 	if !ok {
@@ -33,7 +44,7 @@ func classifyTraePromptStreamFailure(lower string) Reason {
 			Details string          `json:"additional_details"`
 		} `json:"trae_stream_errors"`
 	}
-	if json.Unmarshal([]byte(data), &payload) != nil || payload.Message != emptyStream || len(payload.Retries) == 0 {
+	if json.Unmarshal([]byte(data), &payload) != nil || payload.Message != emptyStream || len(payload.Retries) == 0 || (single && len(payload.Retries) != 1) {
 		return ""
 	}
 
@@ -41,11 +52,17 @@ func classifyTraePromptStreamFailure(lower string) Reason {
 	case "", "null", `"other"`:
 	default:
 		if !traeResponseDisconnected(payload.Cause) {
+			if single {
+				return ""
+			}
 			return classifyAgentErrorText(lower)
 		}
 	}
 	for _, retry := range payload.Retries {
 		if !traeResponseDisconnected(retry.Cause) || (retry.Details != "" && retry.Details != emptyStream) {
+			if single {
+				return ""
+			}
 			return classifyAgentErrorText(lower)
 		}
 	}

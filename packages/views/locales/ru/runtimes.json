@@ -1,4 +1,20 @@
 {
+  "web": {
+    "team_quota": {
+      "title": "Квота команды",
+      "general": "Общая",
+      "remaining": "Остаток {{pct}}%",
+      "unknown": "Неизвестно",
+      "not_started": "Не начато",
+      "usage": "Использование токенов за 30 дней",
+      "initiator": "Инициатор",
+      "agent": "Агент",
+      "input": "Входные",
+      "output": "Выходные",
+      "unattributed": "Не определено",
+      "unattended": "Без инициатора"
+    }
+  },
   "page": {
     "title": "Среды выполнения",
     "scope_mine": "Мои",

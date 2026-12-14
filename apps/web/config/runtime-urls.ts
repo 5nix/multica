@@ -172,7 +172,12 @@ function isBackendOAuthPath(pathname: string): boolean {
   );
 }
 
+export function isTeamGitHubCallback(pathname: string): boolean {
+  return pathname === "/auth/team-github" || pathname === "/auth/team-github/";
+}
+
 function isBackendAuthPath(pathname: string): boolean {
+  if (isTeamGitHubCallback(pathname)) return false;
   if (pathname === "/auth/callback") return false;
   if (pathname.startsWith("/auth/callback/")) return false;
   if (pathname === "/auth/hg-sso/callback") return false;

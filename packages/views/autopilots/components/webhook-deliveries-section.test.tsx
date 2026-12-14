@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { screen, fireEvent, within } from "@testing-library/react";
+import { act, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { autopilotKeys } from "@multica/core/autopilots/queries";
 import { api } from "@multica/core/api";
 import { EMPTY_WEBHOOK_DELIVERY } from "@multica/core/api/schemas";
 import type { WebhookDelivery } from "@multica/core/types";
@@ -14,11 +15,12 @@ function renderDelivery(delivery: WebhookDelivery) {
   vi.mocked(api.listAutopilotDeliveries).mockResolvedValue({ deliveries: [delivery], total: 1 });
   vi.mocked(api.getAutopilotDelivery).mockResolvedValue(delivery);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return renderWithI18n(
+  renderWithI18n(
     <QueryClientProvider client={client}>
       <WebhookDeliveriesSection autopilotId="ap" hasWebhookTrigger />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 describe("WebhookDeliveriesSection", () => {
@@ -42,6 +44,16 @@ describe("WebhookDeliveriesSection", () => {
     renderDelivery({ ...EMPTY_WEBHOOK_DELIVERY, id: "old", status: "ignored", error: "event_filtered" });
     fireEvent.click(await screen.findByRole("button", { name: /Event or action did not match/ }));
     expect(await screen.findByRole("region", { name: "Ignore reason" })).toHaveTextContent("Event or action did not match");
+  });
+
+  it("hides an open summary when the delivery is no longer available", async () => {
+    const client = renderDelivery({ ...EMPTY_WEBHOOK_DELIVERY, id: "gone", status: "failed", error: "dispatch failed" });
+    fireEvent.click(await screen.findByRole("button", { name: /Failed/ }));
+    expect(await screen.findByText("dispatch failed")).toBeInTheDocument();
+    const key = autopilotKeys.delivery("ws", "ap", "gone");
+    await waitFor(() => expect(client.getQueryData(key)).toBeTruthy());
+    act(() => client.setQueryData(key, null));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   it("keeps real failures in the error section", async () => {

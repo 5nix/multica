@@ -1,5 +1,30 @@
 {
+  "web": {
+    "files": {
+      "preview": "Preview",
+      "preview_failed": "Can’t preview this file.",
+      "use_in_task": "Use in task",
+      "task_access": "Select your running managed tasks to give them read-only access. Revoking access only affects future reads.",
+      "no_tasks": "No running managed tasks available",
+      "tasks_changed": "Access may have changed. Reload the task list.",
+      "tasks_failed": "Couldn’t verify task access.",
+      "personal": "My files",
+      "project": "Project files",
+      "public": "Public resources",
+      "choose": "Choose a project",
+      "no_projects": "No projects available",
+      "retry": "Retry",
+      "failed": "Couldn’t access the file or location",
+      "move": "Move",
+      "download": "Download",
+      "upload": "Upload",
+      "destination": "Choose a destination",
+      "read_only": "Read only",
+      "empty": "No files"
+    }
+  },
   "nav": {
+    "files": "Files",
     "inbox": "Inbox",
     "chat": "Chat",
     "my_issues": "My issues",

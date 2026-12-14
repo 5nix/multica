@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/dbreader"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -1572,6 +1573,7 @@ type commentAgentTrigger struct {
 }
 
 type commentTriggerComputeOptions struct {
+	ExplicitSteer           bool
 	ThreadCommentID         pgtype.UUID
 	ExcludeTriggerCommentID pgtype.UUID
 	// AuthoringTaskID is the server-trusted task that wrote an agent comment.
@@ -2138,6 +2140,7 @@ func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, co
 		AuthoringTaskID:         comment.SourceTaskID,
 		OriginatorUserID:        originatorUserID,
 		handoffPlan:             handoffPlan,
+		ExplicitSteer:           !steer.empty(),
 	})
 	triggers = filterSuppressedCommentAgentTriggers(triggers, suppressAgentIDs)
 	h.noteBlockedRuntimeTargets(ctx, issue, targets)
@@ -2283,8 +2286,8 @@ func (h *Handler) enqueueCommentAgentTriggers(ctx context.Context, issue db.Issu
 //   - deferred  — an active task's completion reconcile will replay it, either
 //     because a planned-id write landed on a claim-receipt task
 //     (worker reply, or lost enqueue race where the comment may predate the task) or
-//     because the comment is newer than that task and therefore
-//     inside reconcile's `created_at > since` window (AlreadyPending
+//     because the comment was created or edited after that task
+//     and is inside the reconciliation window (AlreadyPending
 //     path for member/explicit-mention routes, where the task existed first).
 //
 // The deferral is not a one-shot prediction: if a replay is later blocked by a
@@ -2343,9 +2346,9 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 			// No same-head QUEUED row to fold into (merge missed). The two paths
 			// resolve differently.
 			if !lostRace && !trigger.NonLeaderAgentReply {
-				// (b) AlreadyPending path: this comment arrived AFTER its task, so
-				// it is newer than the task and completion reconcile covers it by
-				// timestamp; MUL-4195 leaves the claimed task untouched. Defer to
+				// (b) AlreadyPending path: completion reconciliation checks when
+				// the body was created or edited, including edits to older comments.
+				// MUL-4195 leaves the claimed task untouched. Defer to
 				// the active task, or enqueue fresh if it has since finished.
 				active, activeErr := h.hasActiveTaskForIssueAndAgent(ctx, issue.ID, trigger.Agent.ID, triggerCommentID)
 				if status, reason, enqueueFresh := decidePostMergeMiss(active, activeErr); !enqueueFresh {
@@ -2357,7 +2360,7 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 				// mentions, timestamp-only agent replies are not replayed (loop
 				// safety). The same registration also covers a lost INSERT race,
 				// where the losing comment can PREDATE the winner,
-				// which completion reconcile's `created_at > since` window cannot
+				// which completion reconciliation by timestamp cannot
 				// see. Register it as a planned (undelivered) input on a same-head
 				// CLAIM-RECEIPT task (dispatched/running/waiting; queued is excluded
 				// — it must fold through the atomic merge above), turning the drop
@@ -2626,6 +2629,7 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 		leaderSquadID = trigger.Squad.ID
 	}
 	row, err := h.Queries.MergeCommentIntoPendingTask(ctx, db.MergeCommentIntoPendingTaskParams{
+		IncludeProjectRetry:     issue.ProjectID.Valid && h.FeatureFlags.IsEnabled(ctx, featureflags.TeamFallback, false),
 		NewLeaderSquadID:        leaderSquadID,
 		IssueID:                 issue.ID,
 		AgentID:                 trigger.Agent.ID,
@@ -2937,6 +2941,13 @@ func (h *Handler) computeCommentAgentTriggers(ctx context.Context, issue db.Issu
 	}
 
 	if trigger, ok := h.routeAssigneeFallback(ctx, issue, actorType, actorID, opts); ok {
+		// On a shared project board a plain top-level comment is discussion.
+		// Starting a new run here can race a pending retry under another
+		// member's identity. Mentions, replies and steering keep their routes.
+		if parentComment == nil && !opts.ExplicitSteer && !strings.Contains(content, "](slash://skill/") &&
+			issue.ProjectID.Valid && trigger.Squad == nil && h.TaskService.UsesTeamFallback(ctx, trigger.Agent) {
+			return nil, nil
+		}
 		return []commentAgentTrigger{trigger}, nil
 	}
 	return nil, nil
@@ -3384,20 +3395,13 @@ func (h *Handler) hasPendingTaskForIssueAndAgent(ctx context.Context, issueID, a
 	// Key dedup on the reviewed head so re-pushing to the PR mid-review
 	// invalidates dedup and a fresh run enqueues against the new HEAD (TEN-356).
 	headSha := h.TaskService.ResolveIssueReviewSHAParam(ctx, issueID)
-	if opts.ExcludeTriggerCommentID.Valid {
-		return h.Queries.HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThread(ctx, db.HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThreadParams{
-			ThreadCommentID:         opts.ThreadCommentID,
-			IssueID:                 issueID,
-			AgentID:                 agentID,
-			ExcludeTriggerCommentID: opts.ExcludeTriggerCommentID,
-			HeadSha:                 headSha,
-		})
-	}
 	return h.Queries.HasPendingTaskForIssueAndAgentInThread(ctx, db.HasPendingTaskForIssueAndAgentInThreadParams{
-		ThreadCommentID: opts.ThreadCommentID,
-		IssueID:         issueID,
-		AgentID:         agentID,
-		HeadSha:         headSha,
+		ExcludeTriggerCommentID: opts.ExcludeTriggerCommentID,
+		IncludeProjectRetry:     h.FeatureFlags.IsEnabled(ctx, featureflags.TeamFallback, false),
+		ThreadCommentID:         opts.ThreadCommentID,
+		IssueID:                 issueID,
+		AgentID:                 agentID,
+		HeadSha:                 headSha,
 	})
 }
 

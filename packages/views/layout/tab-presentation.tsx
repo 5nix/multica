@@ -1,5 +1,6 @@
 "use client";
 
+import { ApiError } from "@multica/core/api";
 import { docDetailOptions, docTreeOptions } from "@multica/core/docs";
 import { useMemo } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -32,6 +33,7 @@ import {
   archivedInboxPagesOptions,
   archivedInboxLookupOptions,
 } from "@multica/core/inbox/queries";
+import { useProjectAccessVersion } from "@multica/core/projects/access-version";
 import { useInboxFilters } from "@multica/core/inbox/filter-store";
 import { cn } from "@multica/ui/lib/utils";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -48,7 +50,7 @@ import { ROUTE_ICON_COMPONENTS } from "./route-icon-components";
  * core is `@multica/core/paths` (`parseTabSubject` + `resolveTabPresentation`).
  *
  * Reads are cache-only by default. The desktop tab strip opts into fetching
- * issue details and the status catalog so restored background tabs resolve
+ * issue and project details and the status catalog so restored background tabs resolve
  * without mounting their pages. Other resources observe the pages' caches and
  * keep their type fallback until those pages load.
  *
@@ -64,10 +66,11 @@ const NONE = "__tab_presentation_none__";
 
 // Resource kinds where a persisted title is a good first-frame fallback while
 // the live data loads. Flow/unknown/attachment always use their type label.
+// Automation access may change while a tab is inactive. Only a live cache
+// value may supply its title, so the type label replaces any persisted seed.
 const PENDING_RESOURCE_KEYS: ReadonlySet<TabLabelKey> = new Set<TabLabelKey>([
   "issue",
   "project",
-  "autopilot",
   "agent",
   "member",
   "squad",
@@ -80,6 +83,7 @@ const PENDING_RESOURCE_KEYS: ReadonlySet<TabLabelKey> = new Set<TabLabelKey>([
 ]);
 
 interface ResolvedTabEntityData extends TabEntityData {
+  unavailable?: boolean;
   issue?: NonNullable<TabEntityData["issue"]> & { id: string };
 }
 
@@ -92,6 +96,7 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
   // selection is the snoozed issue itself.
   const inboxList = useQuery({ ...inboxListOptions(wsId), enabled: false }).data;
   const inboxFilters = useInboxFilters(wsId);
+  const accessRefreshed = useProjectAccessVersion(subject.kind === "inbox" ? wsId : "") > 0;
   const archivedPages = useInfiniteQuery({ ...archivedInboxPagesOptions(wsId, inboxFilters), enabled: false }).data;
   const archivedLookup = useQuery({
     ...archivedInboxLookupOptions(wsId, subject.kind === "inbox" ? subject.selectedKey ?? "" : ""),
@@ -129,15 +134,15 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
   // issue-backed rows; unknown selections can still resolve from cache.
   // The canonical query seeds/subscribes to the UUID entry even when the URL
   // uses an identifier, so background tabs receive realtime patches too.
-  const { issue } = useCanonicalIssue(wsId, issueId, {
+  const { issue, notFound } = useCanonicalIssue(wsId, issueId, {
     enabled:
       fetch && (subject.kind === "issue" || !!inboxItem?.issue_id || (subject.kind === "inbox" && subject.view === "snoozed")),
   });
 
-  const project = useQuery({
+  const { data: project, error: projectError } = useQuery({
     ...projectDetailOptions(wsId, subject.kind === "project" ? subject.id : NONE),
-    enabled: false,
-  }).data;
+    enabled: fetch && !!wsId && subject.kind === "project",
+  });
   const autopilot = useQuery({
     ...autopilotDetailOptions(
       wsId,
@@ -165,6 +170,7 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
   const data: ResolvedTabEntityData = {};
   switch (subject.kind) {
     case "issue":
+      data.unavailable = notFound;
       if (issue) {
         data.issue = {
           id: issue.id,
@@ -176,6 +182,7 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
       }
       break;
     case "project":
+      data.unavailable = projectError instanceof ApiError && (projectError.status === 403 || projectError.status === 404);
       if (project) data.project = { icon: project.icon, title: project.title };
       break;
     case "autopilot":
@@ -222,6 +229,8 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
       }
       break;
     case "inbox":
+      // A persisted label can describe a notification no longer in scope.
+      data.unavailable = notFound || (accessRefreshed && !inboxItem && !issue);
       if (issue) {
         // Issue-backed selection — answered by the issue cache alone.
         data.inboxSelection = {
@@ -313,7 +322,7 @@ export function useTabPresentation(
   const selectionPending =
     (subject.kind === "inbox" && !!subject.selectedKey && !data.inboxSelection) ||
     (subject.kind === "chat" && !!subject.sessionId && !data.chatSessionTitle);
-  const title = useTabTitle(titleSpec, fallbackTitle, selectionPending);
+  const title = useTabTitle(titleSpec, data.unavailable ? undefined : fallbackTitle, selectionPending);
 
   // The actor avatar resolves through workspace directory queries and throws
   // if rendered before the workspace exists. Until it does, show a type icon.
@@ -340,8 +349,8 @@ export function useTabPresentation(
         }
       : safeVisual,
     title,
-    titleResolved: !selectionPending &&
-      (titleSpec.kind !== "tab" || !PENDING_RESOURCE_KEYS.has(titleSpec.tabKey)),
+    titleResolved: !!data.unavailable || (!selectionPending &&
+      (titleSpec.kind !== "tab" || !PENDING_RESOURCE_KEYS.has(titleSpec.tabKey))),
     issueIdentity: data.issue
       ? { id: data.issue.id, identifier: data.issue.identifier }
       : undefined,

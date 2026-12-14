@@ -3,14 +3,14 @@
 -- =====================
 
 -- name: ListAutopilots :many
--- List rows carry three derived columns the list UI needs (trigger badges,
+-- List rows carry derived columns the list UI needs (trigger badges,
 -- next run, last-run outcome) so the page never has to N+1 into the detail
 -- endpoint. trigger_kinds/next_run_at only consider ENABLED triggers — the
 -- columns answer "how does this fire today", not "what is configured".
 -- next_run_at is also left NULL for an autopilot that is not active: the
 -- scheduler skips every trigger of a paused one.
 -- last_run_status is COALESCEd to '' (never ran) because sqlc cannot infer
--- nullability through a scalar subquery; the handler maps '' back to omitted.
+-- nullability through a lateral join; the handler maps '' back to omitted.
 SELECT
   sqlc.embed(a),
   (
@@ -24,14 +24,16 @@ SELECT
     WHERE t.autopilot_id = a.id AND t.enabled AND t.kind = 'schedule'
       AND a.status = 'active'
   )::timestamptz AS next_run_at,
-  COALESCE((
-    SELECT r.status
-    FROM autopilot_run r
-    WHERE r.autopilot_id = a.id
-    ORDER BY r.triggered_at DESC
-    LIMIT 1
-  ), '')::text AS last_run_status
+  COALESCE(latest.status, '')::text AS last_run_status,
+  COALESCE(latest.reason_code, '')::text AS last_run_reason_code
 FROM autopilot a
+LEFT JOIN LATERAL (
+  SELECT r.status, r.reason_code
+  FROM autopilot_run r
+  WHERE r.autopilot_id = a.id
+  ORDER BY r.triggered_at DESC, r.id DESC
+  LIMIT 1
+) latest ON true
 WHERE a.workspace_id = $1
   AND (
     (sqlc.narg('status')::text IS NULL AND a.status <> 'archived')
@@ -471,6 +473,43 @@ SELECT count(*)::bigint FROM updated_run;
 SELECT * FROM autopilot_run
 WHERE id = $1;
 
+-- name: ListRecoverableAutopilotRuns :many
+-- The direct task is the current attempt. For an issue the recorded task
+-- is the root, so a terminal root is only a hint to inspect the chain.
+SELECT ar.id, ar.task_id, ar.issue_id
+FROM autopilot_run ar
+JOIN autopilot a ON a.id = ar.autopilot_id
+LEFT JOIN agent_task_queue t ON t.id = ar.task_id
+LEFT JOIN issue i ON i.id = ar.issue_id AND i.workspace_id = a.workspace_id
+WHERE ar.status IN ('issue_created', 'running')
+  AND ar.id > @after_id::uuid
+  AND (
+    (ar.issue_id IS NULL AND ar.status = 'running' AND t.autopilot_run_id = ar.id
+      AND t.status IN ('completed', 'failed', 'cancelled'))
+    OR (i.origin_type = 'autopilot' AND i.origin_id = a.id AND (
+      -- An issue cancellation ends the run even if its task is still active.
+      ar.issue_cancellation IS NOT NULL OR i.status = 'cancelled' OR EXISTS (
+        SELECT 1 FROM issue_status st
+        WHERE st.workspace_id = i.workspace_id AND st.key = i.status
+          AND st.category = 'closed' AND NOT st.is_system
+      )
+      OR (t.issue_id = ar.issue_id AND t.status IN ('completed', 'failed', 'cancelled'))
+      OR (ar.task_id IS NULL AND (
+        -- Leave custom keys to the workspace status resolver. Ordinary
+        -- open issues need no recovery unless the dispatch lost its link.
+        i.status NOT IN ('backlog', 'todo', 'in_progress', 'blocked')
+        OR (i.creator_type = 'agent' AND EXISTS (
+          SELECT 1 FROM agent_task_queue root
+          WHERE root.issue_id = i.id AND root.agent_id = i.creator_id
+            AND root.retry_of_task_id IS NULL
+            AND root.status IN ('completed', 'failed', 'cancelled')
+        ))
+      ))
+    ))
+  )
+ORDER BY ar.id
+LIMIT @row_limit;
+
 -- name: ListAutopilotRuns :many
 SELECT * FROM autopilot_run
 WHERE autopilot_id = $1
@@ -529,6 +568,7 @@ RETURNING *;
 WITH updated_run AS (
     UPDATE autopilot_run AS ar
     SET status = @terminal_status::text,
+        issue_cancellation = NULL,
         completed_at = now(),
         result = CASE
             WHEN @terminal_status::text = 'completed' THEN sqlc.narg('result')::jsonb
@@ -543,6 +583,14 @@ WITH updated_run AS (
             ELSE ar.reason_code
         END
     WHERE ar.id = @run_id
+      -- Issue delivery and task listeners can both observe an active run.
+      -- Recheck under the row lock so only the winner can publish a result.
+      AND ar.status IN ('pending', 'issue_created', 'running')
+      -- The first cancellation is immutable until settlement. A stale
+      -- listener must leave it for the next listener or recovery pass.
+      AND (ar.issue_cancellation IS NOT NULL) = @observed_cancellation::boolean
+      AND (sqlc.narg('expected_task_id')::uuid IS NULL
+           OR (ar.status = 'running' AND ar.task_id = sqlc.narg('expected_task_id')::uuid))
     RETURNING ar.*
 ), locked_reservation AS MATERIALIZED (
     SELECT qr.*
@@ -642,7 +690,7 @@ INSERT INTO agent_task_queue (
     agent_id, runtime_id, issue_id, status, priority, autopilot_run_id, trigger_summary,
     originator_user_id, accountable_user_id, rule_version_id,
     originator_source, trigger_evidence_kind, trigger_evidence_ref_id,
-    id
+    id, context
 )
 SELECT
     sqlc.arg(agent_id), enqueue_agent.runtime_id, NULL, 'queued', sqlc.arg(priority), sqlc.narg(autopilot_run_id), sqlc.narg(trigger_summary),
@@ -652,7 +700,7 @@ SELECT
     sqlc.narg(originator_source),
     sqlc.narg(trigger_evidence_kind),
     sqlc.narg(trigger_evidence_ref_id),
-    COALESCE(sqlc.narg('id')::uuid, gen_random_uuid())
+    COALESCE(sqlc.narg('id')::uuid, gen_random_uuid()), sqlc.narg('context')::jsonb
 FROM enqueue_agent
 RETURNING *;
 

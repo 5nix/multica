@@ -608,7 +608,7 @@ INSERT INTO agent_task_queue (
     squad_id, usage_squad_id, originator_user_id, accountable_user_id, runtime_mcp_overlay, runtime_connected_apps,
     originator_source, delegated_from_task_id, rule_version_id,
     trigger_evidence_kind, trigger_evidence_ref_id, retry_of_task_id,
-    chat_input_task_id, fire_at,
+    chat_input_task_id, fire_at, initiator_user_id,
     channel_context_revision, handoff_note, workflow_step, id
 )
 SELECT
@@ -633,6 +633,7 @@ SELECT
     p.originator_source, p.delegated_from_task_id, p.rule_version_id,
     p.trigger_evidence_kind, p.trigger_evidence_ref_id, p.id,
     p.chat_input_task_id, sqlc.narg(fire_at),
+    CASE WHEN p.chat_session_id IS NOT NULL AND p.context ? 'team_fallback' THEN p.initiator_user_id END,
     p.channel_context_revision,
     -- Carried for a wakeup's prompt and a workflow handoff's brief (MUL-7420);
     -- rows from before workflow_step existed may hold a retired assignment note.
@@ -644,6 +645,19 @@ SELECT
 FROM agent_task_queue p
 LEFT JOIN agent a ON a.id = p.agent_id
 WHERE p.id = $1
+  -- The owner can revoke access while retry planning waits for the agent lock.
+  AND NOT EXISTS (
+      SELECT 1 FROM team_task_fallback f
+      WHERE f.task_id = p.id AND f.agent_id = p.agent_id AND f.invocation_revoked
+  )
+  -- A queued follow-up reads this whole discussion. After the enqueue
+  -- lock, yield to it instead of dispatching the same discussion twice.
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_task_queue newer
+      WHERE p.context ? 'team_fallback' AND p.doc_id IS NOT NULL
+        AND newer.doc_id = p.doc_id AND newer.doc_thread_id = p.doc_thread_id
+        AND newer.agent_id = p.agent_id AND newer.status = 'queued'
+  )
   AND lock_task_owner_rows(p.agent_id, p.issue_id, COALESCE(a.runtime_id, p.runtime_id))
 ON CONFLICT (issue_id, agent_id, (COALESCE(comment_thread_id, '00000000-0000-0000-0000-000000000000'::uuid))) WHERE status IN ('queued', 'dispatched')
        OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
@@ -743,6 +757,7 @@ reassigned AS (
     SET runtime_id = @new_runtime_id
     WHERE agent_id = @agent_id
       AND status IN ('queued', 'deferred')
+      AND NOT COALESCE(context ? 'team_fallback', false)
       AND runtime_id IS DISTINCT FROM @new_runtime_id
       AND (SELECT ok FROM fence)
     RETURNING id
@@ -870,7 +885,9 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN @enable_team_fallback::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             -- Queued private-runtime rows are claimable so the handler can
             -- settle an owner mismatch through the existing FailTask path
             -- before daemon delivery. Public runtimes remain shareable across
@@ -908,6 +925,21 @@ WHERE id = (
               )
             )
       )
+      -- A later turn may target a different runtime. Apply the same FIFO
+      -- order across runtimes. Keep a released project turn at the head
+      -- during backoff so later input cannot resume its old workdir.
+      AND (atq.chat_session_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM agent_task_queue prior
+          WHERE prior.chat_session_id = atq.chat_session_id
+            AND prior.agent_id = atq.agent_id
+            AND (prior.status = 'queued' OR (
+                 prior.status = 'deferred' AND prior.retry_of_task_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM team_task_fallback h
+                             WHERE h.task_id = prior.id AND h.project_handoff IS NOT NULL)))
+            AND (prior.context ? 'team_fallback' OR atq.context ? 'team_fallback')
+            AND (prior.priority > atq.priority OR
+                 (prior.priority = atq.priority AND (prior.created_at, prior.id) < (atq.created_at, atq.id)))
+      ))
     ORDER BY atq.priority DESC, atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -984,7 +1016,7 @@ WITH enqueue_agent AS MATERIALIZED (
 )
 UPDATE agent_task_queue AS task
 SET status = 'queued',
-    runtime_id = COALESCE(enqueue_agent.runtime_id, task.runtime_id),
+    runtime_id = CASE WHEN task.context ? 'team_fallback' THEN task.runtime_id ELSE COALESCE(enqueue_agent.runtime_id, task.runtime_id) END,
     dispatched_at = NULL,
     first_dispatched_at = NULL,
     prepare_lease_expires_at = NULL,
@@ -996,7 +1028,7 @@ WHERE task.id = @task_id
   AND task.status = 'dispatched'
   AND task.started_at IS NULL
   AND task.dispatched_at = @dispatched_at
-  AND lock_task_owner_rows(task.agent_id, task.issue_id, COALESCE(enqueue_agent.runtime_id, task.runtime_id))
+  AND lock_task_owner_rows(task.agent_id, task.issue_id, CASE WHEN task.context ? 'team_fallback' THEN task.runtime_id ELSE COALESCE(enqueue_agent.runtime_id, task.runtime_id) END)
 RETURNING task.*;
 
 -- name: ReclaimStaleDispatchedTaskForRuntime :one
@@ -1027,7 +1059,9 @@ WHERE id = (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN @enable_team_fallback::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -1078,7 +1112,9 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN @enable_team_fallback::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -1129,7 +1165,9 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN @enable_team_fallback::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -1306,7 +1344,8 @@ WITH retired_sessions AS (
       )
 ), latest_per_session AS (
     SELECT DISTINCT ON (t.session_id)
-        t.session_id, t.work_dir, t.runtime_id, t.status, t.failure_reason,
+        t.id, t.session_id, t.work_dir, t.runtime_id, t.status, t.failure_reason,
+        COALESCE(t.context ? 'team_fallback', false)::boolean AS routed,
         -- Counts in the adapter summary are not upstream HTTP statuses.
         -- Keep this pattern aligned with taskfailure.WithoutCodebuddyProtocolSummary.
         regexp_replace(COALESCE(t.error, ''), '^\[codebuddy protocol: exit_code=-?[0-9]+ stdout_bytes=[0-9]+ stderr_bytes=[0-9]+ event_count=[0-9]+ invalid_event_count=[0-9]+ assistant_event_count=[0-9]+ tool_use_count=[0-9]+ saw_result=(true|false) result_is_error=(true|false) result_bytes=[0-9]+ last_assistant_bytes=[0-9]+ scanner_error=(true|false)\]$', '', 'gn') AS error,
@@ -1331,13 +1370,22 @@ WITH retired_sessions AS (
 -- and retired sessions, so it can legitimately return an OLDER run than the
 -- newest one. Measuring against the newest one would then tell an agent whose
 -- resumed memory predates an edit that the issue is unchanged.
-SELECT session_id, work_dir, runtime_id, status, started_at, issue_snapshot FROM latest_per_session
+SELECT id, session_id, work_dir, runtime_id, status, started_at, issue_snapshot, routed FROM latest_per_session
 WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
   AND session_id NOT IN (SELECT session_id FROM active_sessions)
   AND (
     status IN ('completed', 'cancelled')
     OR (
       status = 'failed'
+      -- A routed retry takes ownership of the work. Even if the successor
+      -- is later cancelled, a new issue turn must not reopen the released
+      -- attempt's session and its stale local checkout.
+      AND (NOT routed OR NOT EXISTS (
+          SELECT 1 FROM agent_task_queue successor
+          WHERE successor.issue_id = $2 AND successor.agent_id = $1
+            AND successor.retry_of_task_id = latest_per_session.id
+            AND successor.context ? 'team_fallback'
+      ))
       AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew')
       -- Older daemons also labeled an explicit provider filter api_invalid_request.
       -- Only override the generic 400 guard; independent history failures still apply.
@@ -1600,6 +1648,7 @@ RETURNING *;
 WITH victims AS (
     SELECT id FROM agent_task_queue
     WHERE status = 'queued' AND context->>'wakeup_id' IS NULL
+      AND NOT COALESCE(context ? 'team_fallback', false)
       AND created_at < now() - make_interval(secs => @reconnect_grace_secs::double precision)
       AND (
           runtime_id IS NULL
@@ -1973,35 +2022,23 @@ WHERE context->>'wakeup_id' IS NULL AND issue_id = $1 AND agent_id = $2
   );
 
 -- name: HasPendingTaskForIssueAndAgentInThread :one
--- Same pending/head rules as HasPendingTaskForIssueAndAgent, scoped to one
--- root comment and all descendants. NULL selects assignment-level work.
-SELECT count(*) > 0 AS has_pending FROM agent_task_queue
-WHERE context->>'wakeup_id' IS NULL AND issue_id = $1 AND agent_id = $2
-  AND (
-    status IN ('queued', 'dispatched')
-    OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
-  )
-  AND (
-    COALESCE(sqlc.narg('head_sha')::text, '') = ''
-    OR context->>'head_sha' = sqlc.narg('head_sha')::text
-  )
-  AND comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(sqlc.narg('thread_comment_id')::uuid);
-
--- name: HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThread :one
--- Thread-scoped edit preview: ignore the comment whose old run save replaces.
-SELECT count(*) > 0 AS has_pending FROM agent_task_queue
-WHERE context->>'wakeup_id' IS NULL AND issue_id = @issue_id
-  AND agent_id = @agent_id
-  AND (
-    status IN ('queued', 'dispatched')
-    OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
-  )
-  AND trigger_comment_id IS DISTINCT FROM @exclude_trigger_comment_id::uuid
-  AND (
-    COALESCE(sqlc.narg('head_sha')::text, '') = ''
-    OR context->>'head_sha' = sqlc.narg('head_sha')::text
-  )
-  AND comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(sqlc.narg('thread_comment_id')::uuid);
+-- Edit previews exclude the comment whose old run save replaces. Only
+-- comment dispatch treats a pinned project retry as pending during backoff.
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue t
+    WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = @issue_id AND t.agent_id = @agent_id
+      AND (
+          t.status IN ('queued', 'dispatched')
+          OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
+          OR (@include_project_retry::boolean AND t.status = 'deferred' AND t.retry_of_task_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM team_task_fallback f WHERE f.task_id = t.id
+                          AND f.agent_id = t.agent_id AND f.project_handoff IS NOT NULL))
+      )
+      AND (sqlc.narg('exclude_trigger_comment_id')::uuid IS NULL
+           OR t.trigger_comment_id IS DISTINCT FROM sqlc.narg('exclude_trigger_comment_id')::uuid)
+      AND (COALESCE(sqlc.narg('head_sha')::text, '') = '' OR t.context->>'head_sha' = sqlc.narg('head_sha')::text)
+      AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(sqlc.narg('thread_comment_id')::uuid)
+) AS has_pending;
 
 -- name: MergeCommentIntoPendingTask :one
 -- MUL-4195: fold a newly-arrived comment into an existing task for (issue,
@@ -2014,17 +2051,20 @@ WHERE context->>'wakeup_id' IS NULL AND issue_id = @issue_id
 --
 -- Target is restricted to a pre-claim task on purpose (MUL-4195 review rounds
 -- 2–4). This merge is reached when HasPendingTaskForIssueAndAgent matched a
--- 'queued'/'dispatched' task, or the channel-media deferred task described
+-- 'queued'/'dispatched' task, or one of the deferred tasks described
 -- below. 'dispatched' is deliberately NOT a
 -- target: a dispatched / waiting_local_directory / running task has already had
 -- its claim response built. Folding afterward would add a planned id that is
 -- absent from that response's delivered_comment_ids receipt; completion
 -- reconciliation handles it instead. Ordinary 'deferred' rows remain excluded:
 -- assignee-fallback escalations have their own fire_at lifecycle and may coexist
--- with a queued primary. The one exception is a task explicitly marked
+-- with a queued primary. One exception is a task explicitly marked
 -- channel_issue_media_pending. It is the issue's sole assigned-agent task and
 -- has not been claimable yet, so a new comment must merge into it instead of
--- creating a competing queued task. coalesced_comment_ids remains the pre-claim
+-- creating a competing queued task. Likewise, a project retry with a pinned
+-- handoff can take a reply during backoff without losing its edits or delay.
+-- A superseding active run always takes precedence over that retry.
+-- coalesced_comment_ids remains the pre-claim
 -- plan; the claim path records the actual embedded subset in
 -- delivered_comment_ids.
 --
@@ -2088,6 +2128,15 @@ WHERE id = (
       AND (
           t.status = 'queued'
           OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
+          OR (@include_project_retry::boolean AND t.status = 'deferred' AND t.retry_of_task_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM team_task_fallback f WHERE f.task_id = t.id
+                          AND f.agent_id = t.agent_id AND f.project_handoff IS NOT NULL)
+              AND NOT EXISTS (
+                  SELECT 1 FROM agent_task_queue active
+                  WHERE active.issue_id = t.issue_id AND active.agent_id = t.agent_id
+                    AND active.comment_thread_id IS NOT DISTINCT FROM t.comment_thread_id
+                    AND active.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
+              ))
       )
       -- Head-scoped (TEN-356, #5914): never fold across HEADs. The physical
       -- unique index is per (issue_id, agent_id, thread), so an insert-race loser can
@@ -2461,7 +2510,9 @@ WHERE atq.runtime_id = $1
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -2492,23 +2543,33 @@ ORDER BY atq.priority DESC, atq.created_at ASC;
 -- 'running' and 'waiting_local_directory' count as superseding: the duplicate
 -- fires precisely when the rerun has STARTED, which is when the row would
 -- otherwise no longer look blocked.
-UPDATE agent_task_queue r
-SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
-    cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL
-WHERE r.runtime_id = ANY(@runtime_ids::uuid[])
-  AND r.status = 'deferred'
-  AND r.issue_id IS NOT NULL
-  AND r.retry_of_task_id IS NOT NULL
-  AND COALESCE(r.context->>'channel_issue_media_pending', '') <> 'true'
-  AND EXISTS (
-    SELECT 1 FROM agent_task_queue successor
-    WHERE successor.issue_id = r.issue_id
-      AND successor.agent_id = r.agent_id
-      AND successor.comment_thread_id IS NOT DISTINCT FROM r.comment_thread_id
-      AND successor.id <> r.id
-      AND successor.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
-  )
-RETURNING *;
+-- Clear project data in the same statement as cancellation. The idle
+-- claim path must not open a separate transaction for each poll.
+WITH cancelled AS (
+    UPDATE agent_task_queue r
+    SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
+        cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL
+    WHERE r.runtime_id = ANY(@runtime_ids::uuid[])
+      AND r.status = 'deferred'
+      AND r.issue_id IS NOT NULL
+      AND r.retry_of_task_id IS NOT NULL
+      AND COALESCE(r.context->>'channel_issue_media_pending', '') <> 'true'
+      AND EXISTS (
+        SELECT 1 FROM agent_task_queue successor
+        WHERE successor.issue_id = r.issue_id
+          AND successor.agent_id = r.agent_id
+          AND successor.comment_thread_id IS NOT DISTINCT FROM r.comment_thread_id
+          AND successor.id <> r.id
+          AND successor.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
+      )
+    RETURNING r.*
+), cleared AS (
+    UPDATE team_task_fallback f SET project_handoff = NULL, release_project = NULL
+    FROM cancelled c
+    WHERE f.task_id = c.id AND f.agent_id = c.agent_id
+      AND (f.project_handoff IS NOT NULL OR f.release_project IS NOT NULL)
+)
+SELECT * FROM cancelled;
 
 -- name: PromoteDueDeferredTasksForRuntime :many
 -- Promotion is fenced against the single queued/dispatched slot
@@ -2580,7 +2641,9 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'

@@ -1492,6 +1492,27 @@
     "toast_disconnect_failed": "斷開失敗",
     "bot_token_label": "機器人 token"
   },
+  "team_repos": {
+    "task_access": "勾選你正在執行的受管任務，授予此儲存庫的唯讀權限。取消勾選可撤銷權限，僅影響後續讀取。",
+    "personal": "個人儲存庫",
+    "organization": "組織儲存庫",
+    "github": "個人 GitHub 儲存庫授權",
+    "disconnect_failed": "無法中斷 GitHub 連線，請再試一次。",
+    "unconfirmed": "GitHub 尚未確認撤銷授權，請在 GitHub 檢查已授權的應用程式。",
+    "cancelled": "已取消 GitHub 授權。",
+    "back": "返回設定",
+    "all": "所有儲存庫",
+    "search": "搜尋儲存庫",
+    "include": "包含此帳號擁有的現有及日後新增的儲存庫。",
+    "restore": "儲存後將還原上次手動選取且仍有權限的儲存庫。",
+    "expand": "請先將此帳號的 GitHub App 安裝權限擴大至所有儲存庫。",
+    "configure": "開啟 GitHub 設定",
+    "return_confirm": "在 GitHub 儲存變更後，回到這裡驗證權限並啟用所有儲存庫。",
+    "verify_enable": "驗證並啟用",
+    "failed": "無法載入儲存庫權限。",
+    "retry": "重試",
+    "changed": "權限或選取項目已變更，請確認最新設定後重試。"
+  },
   "repositories": {
     "section_title": "程式碼倉庫",
     "description": "AI 代理可使用這些倉庫處理程式碼。",

@@ -1,9 +1,31 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { WSClient } from "../api/ws-client";
 import type { WSEventType } from "../types";
 import { workspaceListOptions } from "../workspace/queries";
 import { getLocalSearchIndex } from "./instance";
+
+// One attachment per tab. Server-only searches need the same signal even
+// when the platform cannot start a worker.
+let revision = 0;
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function refreshAccess() {
+  getLocalSearchIndex().revalidate();
+  revision++;
+  for (const listener of listeners) listener();
+}
+
+export function useSearchAccessRevision() {
+  return useSyncExternalStore(subscribe, () => revision, () => 0);
+}
 
 /** Server events after which the local copy is likely behind. */
 const SEARCH_INDEX_EVENTS: WSEventType[] = [
@@ -38,10 +60,7 @@ export function useLocalSearchIndexSync(
     return () => index.detach();
   }, [userId, workspaceId, workspaceSlug]);
 
-  // Membership is the only access boundary, so the workspace list says which
-  // copies may stay on this device. This catches every way access can end,
-  // including ones this client never saw an event for (removed while offline,
-  // deleted from another device).
+  // Prune whole workspaces even when removal happened offline.
   const { data: workspaces } = useQuery({ ...workspaceListOptions(), enabled: !!userId });
   useEffect(() => {
     if (!userId || !workspaces) return;
@@ -51,11 +70,19 @@ export function useLocalSearchIndexSync(
     );
   }, [userId, workspaces]);
 
+  const previousClient = useRef<WSClient | null>(null);
   useEffect(() => {
     if (!wsClient) return;
+    // A replacement client has no reconnect history of its own.
+    if (previousClient.current && previousClient.current !== wsClient) refreshAccess();
+    previousClient.current = wsClient;
     const poke = () => getLocalSearchIndex().poke();
     const unsubscribes = SEARCH_INDEX_EVENTS.map((event) => wsClient.on(event, poke));
-    unsubscribes.push(wsClient.onReconnect(poke));
+    unsubscribes.push(
+      wsClient.on("project:access_changed", refreshAccess),
+      wsClient.on("autopilot:project_visibility_changed", refreshAccess),
+      wsClient.onReconnect(refreshAccess),
+    );
     return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
   }, [wsClient]);
 

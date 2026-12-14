@@ -1,4 +1,11 @@
 {
+  "web": {
+    "personal_repo": {
+      "choose": "我的 GitHub 儲存庫 · {{account}}",
+      "confirm": "確認連結",
+      "scope": "只連結儲存庫 URL 和選填的起始分支，專案成員和任務都能看到。Worker 需另有儲存庫存取權。不會分享你的 GitHub 帳號或憑證。可在專案資源中移除此連結。"
+    }
+  },
   "page": {
     "title": "專案",
     "new_project": "新建專案",

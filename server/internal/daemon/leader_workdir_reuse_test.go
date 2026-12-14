@@ -77,6 +77,56 @@ func TestRunTaskSquadLeaderReusesWorkdirBeforeGCMetaWritten(t *testing.T) {
 	}
 }
 
+func TestProjectProfileWorkdir(t *testing.T) {
+	for _, scope := range []string{"issue", "chat"} {
+		t.Run(scope, func(t *testing.T) {
+			t.Parallel()
+			d, argsFile, cleanup := newLeaderReuseTestDaemon(t)
+			defer cleanup()
+			task := leaderReuseTestTask("first")
+			task.IsLeaderTask = false
+			task.ProjectID = "project"
+			if scope == "chat" {
+				task.IssueID = ""
+				task.ChatSessionID = "chat"
+				task.ChatMessage = "continue"
+			}
+			rt := d.runtimeIndex[task.RuntimeID]
+			rt.ProfileID = "profile"
+			d.runtimeIndex[task.RuntimeID] = rt
+			path := d.cfg.Agents["claude"].Path
+			run := func(id, argument string, reuse bool) {
+				t.Helper()
+				d.recordProfileLaunch(rt.ProfileID, path, "", []string{argument})
+				task.ID = id
+				if err := os.WriteFile(argsFile, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				result, err := d.runTask(t.Context(), task, "claude", 0, d.logger)
+				if err != nil || result.SessionID == "" || result.WorkDir == "" {
+					t.Fatalf("run %s: %v, status %s", id, err, result.Status)
+				}
+				args, err := os.ReadFile(argsFile)
+				if err != nil || !bytes.Contains(args, []byte(argument)) || bytes.Contains(args, []byte("--resume")) != reuse {
+					t.Fatalf("unexpected profile arguments on %s: %s", id, args)
+				}
+				if task.PriorWorkDir != "" && sameDir(t, result.WorkDir, task.PriorWorkDir) != reuse {
+					t.Fatalf("wrong directory on %s", id)
+				}
+				p, err := execenv.ReadManagedEnvProvenance(filepath.Dir(result.WorkDir))
+				if err != nil || len(p.ProjectLaunch) != 64 || strings.Contains(p.ProjectLaunch, argument) {
+					t.Fatalf("missing custom launch fingerprint on %s", id)
+				}
+				task.PriorSessionID, task.PriorWorkDir = result.SessionID, result.WorkDir
+			}
+			run("first", "original", false)
+			run("second", "original", true)
+			run("third", "changed", false)
+			run("fourth", "changed", true)
+		})
+	}
+}
+
 func TestRunTaskSquadLeaderDoesNotReuseExternalPriorWorkdir(t *testing.T) {
 	t.Parallel()
 

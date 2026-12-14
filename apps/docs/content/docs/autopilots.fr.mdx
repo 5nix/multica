@@ -165,6 +165,10 @@ Ordre de déduction de l'événement et de l'action :
 
 L'historique des exécutions affiche la source du déclenchement, l'heure, le statut, la tâche ou l'exécution liée, et la raison d'un échec ou d'une exécution ignorée. Les déclencheurs webhook conservent en plus des enregistrements de livraison distincts, avec l'événement analysé, la réponse, les informations de déduplication et la raison de l'échec.
 
+Lorsqu’un membre arrête une exécution en mode **Exécution seule**, l’indicateur de dernière exécution, l’historique et le journal indiquent **Annulée**. L’API renvoie toujours `failed` avec le code `member_cancelled`. Cette exécution compte dans le taux d’échec utilisé pour la mise en pause automatique.
+
+Si l’annulation de la tâche liée ou son passage à un statut personnalisé de la catégorie `closed` met fin à l’exécution, la vue d’ensemble, la barre latérale et l’historique indiquent **Annulée**. La ligne de l’historique ouvre la tâche et ne propose aucun bouton de journal. Le changement de statut à lui seul n’arrête pas l’agent. L’API renvoie `failed` avec le code `issue_cancelled`. Cette exécution compte dans le taux d’échec utilisé pour la mise en pause automatique.
+
 Une livraison de webhook entièrement traitée peut être rejouée depuis sa vue détaillée. Un rejeu crée une nouvelle livraison et une nouvelle exécution sans réécrire l'enregistrement d'origine ; les livraisons dont la vérification de signature a échoué ou qui sont encore en file d'attente ne peuvent pas être rejouées, et les rejeux ne participent pas à la déduplication.
 
 ## Échecs, mise en pause et suppression
@@ -182,6 +186,8 @@ La mise en pause manuelle arrête les planifications, les webhooks et **Exécute
 - le créateur et les propriétaires/administrateurs peuvent accorder l'accès de gestion à des collaborateurs ;
 - les collaborateurs peuvent modifier, exécuter et gérer les déclencheurs, mais ne peuvent pas accorder l'accès à d'autres personnes ;
 - pouvoir gérer une automatisation ne garantit pas de pouvoir exécuter son agent — le paramètre Accès de l'agent continue de s'appliquer.
+
+Seuls les membres d’un projet privé peuvent voir les automatisations qui lui sont liées. Si vous perdez l’accès au projet, l’automatisation disparaît de la liste et sa page indique qu’elle est introuvable. Les anciennes versions de l’application de bureau peuvent encore afficher les détails déjà chargés. Fermez alors l’onglet.
 
 ## Utiliser le CLI
 

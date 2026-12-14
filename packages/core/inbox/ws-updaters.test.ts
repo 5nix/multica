@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import {
   cancelInboxLists,
+  onInboxAccessChanged,
   onInboxInvalidate,
   onInboxIssueDeleted,
   onInboxIssuesDeleted,
@@ -357,6 +358,7 @@ describe.each([
 describe("inbox list refresh during the first load", () => {
   it.each([
     ["new notification", (qc: QueryClient) => onInboxNew(qc, wsId, makeItem("n2", "issue-b"))],
+    ["project access change", (qc: QueryClient) => onInboxAccessChanged(qc, wsId)],
     ["read / archive event", (qc: QueryClient) => onInboxInvalidate(qc, wsId)],
   ])("re-reads the list after a %s arrives mid-load", async (_label, signal) => {
     const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
@@ -499,4 +501,25 @@ describe("onInboxIssuesDeleted", () => {
       qc.clear();
     }
   });
+});
+
+it("drops inactive inbox data and only the affected badge during access revalidation", async () => {
+  const qc = new QueryClient();
+  const other = { workspace_id: "ws-2", count: 2 };
+  const rows = [makeItem("n1", "issue-a")];
+  const keys = [inboxKeys.list(wsId), inboxKeys.pages(wsId), inboxKeys.lookup(wsId), inboxKeys.facets(wsId), inboxKeys.snoozed(wsId)];
+  try {
+    for (const queryKey of keys) qc.setQueryData(queryKey, rows);
+    qc.setQueryData(inboxKeys.list("ws-2"), rows);
+    qc.setQueryData(inboxKeys.unreadSummary(), [{ workspace_id: wsId, count: 1 }, other]);
+    await onInboxAccessChanged(qc, wsId);
+    for (const key of keys) {
+      expect(qc.getQueryData(key)).toBeUndefined();
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+    expect(qc.getQueryData(inboxKeys.list("ws-2"))).toEqual(rows);
+    expect(qc.getQueryData(inboxKeys.unreadSummary())).toEqual([other]);
+  } finally {
+    qc.clear();
+  }
 });

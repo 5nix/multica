@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/util"
@@ -52,6 +53,14 @@ func readSparseCheckoutPathsContext(ctx context.Context, checkoutPath string) ([
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
+		}
+		// Git quotes paths containing non-ASCII bytes by default.
+		if strings.HasPrefix(line, `"`) {
+			decoded, err := strconv.Unquote(line)
+			if err != nil {
+				return nil, fmt.Errorf("decode sparse checkout directory: %w", err)
+			}
+			line = decoded
 		}
 		paths = append(paths, line)
 	}

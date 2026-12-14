@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "審核範本",
+      "privacy": "只有申請人能查看個人資料。核准範本不會啟用隔離執行。",
+      "approved": "已核准",
+      "pending": "未核准",
+      "unavailable": "目前的設定無法核准。",
+      "approve": "核准範本",
+      "withdrawn": "已撤回核准",
+      "withdraw": "撤回核准",
+      "conflict": "範本已變更，請載入最新版本後重新審核。",
+      "failed": "無法確認範本狀態，請載入最新版本。"
+    }
+  },
   "page": {
     "title": "AI 代理",
     "new_agent": "新建 AI 代理",
@@ -149,6 +163,14 @@
     "id_copied_toast": "AI 代理 ID 已複製"
   },
   "inspector": {
+    "fallback_load_error": "無法載入執行設定。",
+    "fallback_save_error": "無法儲存執行設定。",
+    "fallback_unavailable": "已隱藏 {{total}} 列無法使用的設定，儲存時將移除這些列。",
+    "fallback_conflict": "執行設定已變更。載入最新版本將捨棄目前的草稿。",
+    "fallback_reload": "載入最新版本",
+    "fallback_add": "新增備用設定",
+    "fallback_move": "拖曳或按上下方向鍵移動第 {{position}} 列",
+    "fallback_remove": "刪除第 {{position}} 列",
     "section_profile": "資料",
     "section_execution": "執行配置",
     "qoder_execution_note": "模型、工具和 skill 在 Qoder Cloud Agents 中的 AI 代理上設定。",
@@ -859,6 +881,14 @@
     "trigger_quick_create": "快速建立",
     "trigger_doc_comment": "文件評論觸發",
     "trigger_direct": "直接指派",
+    "trace_attempt": "第 {{attempt}} 次嘗試",
+    "trace_row": "第 {{row}} 列",
+    "trace_upgrade": "請升級此執行時以還原專案變更",
+    "trace_waiting": "等待可用的執行時",
+    "trace_login_expired": "提供者登入已過期",
+    "trace_transient": "服務暫時異常",
+    "trace_hidden": "執行時詳細資料已隱藏",
+    "trace_deferred": "等待重試",
     "run_info": "執行詳情",
     "details_runtime": "執行時",
     "details_provider": "提供方",

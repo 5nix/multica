@@ -7,6 +7,10 @@ import { searchIssues } from "@multica/core/search-index";
 import type { Issue, ListIssuesCache } from "@multica/core/types";
 import { createEditorExtensions } from "./index";
 
+vi.mock("@multica/core/auth", () => ({
+  useAuthStore: (selector: (state: { user: { id: string } }) => unknown) => selector({ user: { id: "u-1" } }),
+}));
+
 vi.mock("@multica/core/platform", () => ({
   getCurrentWsId: () => "ws-1",
 }));

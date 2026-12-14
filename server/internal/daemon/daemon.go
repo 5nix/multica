@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/internal/daemon/worktreemat"
 	"github.com/multica-ai/multica/server/internal/selfexec"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/pkg/agent"
@@ -280,6 +282,8 @@ const (
 type terminalTaskReport struct {
 	kind           terminalTaskReportKind
 	taskID         string
+	runtimeID      string
+	dispatchedAt   string
 	output         string
 	branchName     string
 	errorMessage   string
@@ -289,6 +293,7 @@ type terminalTaskReport struct {
 	failureReason  string
 	// noToolCallsStarted accompanies a verified Trae prompt failure.
 	noToolCallsStarted bool
+	executionRelease   *protocol.TaskExecutionRelease
 	// sessionRolloutMissing is true when the daemon withheld this task's Codex
 	// session because its rollout was not in the store (MUL-5305). The server
 	// clears the resume pointer and flags the continuity gap for the next claim.
@@ -421,14 +426,9 @@ var (
 
 // workspaceState tracks registered runtimes for a single workspace.
 //
-// allowedRepoURLs covers the workspace-level repo bindings; it gets rebuilt on
-// every refresh from the server. taskRepoURLs covers repos that the server
-// surfaced through a per-task claim (project github_repo resources today,
-// possibly other typed sources later) — those don't show up in
-// GetWorkspaceRepos, so they would be wiped on refresh if we shared one map.
-// taskRepoRefs tracks optional checkout refs for the specific task that
-// surfaced each project repo so two projects using the same URL don't leak refs
-// into each other.
+// Workspace bindings are refreshed from the server. Only taskRepoRefs
+// authorizes additional project repositories, keyed by the active task.
+// taskRepoURLs retains cache entries across refreshes for garbage collection.
 type workspaceState struct {
 	workspaceID              string
 	runtimeIDs               []string
@@ -877,6 +877,7 @@ type Daemon struct {
 	// lease. New sets the production default; zero-valued test daemons fall
 	// back to the same default in startTaskPrepareLeaseExtender.
 	prepareLeaseRefresh time.Duration
+	managedBuild        bool
 	// runUpdateFn executes the brew-or-download upgrade. Set to d.runUpdate by
 	// New() and overridable in tests so the auto-update poller can be exercised
 	// without touching the real network or the brew CLI.
@@ -900,6 +901,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	repoCache := repocache.New(cacheRoot, logger)
 	repoCache.SetPartialClone(cfg.RepoCachePartialClone)
 	d := &Daemon{
+		managedBuild:                cli.ManagedBuild,
 		cfg:                         cfg,
 		client:                      client,
 		repoCache:                   repoCache,
@@ -3525,7 +3527,7 @@ var scpLikeURL = regexp.MustCompile(`^(?:[^@\s/]+@)?([^:\s/]+):(.+)$`)
 // resolveWorkspaceRepoURL returns the registered URL to use for cache and
 // checkout operations. Exact matches take precedence across both sources;
 // aliases prefer workspace bindings, then task repositories.
-func (d *Daemon) resolveWorkspaceRepoURL(workspaceID, repoURL string) string {
+func (d *Daemon) resolveWorkspaceRepoURL(workspaceID, taskID, repoURL string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	ws, ok := d.workspaces[workspaceID]
@@ -3535,14 +3537,15 @@ func (d *Daemon) resolveWorkspaceRepoURL(workspaceID, repoURL string) string {
 	if _, allowed := ws.allowedRepoURLs[repoURL]; allowed {
 		return repoURL
 	}
-	if _, allowed := ws.taskRepoURLs[repoURL]; allowed {
+	refs := ws.taskRepoRefs[taskID]
+	if _, allowed := refs[repoURL]; allowed {
 		return repoURL
 	}
 	identity := repoIdentity(repoURL)
 	if registeredURL := repoURLForIdentity(ws.allowedRepoURLs, identity); registeredURL != "" {
 		return registeredURL
 	}
-	return repoURLForIdentity(ws.taskRepoURLs, identity)
+	return repoURLForIdentity(refs, identity)
 }
 
 // Legacy bindings and task repositories can contain equivalent URLs. Choose
@@ -3568,11 +3571,8 @@ func repoURLForIdentity[V any](repos map[string]V, identity string) string {
 // stale while the caller runs git and filesystem work on each repo in turn,
 // which is exactly the window in which a workspace can re-attach one.
 //
-// It mirrors resolveWorkspaceRepoURL by unioning both sources: allowedRepoURLs
-// (workspace-level bindings) and taskRepoURLs (project repos the server
-// surfaced through a task claim, which never appear in GetWorkspaceRepos).
-// Missing the second set would make the GC evict repos that tasks actively
-// check out.
+// GC protects cached repos across all tasks, including project resources
+// that never appear in GetWorkspaceRepos.
 //
 // Read from in-memory state on purpose. The alternative — asking the server
 // for each workspace's repo list during GC — would make a transient API
@@ -3728,14 +3728,26 @@ func (d *Daemon) resolveTaskManagedGitHubToken(ctx context.Context, task Task) (
 	return resp.Token, true
 }
 
-// registerTaskRepos merges task-scoped repos (e.g. project github_repo
-// resources lifted into resp.Repos by the claim handler) into the workspace's
-// allowlist and kicks off a cache sync for any URLs that aren't yet cached.
-//
-// It's safe to call with the workspace's own repos — duplicates are
-// idempotent. Called from runTask before the agent spawns so
-// `multica repo checkout` accepts project-only URLs without an extra round
-// trip back to GetWorkspaceRepos (which doesn't carry project resources).
+func taskProjectRepos(task Task) []RepoData {
+	urls := make(map[string]bool)
+	for _, resource := range task.ProjectResources {
+		var ref struct {
+			URL string `json:"url"`
+		}
+		if resource.ResourceType == "github_repo" && json.Unmarshal(resource.ResourceRef, &ref) == nil && strings.TrimSpace(ref.URL) != "" {
+			urls[ref.URL] = true
+		}
+	}
+	var repos []RepoData
+	for _, repo := range task.Repos {
+		if urls[repo.URL] {
+			repos = append(repos, repo)
+		}
+	}
+	return repos
+}
+
+// The cache can be shared, but only this claim may use its project bindings.
 func (d *Daemon) registerTaskRepos(workspaceID, taskID string, repos []RepoData) {
 	if len(repos) == 0 {
 		return
@@ -4374,7 +4386,7 @@ func (d *Daemon) convergeWorkspaceRuntimesToZero(ctx context.Context, workspaceI
 
 // ensureRepoReady returns the registered URL after refreshing authorization
 // and preparing its cache. Callers must carry that URL through the checkout.
-func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL string) (string, error) {
+func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, taskID, repoURL string) (string, error) {
 	if d.repoCache == nil {
 		return "", fmt.Errorf("repo cache not initialized")
 	}
@@ -4402,7 +4414,7 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL strin
 	//     a sibling goroutine on a concurrent cold-miss already refreshed
 	//     and populated the cache. We can skip the duplicate refresh — the
 	//     sibling's refresh is fresh enough for our gate read.
-	registeredURL := d.resolveWorkspaceRepoURL(workspaceID, repoURL)
+	registeredURL := d.resolveWorkspaceRepoURL(workspaceID, taskID, repoURL)
 	cacheHitOnEntry := registeredURL != "" && d.repoCache.Lookup(workspaceID, registeredURL) != ""
 
 	if err := ws.repoRefreshMu.Lock(ctx); err != nil {
@@ -4410,17 +4422,16 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL strin
 	}
 	defer ws.repoRefreshMu.Unlock()
 
-	registeredURL = d.resolveWorkspaceRepoURL(workspaceID, repoURL)
+	registeredURL = d.resolveWorkspaceRepoURL(workspaceID, taskID, repoURL)
 	if !cacheHitOnEntry && registeredURL != "" && d.repoCache.Lookup(workspaceID, registeredURL) != "" {
 		return registeredURL, nil
 	}
 
-	resp, err := d.refreshWorkspaceRepos(ctx, workspaceID)
-	if err != nil {
+	if _, err := d.refreshWorkspaceRepos(ctx, workspaceID); err != nil {
 		return "", fmt.Errorf("refresh workspace repos: %w", err)
 	}
 
-	registeredURL = d.resolveWorkspaceRepoURL(workspaceID, repoURL)
+	registeredURL = d.resolveWorkspaceRepoURL(workspaceID, taskID, repoURL)
 	if registeredURL == "" {
 		return "", ErrRepoNotConfigured
 	}
@@ -4429,7 +4440,8 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL strin
 		return registeredURL, nil
 	}
 
-	syncErr := d.syncWorkspaceReposContext(ctx, workspaceID, resp.Repos)
+	// A project-only repository is absent from the workspace response.
+	syncErr := d.syncWorkspaceReposContext(ctx, workspaceID, []RepoData{{URL: registeredURL}})
 	if err := ctx.Err(); err != nil {
 		return "", context.Cause(ctx)
 	}
@@ -5482,6 +5494,13 @@ func (d *Daemon) reportRuntimeResultWithRetry(ctx context.Context, kind, runtime
 
 // handleUpdate performs the CLI update when triggered by the server via heartbeat.
 func (d *Daemon) handleUpdate(ctx context.Context, runtimeID string, update *PendingUpdate) {
+	if d.managedBuild {
+		d.reportUpdateResult(ctx, runtimeID, update.ID, map[string]any{
+			"status": "failed",
+			"error":  cli.ErrManagedUpdate.Error(),
+		})
+		return
+	}
 	// Desktop-managed daemons share their CLI binary with the Electron app,
 	// which is responsible for shipping and replacing it. Letting the daemon
 	// self-update would just get overwritten on the next Desktop launch and
@@ -6400,9 +6419,8 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	if !tracked {
 		d.logger.Warn("claimed task targets a runtime this daemon no longer hosts; failing it back for retry",
 			"task", task.ID, "runtime_id", task.RuntimeID)
-		if err := d.reportTerminalTask(ctx, terminalTaskReport{
+		if err := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  "runtime went offline before the run started",
 			failureReason: taskfailure.ReasonRuntimeOffline.String(),
 		}); err != nil {
@@ -6591,9 +6609,8 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		// classifier so the failure_reason column reflects the actual
 		// shape of the failure (provider 5xx, network, process crash,
 		// …) rather than the coarse legacy "agent_error" bucket.
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:             terminalTaskReportFail,
-			taskID:           task.ID,
 			errorMessage:     err.Error(),
 			branchName:       result.BranchName,
 			workDir:          result.WorkDir,
@@ -6647,7 +6664,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 		terminalSummaryPhase = "cancelled"
 	}
 
-	d.reportTaskResult(ctx, task.ID, result, taskLog)
+	d.reportTaskResult(ctx, task, result, taskLog)
 
 	// Write GC metadata after the task finishes so the periodic GC loop
 	// can look up the parent record (issue / chat session / autopilot run /
@@ -6672,8 +6689,11 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 			if assignment, _ := localDirectoryAssignmentForTask(task, d.cfg.DaemonID); assignment != nil && !assignment.UsesWorktree() {
 				meta.LocalDirectory = true
 			}
-			if err := execenv.WriteGCMeta(result.EnvRoot, meta, taskLog); err != nil {
-				taskLog.Warn("write gc meta failed (non-fatal)", "error", err)
+			// A released root has already been stamped under its execution lock.
+			if result.executionRelease == nil {
+				if err := execenv.WriteGCMeta(result.EnvRoot, meta, taskLog); err != nil {
+					taskLog.Warn("write gc meta failed (non-fatal)", "error", err)
+				}
 			}
 			if meta.Kind == execenv.GCKindIssue && !meta.LocalDirectory {
 				d.environments.reportDeclared(ctx, task.ID, result.EnvRoot)
@@ -6846,9 +6866,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 	assignment, err := localDirectoryAssignmentForTask(task, d.cfg.DaemonID)
 	if err != nil {
 		taskLog.Error("local_directory: resolve resource failed", "error", err)
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  err.Error(),
 			failureReason: "local_directory_error",
 		}); failErr != nil {
@@ -6865,9 +6884,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 	// complaint first would send them looking in the wrong place.
 	if err := assignment.ValidateExecutionMode(); err != nil {
 		taskLog.Error("local_directory: unsupported execution mode", "error", err)
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  err.Error(),
 			failureReason: "local_directory_error",
 		}); failErr != nil {
@@ -6881,9 +6899,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 		if errors.Is(err, errLocalDirectoryMissing) {
 			failureReason = taskfailure.ReasonLocalDirectoryMissing.String()
 		}
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  err.Error(),
 			failureReason: failureReason,
 		}); failErr != nil {
@@ -7056,9 +7073,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 				errorMessage = "daemon shut down while task was waiting for its local directory lock"
 			}
 		}
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		if failErr := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:          terminalTaskReportFail,
-			taskID:        task.ID,
 			errorMessage:  errorMessage,
 			failureReason: failureReason,
 		}); failErr != nil {
@@ -7089,13 +7105,12 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 // the agent may have built a real session before getting stuck, and we want
 // the next chat turn to resume there rather than start over and "forget"
 // the conversation.
-func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result TaskResult, taskLog *slog.Logger) {
+func (d *Daemon) reportTaskResult(ctx context.Context, task Task, result TaskResult, taskLog *slog.Logger) {
 	switch result.Status {
 	case "completed":
 		taskLog.Info("task completed", "status", result.Status)
-		err := d.reportTerminalTask(ctx, terminalTaskReport{
+		err := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:                  terminalTaskReportComplete,
-			taskID:                taskID,
 			output:                result.Comment,
 			branchName:            result.BranchName,
 			sessionID:             result.SessionID,
@@ -7132,9 +7147,8 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			}
 		}
 		taskLog.Info("task did not complete, reporting failure", "status", result.Status, "failure_reason", failureReason)
-		if err := d.reportTerminalTask(ctx, terminalTaskReport{
+		if err := d.reportClaimedTask(ctx, task, terminalTaskReport{
 			kind:           terminalTaskReportFail,
-			taskID:         taskID,
 			errorMessage:   result.Comment,
 			sessionID:      result.SessionID,
 			workDir:        result.WorkDir,
@@ -7146,12 +7160,25 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			branchName:            result.BranchName,
 			failureReason:         failureReason,
 			noToolCallsStarted:    result.NoToolCallsStarted,
+			executionRelease:      result.executionRelease,
 			sessionRolloutMissing: result.SessionRolloutMissing,
 			retiredSessionID:      result.RetiredSessionID,
 		}); err != nil {
 			taskLog.Error("report failed task failed", "error", err)
 		}
 	}
+}
+
+// Capture the original claim once for direct delivery, replay and compensation.
+func (d *Daemon) reportClaimedTask(ctx context.Context, task Task, report terminalTaskReport) error {
+	report.taskID = task.ID
+	if task.StartClaimSupported && strings.TrimSpace(task.RuntimeID) != "" {
+		if _, err := time.Parse(time.RFC3339Nano, task.DispatchedAt); err == nil {
+			report.runtimeID = task.RuntimeID
+			report.dispatchedAt = task.DispatchedAt
+		}
+	}
+	return d.reportTerminalTask(ctx, report)
 }
 
 // reportTerminalTask is the only path that sends complete/fail callbacks. It
@@ -7247,7 +7274,7 @@ func (d *Daemon) sendTerminalTaskReport(ctx context.Context, report terminalTask
 	}
 	switch report.kind {
 	case terminalTaskReportComplete:
-		return d.client.completeTaskWithRetrySchedule(ctx, report.taskID, report.output, report.branchName, report.sessionID, report.workDir, report.sessionRolloutMissing, report.retiredSessionID, report.durableWorkDir, schedule)
+		return d.client.completeTaskWithRetrySchedule(ctx, report, schedule)
 	case terminalTaskReportFail:
 		return d.client.failTaskWithRetrySchedule(ctx, report, schedule)
 	default:
@@ -7876,6 +7903,7 @@ func shouldReusePriorWorkdir(task Task, localAssignment *localDirectoryAssignmen
 	// safe daemon-managed reuse target and not a residual local_directory path.
 	prov, err := execenv.ReadManagedEnvProvenance(filepath.Dir(workdir))
 	if err != nil || prov.ManagedBy != execenv.ManagedEnvProvenanceManagedBy ||
+		prov.ProjectLaunch != task.projectLaunch ||
 		prov.WorkspaceID != task.WorkspaceID ||
 		prov.AgentID != task.AgentID {
 		return "", false
@@ -8775,14 +8803,12 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		returnErr = fmt.Errorf("%w after %s", errTaskPrepareTimeout, prepareTimeout)
 	}()
 
-	// task.Repos is the authoritative repo list for this task — when the
-	// claimed task belongs to a project with github_repo resources the server
-	// has already narrowed it to project repos only. Make sure those URLs are
-	// in the per-workspace allowlist and the local cache, otherwise
-	// `multica repo checkout` would reject project-only URLs that aren't also
-	// bound at the workspace level.
-	d.registerTaskRepos(task.WorkspaceID, task.ID, task.Repos)
-	defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
+	// Workspace-only claims must follow live workspace removals. Only project
+	// resources grant additional repositories for the lifetime of a task.
+	if repos := taskProjectRepos(task); len(repos) > 0 && task.ProjectHandoff == nil {
+		d.registerTaskRepos(task.WorkspaceID, task.ID, repos)
+		defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
+	}
 
 	entry, ok := d.agents()[provider]
 	// A custom runtime profile (MUL-3284) overrides the executable path: the
@@ -8811,6 +8837,10 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// a discovery memo keyed on the command, and two spellings of the same
 		// runtime would key two entries.
 		profileFixedArgs = agent.FilterLaunchPrefix(provider, customSpec.fixedArgs, d.logger)
+		if task.ProjectID != "" && (task.IssueID != "" || task.ChatSessionID != "") {
+			launch, _ := json.Marshal(append([]string{task.RuntimeID, provider, entry.Path}, profileFixedArgs...))
+			task.projectLaunch = fmt.Sprintf("%x", sha256.Sum256(launch))
+		}
 		ok = true
 		d.logger.Info("task uses custom runtime profile command",
 			"task_id", task.ID, "runtime_id", task.RuntimeID,
@@ -8971,7 +9001,16 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if err != nil {
 		return TaskResult{}, fmt.Errorf("claim execution environment: %w", err)
 	}
-	defer envClaim.Release()
+	// Capture the original claim before resume handling can clear its fields.
+	originalTask := task
+	var releaseCandidate bool
+	var projectEditor *repocache.ProjectWorkspace
+	defer func() {
+		if releaseCandidate && returnErr == nil && ctx.Err() == nil {
+			taskResult.executionRelease = d.releaseTaskExecution(ctx, originalTask, taskResult, envClaim, projectEditor, taskLog)
+		}
+		envClaim.Release()
+	}()
 
 	// Try to reuse the workdir from a previous task on the same (agent, issue) pair.
 	var env *execenv.Environment
@@ -9270,7 +9309,16 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}
 	if env == nil {
 		var err error
+		// A provider may keep sessions outside the environment. Do not
+		// resume one if its managed custom checkout could not be verified.
+		if task.projectLaunch != "" && localAssignment == nil && task.PriorSessionID != "" {
+			task.PriorSessionID = ""
+			task.PriorSessionResumeUnavailable = true
+			taskCtx.PriorSessionResumed = false
+			taskCtx.PriorSessionResumeUnavailable = true
+		}
 		prepParams := execenv.PrepareParams{
+			ProjectLaunch:   task.projectLaunch,
 			WorkspacesRoot:  d.cfg.WorkspacesRoot,
 			Profile:         d.cfg.Profile,
 			WorkspaceID:     task.WorkspaceID,
@@ -9595,6 +9643,13 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		}
 	}()
 
+	projectTask := originalTask.ProjectID != "" || len(originalTask.ProjectResources) != 0
+	if (projectTask || d.managedBuild) && env.RootDir != "" && env.WorkDir == filepath.Join(env.RootDir, "workdir") {
+		if err := worktreemat.ExcludeDonor(env.RootDir); err != nil {
+			return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("isolate task dependencies: %w", err))
+		}
+	}
+
 	// Issue #3999 race A: now that env.WorkDir is on disk, transition the
 	// server-side state machine dispatched (or waiting_local_directory) →
 	// running. Calling StartTask before Prepare/Reuse let any consumer
@@ -9660,6 +9715,22 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	stopPrepareLease()
 	prepareComplete = true
 	cancelPrepare()
+	if originalTask.ProjectHandoff != nil {
+		d.registerTaskRepos(task.WorkspaceID, task.ID, taskProjectRepos(originalTask))
+		defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
+	}
+	checkoutCtx, cancelCheckout := context.WithTimeout(ctx, prepareTimeout)
+	projectCheckout, err := d.prepareProjectHandoff(checkoutCtx, originalTask, env, envReused)
+	cancelCheckout()
+	if err != nil && originalTask.ProjectHandoff != nil && originalTask.ProjectHandoffDigest == "" && len(originalTask.ProjectHandoff.Files) == 0 {
+		taskLog.Warn("project handoff unavailable for this run", "task_id", task.ID)
+	}
+	if err != nil && originalTask.ProjectHandoff != nil && (originalTask.ProjectHandoffDigest != "" || len(originalTask.ProjectHandoff.Files) > 0) {
+		return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("restore project work: %w", err))
+	}
+	if projectCheckout != nil && originalTask.ExecutionReleaseSupported && provider == "traecli" {
+		projectEditor = projectCheckout
+	}
 	// Run best-effort pre-launch progress and context-receipt HTTP reports off
 	// the critical launch path so the provider process starts immediately
 	// without waiting for two synchronous API round trips (~1-1.5s). Wait for
@@ -10048,6 +10119,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if provider == "opencode" || provider == "codearts" {
 		idleWatchdogTimeout = d.cfg.OpenCodeIdleWatchdog
 	}
+	if projectCheckout != nil {
+		prompt += projectWorkspacePrompt(originalTask)
+	}
 	execOpts := agent.ExecOptions{
 		SkillInvocation:            skillInvocation,
 		EnableTaskSupplement:       taskSupplementNegotiated,
@@ -10138,7 +10212,15 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// branch ownership from this in-memory record instead of trusting request
 	// fields or ambient process environment. Register only for the provider
 	// execution window and always remove the credential afterwards.
+	if projectEditor != nil {
+		execOpts.ReadProjectText = projectEditor.Read
+		execOpts.WriteProjectText = projectEditor.Write
+		if originalTask.ProjectPlanSupported {
+			execOpts.RecordProjectPlan = projectEditor.RecordPlan
+		}
+	}
 	d.registerActiveRepoCheckoutTask(agentToken, activeRepoCheckoutTask{
+		ProjectTask:          projectTask,
 		WorkspaceID:          task.WorkspaceID,
 		TaskID:               task.ID,
 		IssueID:              task.IssueID,
@@ -10618,6 +10700,10 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// mutually exclusive by provider, so they cannot stack.
 		errMsg = annotateHermesProviderUnconfigured(errMsg, provider, env.HermesHome != "")
 		errMsg = annotateCodexRetiredCompaction(errMsg, provider)
+		releaseCandidate = provider == "traecli" && result.Status == "failed" && result.ProcessTreeStopped &&
+			noToolCallsStarted && !envReused && !env.LocalDirectory && env.LocalWorktree == nil &&
+			!usesCustomProfileCommand && len(extraArgs) == 0 && !taskSupplementNegotiated &&
+			emptyReleaseConfig(effectiveMcpConfig)
 		return TaskResult{
 			Status:             "blocked",
 			Comment:            errMsg,
@@ -11400,9 +11486,10 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	// wide enough for its worst-case exit — an in-flight tick flush plus the
 	// final one, each capped by the 5s ReportTaskMessages timeout and neither
 	// interruptible by the cancel (they post on context.Background()).
-	waitForDrain := func() {
+	waitForDrain := func() bool {
 		select {
 		case <-drainFinished:
+			return true
 		case <-time.After(10 * time.Second):
 			drainCancel()
 			select {
@@ -11410,6 +11497,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 			case <-time.After(12 * time.Second):
 				taskLog.Warn("transcript drain did not stop after cancel; completing anyway")
 			}
+			return false
 		}
 	}
 	// awaitTerminalResult gives a backend that advertises an authoritative
@@ -11464,7 +11552,9 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	select {
 	case result, ok := <-session.Result:
 		stopWatchdog()
-		waitForDrain()
+		if !waitForDrain() || drainCtx.Err() != nil {
+			result.ProcessTreeStopped = false
+		}
 		if !ok && session.CleanupRequired {
 			return cleanupUnconfirmed()
 		}

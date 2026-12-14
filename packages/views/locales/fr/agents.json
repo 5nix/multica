@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "Examiner le modèle",
+      "privacy": "Seule la personne à l’origine de la demande peut voir les données personnelles. L’approbation n’active pas l’exécution isolée.",
+      "approved": "Approuvé",
+      "pending": "Non approuvé",
+      "unavailable": "Cette configuration ne peut pas être approuvée.",
+      "approve": "Approuver le modèle",
+      "withdrawn": "Approbation retirée",
+      "withdraw": "Retirer l’approbation",
+      "conflict": "Le modèle a changé. Chargez la dernière version avant de décider.",
+      "failed": "Impossible de vérifier l’état du modèle. Chargez la dernière version."
+    }
+  },
   "page": {
     "title": "Agents",
     "new_agent": "Nouvel agent",
@@ -157,6 +171,14 @@
     "id_copied_toast": "ID de l'agent copié"
   },
   "inspector": {
+    "fallback_load_error": "Impossible de charger les paramètres d’exécution.",
+    "fallback_save_error": "Impossible d’enregistrer les paramètres d’exécution.",
+    "fallback_unavailable": "L’enregistrement supprimera les lignes masquées qui ne sont plus disponibles ({{total}}).",
+    "fallback_conflict": "Les paramètres ont changé. Charger la dernière version supprimera ce brouillon.",
+    "fallback_reload": "Charger la dernière version",
+    "fallback_add": "Ajouter une configuration de secours",
+    "fallback_move": "Déplacer la ligne {{position}} par glisser-déposer ou avec les flèches haut et bas",
+    "fallback_remove": "Supprimer la ligne {{position}}",
     "section_profile": "Profil",
     "section_execution": "Exécution",
     "qoder_execution_note": "Le modèle, les outils et les skills se configurent sur l’agent dans Qoder Cloud Agents.",
@@ -883,6 +905,14 @@
     "trigger_quick_create": "Création rapide",
     "trigger_doc_comment": "Depuis un commentaire de document",
     "trigger_direct": "Assignation directe",
+    "trace_attempt": "Tentative {{attempt}}",
+    "trace_row": "Ligne {{row}}",
+    "trace_upgrade": "Mettez à jour ce runtime pour restaurer les modifications du projet",
+    "trace_waiting": "En attente d’un runtime disponible",
+    "trace_login_expired": "Session du fournisseur expirée",
+    "trace_transient": "Problème temporaire du service",
+    "trace_hidden": "Détails du runtime masqués",
+    "trace_deferred": "Nouvelle tentative prévue",
     "run_info": "Détails de l'exécution",
     "details_runtime": "Runtime",
     "details_provider": "Fournisseur",

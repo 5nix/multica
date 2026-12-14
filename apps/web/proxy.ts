@@ -13,7 +13,7 @@ import {
   splitLandingLocale,
   stripLandingLocale,
 } from "./lib/landing-locale-path";
-import { runtimeRewriteDestination } from "./config/runtime-urls";
+import { isTeamGitHubCallback, runtimeRewriteDestination } from "./config/runtime-urls";
 import { isOfficialMarketingHost } from "./lib/public-host";
 
 // Old workspace-scoped route segments that existed before the URL refactor
@@ -130,6 +130,12 @@ export function proxy(req: NextRequest, event?: NextFetchEvent) {
   }
 
   const response = CRAWLER_FILES[pathname] ? NextResponse.next() : routeRequest(req);
+  // Subresources can load before the callback page removes the one-time
+  // parameters from the address bar. Set this policy on the document itself.
+  if (isTeamGitHubCallback(pathname)) {
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("Cache-Control", "private, no-store");
+  }
   recordAiVisit(req, response, event);
   return response;
 }

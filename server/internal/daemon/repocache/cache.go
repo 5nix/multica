@@ -23,6 +23,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/processtree"
 	"github.com/multica-ai/multica/server/internal/daemon/worktreemat"
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
@@ -734,9 +735,19 @@ func gitCloneBareContext(ctx context.Context, url, dest string) error {
 	return gitCloneBareWithOptionsContext(ctx, url, dest, false, nil)
 }
 
+func bareCloneArgs(url string) []string {
+	args := append(caCloneArgs(), "clone", "--bare")
+	// On macOS a local directory copy can intermittently miss loose
+	// objects on an external volume. Transfer reachable objects through Git.
+	if runtime.GOOS == "darwin" && filepath.IsAbs(url) {
+		args = append(args, "--no-local")
+	}
+	return args
+}
+
 func gitCloneBareWithOptionsContext(ctx context.Context, url, dest string, partialClone bool, logger *slog.Logger) error {
 	if partialClone {
-		args := append(caCloneArgs(), "clone", "--bare", "--filter="+partialCloneFilter, url, dest)
+		args := append(bareCloneArgs(url), "--filter="+partialCloneFilter, url, dest)
 		out, err := runGitCombinedOutputContext(ctx, args...)
 		if err != nil {
 			os.RemoveAll(dest)
@@ -764,7 +775,7 @@ func gitCloneBareWithOptionsContext(ctx context.Context, url, dest string, parti
 }
 
 func gitCloneBareFullContext(ctx context.Context, url, dest string) error {
-	args := append(caCloneArgs(), "clone", "--bare", url, dest)
+	args := append(bareCloneArgs(url), url, dest)
 	if out, err := runGitCombinedOutputContext(ctx, args...); err != nil {
 		// Clean up partial clone.
 		os.RemoveAll(dest)
@@ -951,6 +962,9 @@ type WorktreeParams struct {
 	// lockfile-matched sibling worktree donors for copy-on-write dependency
 	// materialization on newly created checkouts.
 	WorkspacesRoot string
+	// Project and managed tasks must not import ignored files from other
+	// tasks or link to a machine-wide dependency directory.
+	IsolateDependencies bool
 	// SparsePaths optionally restricts the worktree to Git cone-mode sparse
 	// checkout for these repository-relative directories (plus root files).
 	// Empty means a standard full checkout.
@@ -1240,6 +1254,9 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 // the same repository in WorkspacesRoot; explicit shared paths link to the
 // daemon-managed `<barePath>.shared` directory when present.
 func (c *Cache) materializeWorktreeDeps(ctx context.Context, params WorktreeParams, barePath, dirName, worktreePath string) {
+	if params.IsolateDependencies {
+		return
+	}
 	cfg, err := worktreemat.LoadConfig(worktreePath)
 	if err != nil || cfg.IsEmpty() {
 		return
@@ -2700,27 +2717,8 @@ func excludeFromGitContext(ctx context.Context, worktreePath, pattern string) er
 	return nil
 }
 
-// repoNameFromURL extracts a short directory name from a git remote URL.
-// e.g. "https://github.com/org/my-repo.git" → "my-repo"
 func repoNameFromURL(url string) string {
-	url = strings.TrimRight(url, "/")
-	url = strings.TrimSuffix(url, ".git")
-
-	if i := strings.LastIndex(url, "/"); i >= 0 {
-		url = url[i+1:]
-	}
-	if i := strings.LastIndex(url, ":"); i >= 0 {
-		url = url[i+1:]
-		if j := strings.LastIndex(url, "/"); j >= 0 {
-			url = url[j+1:]
-		}
-	}
-
-	name := strings.TrimSpace(url)
-	if name == "" {
-		return "repo"
-	}
-	return name
+	return protocol.ProjectRepoDirectory(url)
 }
 
 var nonAlphanumeric = regexp.MustCompile(`[^a-z0-9]+`)

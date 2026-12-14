@@ -1,5 +1,9 @@
 {
   "web": {
+    "fresh_rerun": "Relancer de zéro",
+    "fresh_rerun_tooltip": "Utilise une nouvelle session et un nouveau répertoire de travail, sans reprendre les modifications précédentes.",
+    "fresh_rerun_blocked": "Impossible de relancer l’exécution, car l’accès au projet a été refusé.",
+    "fresh_rerun_unknown": "Impossible de confirmer la nouvelle exécution. Consultez l’historique avant de réessayer.",
     "open_in_desktop": "Ouvrir dans l’application de bureau"
   },
   "desktop": {

@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuthStore } from "@multica/core/auth";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import type { IssueViewState } from "@multica/core/issues/stores/view-store";
@@ -124,8 +125,9 @@ export function IssueSurface({
   const savedViewId =
     activeView && !isFilteredBuiltinViewKey(activeView.id) ? activeView.id : null;
   useEffect(() => {
-    if (!wsId || !savedViewId) return;
-    useRecentVisitsStore.getState().recordVisit(wsId, { type: "view", id: savedViewId });
+    const userId = useAuthStore.getState?.()?.user?.id;
+    if (!userId || !wsId || !savedViewId) return;
+    useRecentVisitsStore.getState().recordVisit(userId, wsId, { type: "view", id: savedViewId });
   }, [wsId, savedViewId]);
 
   // An open saved view swaps the surface onto its own view-preference key:

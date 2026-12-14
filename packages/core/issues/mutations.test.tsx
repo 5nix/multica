@@ -28,10 +28,11 @@ import {
   type IssueSortParam,
 } from "./queries";
 import { onIssueReactionAdded, onIssueUpdated, onIssueAuxiliaryRevision } from "./ws-updaters";
-import { usePendingCommentsStore } from "./stores";
+import { usePendingCommentsStore, useRecentIssuesStore } from "./stores";
 import { useStarPromptStore } from "../star-prompt";
 import { inboxKeys, inboxListOptions } from "../inbox/queries";
 import {
+  onInboxAccessChanged,
   onInboxInvalidate,
   onInboxIssueStatusChanged,
 } from "../inbox/ws-updaters";
@@ -49,6 +50,9 @@ import type {
 vi.mock("../hooks", () => ({
   useWorkspaceId: () => "ws-1",
 }));
+
+const auth = vi.hoisted(() => ({ user: { id: "user-1" } }));
+vi.mock("../auth", () => ({ useAuthStore: { getState: () => auth } }));
 
 const WS_ID = "ws-1";
 
@@ -114,6 +118,40 @@ function createWrapper(qc: QueryClient) {
 }
 
 describe("useCreateCommentSubIssue", () => {
+  beforeEach(() => {
+    useRecentIssuesStore.setState({ ownerId: null, byWorkspace: {} });
+  });
+
+  it("does not add a late creation to the next account's cache or history", async () => {
+    const qc = new QueryClient();
+    const key = issueKeys.list(WS_ID);
+    qc.setQueryData<ListIssuesCache>(key, {
+      byStatus: { unstarted: { issues: [], total: 0 } },
+    });
+    onTestFinished(() => {
+      auth.user.id = "user-1";
+      qc.clear();
+    });
+    setApiInstance({
+      async createCommentSubIssue() {
+        auth.user.id = "user-2";
+        useRecentIssuesStore.getState().recordVisit("user-2", WS_ID, "other");
+        return makeIssue(2);
+      },
+    } as unknown as ApiClient);
+    const { result } = renderHook(() => useCreateCommentSubIssue(), { wrapper: createWrapper(qc) });
+    await act(async () => {
+      await result.current.mutateAsync({
+        anchorCommentId: "comment-1",
+        data: { mode: "manual", capture_token: "sha256:capture", issue: { title: "Child" } },
+      });
+    });
+    expect(qc.getQueryData<ListIssuesCache>(key)?.byStatus.unstarted?.issues).toEqual([]);
+    const history = useRecentIssuesStore.getState();
+    expect(history.ownerId).toBe("user-2");
+    expect(history.byWorkspace[WS_ID]?.map((entry) => entry.id)).toEqual(["other"]);
+  });
+
   it("applies the normal issue-create cache coordination", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const listKey = issueKeys.list(WS_ID);
@@ -146,6 +184,7 @@ describe("useCreateCommentSubIssue", () => {
     expect(
       qc.getQueryData<ListIssuesCache>(listKey)?.byStatus.unstarted?.issues,
     ).toContainEqual(child);
+    expect(useRecentIssuesStore.getState().byWorkspace[WS_ID]?.[0]?.id).toBe(child.id);
     expect(qc.getQueryState(listKey)?.isInvalidated).toBe(true);
     qc.clear();
   });
@@ -445,6 +484,34 @@ describe("useUpdateIssue — optimistic move keeps every bucketed board in sync"
     expect(invalidatedKeys).toContainEqual(issueKeys.myAll(WS_ID));
     expect(invalidatedKeys).toContainEqual(issueKeys.flatAll(WS_ID));
     expect(invalidatedKeys).toContainEqual(issueKeys.tableAll(WS_ID));
+  });
+
+  it.each(["single", "batch"])("does not restore old projections after access changed during a %s write", async (kind) => {
+    let reject!: (error: Error) => void;
+    updateIssue.mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+    setApiInstance({ updateIssue, batchUpdateIssues: updateIssue } as unknown as ApiClient);
+    const key = issueKeys.detail(WS_ID, "issue-1");
+    qc.setQueryData(key, makeIssue(1));
+    const { result } = renderHook(() => {
+      const single = useUpdateIssue();
+      const batch = useBatchUpdateIssues();
+      return () => kind === "single"
+        ? single.mutateAsync({ id: "issue-1", status: "in_progress" })
+        : batch.mutateAsync({ ids: ["issue-1"], updates: { status: "in_progress" } });
+    }, { wrapper: createWrapper(qc) });
+    await act(async () => {
+      const pending = result.current();
+      await waitFor(() => expect(updateIssue).toHaveBeenCalledOnce());
+      expect(inboxStatus("issue-1")).toBe("in_progress");
+      await onInboxAccessChanged(qc, WS_ID);
+      qc.removeQueries({ queryKey: issueKeys.all(WS_ID) });
+      qc.setQueryData(inboxKey, []);
+      reject(new Error("Denied"));
+      await expect(pending).rejects.toThrow("Denied");
+    });
+    expect(qc.getQueryData(inboxKey)).toEqual([]);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    expect(qc.getQueryData(wsKey)).toBeUndefined();
   });
 
   it("rolls the linked inbox row status back when the request fails", async () => {
@@ -913,6 +980,36 @@ describe("deleting issues prunes the deleting client's Inbox list", () => {
     expect(
       qc.getQueryData<InboxItem[]>(inboxKeys.archived(WS_ID))?.map((i) => i.id),
     ).toEqual(archivedAfter);
+  });
+
+  it.each(["single", "batch", "partial"])("does not put revoked cards back after a late %s deletion", async (kind) => {
+    const pending = Promise.withResolvers<{ deleted: number }>();
+    const request = vi.fn(() => pending.promise);
+    setApiInstance({ deleteIssue: request, batchDeleteIssues: request } as unknown as ApiClient);
+    const hooks = renderDeleteHooks();
+    const list = issueKeys.listSorted(WS_ID);
+    const detail = issueKeys.detail(WS_ID, "issue-1");
+    const card = makeIssue(1);
+    qc.setQueryData(list, { byStatus: { unstarted: { issues: [card], total: 1 } } });
+    qc.setQueryData(detail, card);
+    await act(async () => {
+      const write = kind === "single"
+        ? hooks.current.single.mutateAsync("issue-1")
+        : hooks.current.batch.mutateAsync(["issue-1", "issue-2"]);
+      await waitFor(() => expect(request).toHaveBeenCalledOnce());
+      await onInboxAccessChanged(qc, WS_ID);
+      qc.removeQueries({ queryKey: issueKeys.all(WS_ID) });
+      qc.setQueryData(list, { byStatus: {} });
+      if (kind === "partial") {
+        pending.resolve({ deleted: 1 });
+        await write;
+      } else {
+        pending.reject(new Error("Denied"));
+        await expect(write).rejects.toThrow("Denied");
+      }
+    });
+    expect(qc.getQueryData(list)).toEqual({ byStatus: {} });
+    expect(qc.getQueryData(detail)).toBeUndefined();
   });
 
   it("useBatchDeleteIssues re-reads the whole inbox when the server skipped part of the batch", async () => {

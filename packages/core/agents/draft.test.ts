@@ -390,3 +390,49 @@ it("drops settings a Qoder runtime cannot run from a draft started elsewhere", (
   expect(local).not.toHaveProperty("runtime_config");
   expect(local.skill_ids).toEqual(["skill-1"]);
 });
+
+describe("create agent fallback rows", () => {
+  const alternate = {
+    runtime_id: "runtime-2",
+    model: " other ",
+    thinking_level: " low ",
+    custom_args: ["ignored"],
+  };
+  const options = {
+    draft: { ...draft(), model: " first ", thinkingLevel: " high " },
+    runtimeId: "selected",
+    fallbackAlternates: [alternate],
+  };
+
+  it("derives the primary from the actual request and projects only execution fields", () => {
+    const request = buildCreateAgentRequest(options);
+    expect(request.fallback_rows).toEqual([
+      { runtime_id: request.runtime_id, model: request.model, thinking_level: request.thinking_level },
+      { runtime_id: "runtime-2", model: "other", thinking_level: "low" },
+    ]);
+  });
+
+  it("uses empty row strings for omitted native defaults", () => {
+    const request = buildCreateAgentRequest({
+      ...options,
+      draft: { ...draft(), model: " " },
+    });
+    expect(request.fallback_rows?.[0]).toEqual({
+      runtime_id: "selected", model: "", thinking_level: "",
+    });
+  });
+
+  it("omits single rows and unsupported runtimes", () => {
+    expect(buildCreateAgentRequest({ ...options, fallbackAlternates: [] })).not.toHaveProperty("fallback_rows");
+    expect(buildCreateAgentRequest({ ...options, runtimeProvider: "qoder_cloud" })).not.toHaveProperty("fallback_rows");
+  });
+
+  it("counts the primary toward the 32-row limit", () => {
+    const build = (count: number) => buildCreateAgentRequest({
+      ...options,
+      fallbackAlternates: Array.from({ length: count }, () => alternate),
+    });
+    expect(build(31).fallback_rows).toHaveLength(32);
+    expect(() => build(32)).toThrow(RangeError);
+  });
+});

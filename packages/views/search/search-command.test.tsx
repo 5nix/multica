@@ -187,6 +187,8 @@ vi.mock("@multica/core/auth", async (importOriginal) => {
   };
 });
 
+const files = vi.hoisted(() => ({ available: true }));
+vi.mock("../files/use-team-files-available", () => ({ useTeamFilesAvailable: () => files.available }));
 const composio = vi.hoisted(() => ({ available: true }));
 vi.mock("../common/use-composio-available", () => ({ useComposioAvailable: () => composio.available }));
 
@@ -227,7 +229,7 @@ vi.mock("@multica/core/issues/stores", async (importOriginal) => {
       return selector ? selector(state) : state;
     },
     selectRecentIssues:
-      (wsId: string | null) =>
+      (_userId: string, wsId: string | null) =>
       (state: { byWorkspace: Record<string, typeof mockRecentItems.current> }) =>
         wsId ? (state.byWorkspace[wsId] ?? EMPTY) : EMPTY,
     openCreateIssueWithPreference: (data?: Record<string, unknown> | null) =>
@@ -386,6 +388,7 @@ const rowText = (text: string) =>
 
 describe("SearchCommand", () => {
   beforeEach(() => {
+    files.available = true;
     composio.available = true;
     queryData.clear();
     requestedKeys.clear();
@@ -529,6 +532,14 @@ describe("SearchCommand", () => {
         await user.type(input(), enLayout.nav[page.navKey]);
         await waitFor(() => expect(renderedValues()).toContain(`page:${key}`));
       }
+    });
+
+    it("leaves Files out when unavailable on this client", async () => {
+      files.available = false;
+      const user = userEvent.setup();
+      renderSearch();
+      await user.type(input(), enLayout.nav.files);
+      expect(renderedValues()).not.toContain("page:files");
     });
 
     it("leaves Apps out when the server has no connected apps", async () => {
@@ -2015,10 +2026,10 @@ describe("SearchCommand", () => {
       ]);
       act(() => {
         const { recordVisit } = useRecentVisitsStore.getState();
-        recordVisit("ws-test", { type: "doc", id: "doc-1" });
-        recordVisit("ws-test", { type: "chat", id: "chat-1" });
-        recordVisit("ws-test", { type: "chat", id: "chat-archived" });
-        recordVisit("ws-test", { type: "view", id: "view-1" });
+        recordVisit("user-me", "ws-test", { type: "doc", id: "doc-1" });
+        recordVisit("user-me", "ws-test", { type: "chat", id: "chat-1" });
+        recordVisit("user-me", "ws-test", { type: "chat", id: "chat-archived" });
+        recordVisit("user-me", "ws-test", { type: "view", id: "view-1" });
       });
 
       renderSearch();
@@ -2237,7 +2248,7 @@ describe("SearchCommand", () => {
           },
         ],
       });
-      useRecentVisitsStore.getState().recordVisit("ws-test", { type: "doc", id: "doc-visited" });
+      useRecentVisitsStore.getState().recordVisit("user-me", "ws-test", { type: "doc", id: "doc-visited" });
 
       renderSearch();
       // Both page:issues ("Issues") and doc:doc-visited ("Issues triage") are

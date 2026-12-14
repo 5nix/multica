@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
+	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -372,6 +373,25 @@ func writeUpdate(w http.ResponseWriter, update *UpdateRequest) {
 	writeJSON(w, http.StatusOK, update)
 }
 
+// Pending offers can outlive a server restart and its old configuration.
+// WS leases omit the daemon and owner, so check the row before PopPending
+// marks a legacy offer running. A failed lookup must suppress the offer.
+func (h *Handler) allowPendingCLIUpdate(ctx context.Context, runtimeID string) bool {
+	if h.TeamManaged == nil {
+		return true
+	}
+	id, err := util.ParseUUID(runtimeID)
+	if err != nil {
+		return false
+	}
+	rt, err := h.getAgentRuntime(ctx, obsmetrics.RuntimeLookupSourceDaemonAPI, id)
+	if err != nil {
+		slog.Warn("cannot verify CLI update target", "runtime_id", runtimeID, "error", err)
+		return false
+	}
+	return !h.TeamManaged.BlocksCLIUpdate(rt.OwnerID, rt.DaemonID)
+}
+
 // InitiateUpdate creates a new CLI update request (protected route, called by frontend).
 func (h *Handler) InitiateUpdate(w http.ResponseWriter, r *http.Request) {
 	runtimeID := chi.URLParam(r, "runtimeId")
@@ -381,6 +401,10 @@ func (h *Handler) InitiateUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !h.canEditRuntime(r, member, rt) {
 		writeError(w, http.StatusForbidden, "only runtime owners and workspace admins can update runtimes")
+		return
+	}
+	if h.TeamManaged.BlocksCLIUpdate(rt.OwnerID, rt.DaemonID) {
+		writeError(w, http.StatusForbidden, "CLI updates on this machine are managed by deployment")
 		return
 	}
 
@@ -529,7 +553,8 @@ func (h *Handler) ReportUpdateResult(w http.ResponseWriter, r *http.Request) {
 	runtimeID := chi.URLParam(r, "runtimeId")
 
 	// Verify the caller owns this runtime's workspace.
-	if _, ok := h.requireDaemonRuntimeAccess(w, r, runtimeID); !ok {
+	rt, ok := h.requireDaemonRuntimeAccess(w, r, runtimeID)
+	if !ok {
 		return
 	}
 
@@ -558,6 +583,10 @@ func (h *Handler) ReportUpdateResult(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var fn updateTransition
+	if (req.Status == "running" || req.Status == "scheduled") && h.TeamManaged.BlocksCLIUpdate(rt.OwnerID, rt.DaemonID) {
+		writeError(w, http.StatusConflict, errUpdateWithdrawn.Error())
+		return
+	}
 	switch req.Status {
 	case "completed":
 		fn = finishUpdate(UpdateCompleted, req.Output, "")

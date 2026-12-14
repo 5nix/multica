@@ -122,6 +122,7 @@
     "./projects/queries": "./projects/queries.ts",
     "./projects/tab-store": "./projects/tab-store.ts",
     "./projects/mutations": "./projects/mutations.ts",
+    "./projects/access-version": "./projects/access-version.ts",
     "./projects/access": "./projects/access.ts",
     "./projects/config": "./projects/config.ts",
     "./projects/folder-tree": "./projects/folder-tree.ts",

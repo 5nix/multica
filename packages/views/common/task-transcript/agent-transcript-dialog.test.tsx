@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ButtonHTMLAttributes, ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { configStore } from "@multica/core/config";
 import { api } from "@multica/core/api";
 import type { SupportedLocale } from "@multica/core/i18n";
 import type { AgentRuntime, AgentTask } from "@multica/core/types/agent";
@@ -26,6 +27,7 @@ const memberRole = vi.hoisted(() => ({ current: "member" as "owner" | "admin" | 
 
 vi.mock("@multica/core/api", () => ({
   api: {
+    getTeamFallbackTrace: vi.fn(),
     getAgent: vi.fn().mockResolvedValue(null),
     listRuntimes: vi.fn().mockResolvedValue([]),
     purgeTaskTranscript: vi.fn(),
@@ -271,6 +273,7 @@ beforeEach(() => {
   cleanup();
   copyTextMock.mockClear();
   memberRole.current = "member";
+  vi.mocked(api.getTeamFallbackTrace).mockReset();
   vi.mocked(api.listRuntimes).mockResolvedValue([]);
   vi.mocked(api.listTimeline).mockResolvedValue([]);
   vi.mocked(api.getTaskUsage).mockReset().mockResolvedValue([]);
@@ -289,6 +292,47 @@ afterEach(() => {
 function codeBlock(text: string) {
   return Array.from(document.querySelectorAll("pre")).find((pre) => pre.textContent === text);
 }
+
+describe("Run details routing", () => {
+  afterEach(() => {
+    configStore.getState().setFeatureFlags({});
+    vi.unstubAllGlobals();
+  });
+
+  it("loads the selected row only when opening details and hides native placeholders", async () => {
+    configStore.getState().setFeatureFlags({ team_fallback: true });
+    vi.mocked(api.listRuntimes).mockResolvedValue([runtimeFor("codex")]);
+    vi.mocked(api.getTeamFallbackTrace).mockResolvedValue({
+      attempts: [
+        { attempt: 3, status: "queued", waiting: true },
+        { attempt: 2, status: "failed", waiting: false },
+        { attempt: 1, status: "failed", waiting: false, selection: {
+          row: 2, name: "Raw", custom_name: "Alternate", model: "model-b", thinking_level: "high",
+        } },
+      ],
+    });
+    renderDialog(items, { task: liveTask });
+    const button = await screen.findByRole("button", { name: "Run details" });
+    expect(api.getTeamFallbackTrace).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    expect(await screen.findByText("Waiting for an available runtime")).toBeInTheDocument();
+    expect(api.getTeamFallbackTrace).toHaveBeenCalledWith("workspace", liveTask.id, expect.anything());
+    expect(screen.getByText("Runtime details hidden")).toBeInTheDocument();
+    expect(screen.getByText("Row 2 · Alternate")).toBeInTheDocument();
+    expect(screen.getByText(/model-b.*high/)).toBeInTheDocument();
+    expect(screen.queryByText(/Raw|codex runtime/)).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("keeps native details without requests when disabled or on desktop (%s)", async (desktop) => {
+    if (desktop) vi.stubGlobal("desktopAPI", { pickDirectory: vi.fn() });
+    configStore.getState().setFeatureFlags({ team_fallback: desktop });
+    vi.mocked(api.listRuntimes).mockResolvedValue([runtimeFor("codex")]);
+    renderDialog(items, { task: liveTask });
+    await userEvent.click(await screen.findByRole("button", { name: "Run details" }));
+    expect(await screen.findByText("codex runtime")).toBeInTheDocument();
+    expect(api.getTeamFallbackTrace).not.toHaveBeenCalled();
+  });
+});
 
 describe("AgentTranscriptDialog", () => {
   it.each([

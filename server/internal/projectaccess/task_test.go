@@ -108,3 +108,7 @@ func TestTasksProjectsSkipsUnusedQueriesAndPropagatesErrors(t *testing.T) {
 		}
 	}
 }
+
+func (*taskBatchQuerier) ListQuickCreateAttachmentProjects(context.Context, db.ListQuickCreateAttachmentProjectsParams) ([]db.ListQuickCreateAttachmentProjectsRow, error) {
+	return nil, errors.New("unexpected attachment lookup")
+}

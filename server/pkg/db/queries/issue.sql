@@ -473,6 +473,14 @@ LIMIT 1;
 WITH target AS (
     SELECT issue.id FROM issue WHERE issue.id = $1 AND issue.workspace_id = $2
 ),
+-- Legacy mixed bindings must survive deletion of either cascading parent.
+detached_chat_attachments AS (
+    UPDATE attachment AS a SET issue_id = NULL, comment_id = NULL
+    WHERE a.workspace_id = $2
+      AND (a.chat_session_id IS NOT NULL OR a.chat_message_id IS NOT NULL OR a.task_id IS NOT NULL)
+      AND (a.issue_id IN (SELECT target.id FROM target)
+           OR a.comment_id IN (SELECT c.id FROM comment c WHERE c.issue_id IN (SELECT target.id FROM target)))
+),
 cleared_wakeup_receipts AS (
  DELETE FROM issue_wakeup_receipt WHERE wakeup_id IN (SELECT id FROM issue_wakeup WHERE issue_id IN (SELECT target.id FROM target))
 ),

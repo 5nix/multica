@@ -15,6 +15,30 @@ export const runtimeKeys = {
   rateLimits: (rid: string) => ["runtimes", "rate-limits", rid] as const,
 };
 
+export function teamQuotaOptions(wsId: string, userId: string) {
+  return queryOptions({
+    queryKey: [...runtimeKeys.all(wsId), "team-quota", userId],
+    queryFn: () => api.getTeamQuota(wsId),
+    enabled: !!wsId && !!userId,
+    refetchOnMount: "always",
+    refetchInterval: 60_000,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function teamQuotaUsageOptions(wsId: string, userId: string) {
+  return queryOptions({
+    queryKey: ["team-quota-usage", wsId, userId],
+    queryFn: () => api.getTeamQuotaUsage(wsId),
+    enabled: !!wsId && !!userId,
+    refetchOnMount: "always",
+    refetchInterval: 60_000,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
 // The daemon posts a runtime's rate limits while its tasks run, so the
 // snapshot only moves while something is running. A slow poll keeps an open
 // page roughly in step without a realtime event.

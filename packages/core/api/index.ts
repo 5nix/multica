@@ -1,3 +1,6 @@
+export type { TeamTemplate, TeamTemplateChange } from "./team-template";
+export type { TeamFallback } from "./team-fallback";
+export type { TeamInstallation, TeamRepositoryChange } from "./team-repos";
 export {
   ACCESS_NOT_ALLOWED_CODE,
   ApiClient,
@@ -17,6 +20,7 @@ export type {
   ClientRuntimeSnapshot,
   ClientUsageRequest,
 } from "./client";
+export type { TeamFile, TeamFileScope, ManagedTask, ManagedTaskChange } from "./team-files";
 export { parseWithFallback, setSchemaLogger } from "./schema";
 export type { ParseOptions } from "./schema";
 export { DuplicateIssueErrorBodySchema, parseAccountDeletionBlockers, parseAccountDeletionChanged } from "./schemas";

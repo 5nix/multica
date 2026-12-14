@@ -48,7 +48,7 @@ func TestGetLastChatTaskSessionDoesNotResurrectFromOlderCompletedRow(t *testing.
 		t.Skip("no database connection")
 	}
 
-	_, agentID, runtimeID := setupRerunTestFixture(t)
+	agentID, runtimeID := rerunTestAgent(t)
 	chatSessionID := newPoisonTestChatSession(t, agentID, runtimeID, "poison-resurrect")
 	ctx := context.Background()
 
@@ -79,7 +79,7 @@ func TestGetLastChatTaskSessionKeepsHealthyDistinctSession(t *testing.T) {
 		t.Skip("no database connection")
 	}
 
-	_, agentID, runtimeID := setupRerunTestFixture(t)
+	agentID, runtimeID := rerunTestAgent(t)
 	chatSessionID := newPoisonTestChatSession(t, agentID, runtimeID, "poison-distinct")
 	ctx := context.Background()
 
@@ -117,7 +117,7 @@ func TestGetLastChatTaskSessionExcludesAuthResolutionFailure(t *testing.T) {
 		t.Skip("no database connection")
 	}
 
-	_, agentID, runtimeID := setupRerunTestFixture(t)
+	agentID, runtimeID := rerunTestAgent(t)
 	chatSessionID := newPoisonTestChatSession(t, agentID, runtimeID, "poison-auth-resolve")
 	ctx := context.Background()
 
@@ -143,7 +143,7 @@ func TestGetLastChatTaskSessionKeepsSessionOnAuthAdjacentError(t *testing.T) {
 		t.Skip("no database connection")
 	}
 
-	_, agentID, runtimeID := setupRerunTestFixture(t)
+	agentID, runtimeID := rerunTestAgent(t)
 	chatSessionID := newPoisonTestChatSession(t, agentID, runtimeID, "poison-auth-adjacent")
 	ctx := context.Background()
 
@@ -209,7 +209,7 @@ func TestRetiredSessionExcludedFromChatResume(t *testing.T) {
 		t.Skip("no database connection")
 	}
 
-	_, agentID, runtimeID := setupRerunTestFixture(t)
+	agentID, runtimeID := rerunTestAgent(t)
 	chatSessionID := newPoisonTestChatSession(t, agentID, runtimeID, "poison-retired")
 	ctx := context.Background()
 
@@ -242,7 +242,7 @@ func TestFailTaskClearsPoisonedChatPointer(t *testing.T) {
 		t.Skip("no database connection")
 	}
 
-	_, agentID, runtimeID := setupRerunTestFixture(t)
+	agentID, runtimeID := rerunTestAgent(t)
 	chatSessionID := newPoisonTestChatSession(t, agentID, runtimeID, "poison-pointer")
 	ctx := context.Background()
 
@@ -289,7 +289,7 @@ func TestFailTaskKeepsChatPointerOnTransientFailure(t *testing.T) {
 		t.Skip("no database connection")
 	}
 
-	_, agentID, runtimeID := setupRerunTestFixture(t)
+	agentID, runtimeID := rerunTestAgent(t)
 	chatSessionID := newPoisonTestChatSession(t, agentID, runtimeID, "transient-pointer")
 	ctx := context.Background()
 
@@ -341,7 +341,7 @@ func TestGetLastChatTaskSessionExcludesOverflowedResumeFromOlderCompletedRow(t *
 		t.Skip("no database connection")
 	}
 
-	_, agentID, runtimeID := setupRerunTestFixture(t)
+	agentID, runtimeID := rerunTestAgent(t)
 	chatSessionID := newPoisonTestChatSession(t, agentID, runtimeID, "overflow-resume")
 	ctx := context.Background()
 

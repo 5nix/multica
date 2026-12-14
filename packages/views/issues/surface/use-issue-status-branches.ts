@@ -1,5 +1,6 @@
 "use client";
 
+import { useRowPlaceholders } from "./use-row-placeholders";
 import {
   useCallback,
   useEffect,
@@ -197,14 +198,7 @@ export function useIssueStatusBranches({
         : [],
     [activeCursorState.cursors, enabled, statuses],
   );
-  const headPlaceholderRef = useRef(
-    new Map<IssueStatus, IssueTableRowsResponse>(),
-  );
-  const placeholderWorkspaceRef = useRef(wsId);
-  if (placeholderWorkspaceRef.current !== wsId) {
-    headPlaceholderRef.current.clear();
-    placeholderWorkspaceRef.current = wsId;
-  }
+  const headPlaceholderRef = useRowPlaceholders<IssueStatus>(wsId);
   const pageQueries = useMemo(
     () =>
       pageTargets.map(({ status, cursor }) => {
@@ -227,7 +221,7 @@ export function useIssueStatusBranches({
           enabled,
         };
       }),
-    [enabled, group, pageTargets, query, wsId],
+    [enabled, group, headPlaceholderRef, pageTargets, query, wsId],
   );
   const pageResults = useQueries({ queries: pageQueries }) as Array<
     UseQueryResult<IssueTableRowsResponse, Error>
@@ -241,6 +235,7 @@ export function useIssueStatusBranches({
         target?.cursor !== null ||
         !result?.data ||
         result.isPlaceholderData ||
+        result.isFetching ||
         result.isError
       ) {
         continue;
@@ -248,7 +243,7 @@ export function useIssueStatusBranches({
       next.set(target.status, result.data);
     }
     headPlaceholderRef.current = next;
-  }, [pageResults, pageTargets]);
+  }, [headPlaceholderRef, pageResults, pageTargets]);
 
   const branchData = useMemo(() => {
     const result = new Map<IssueStatus, StatusBranchData>();

@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuthStore } from "@multica/core/auth";
 import { useMemo } from "react";
 import {
   computeFrecencyBonus,
@@ -15,6 +16,7 @@ import { WORKSPACE_PAGES, type WorkspacePageKey } from "@multica/core/paths";
 import { useIsGuest } from "@multica/core/permissions";
 import { partitionAggregatedSearchResults } from "@multica/core/search/cancelled-rank";
 import type { SearchDocResult, SearchIssueResult, SearchProjectResult } from "@multica/core/types";
+import { useTeamFilesAvailable } from "../files/use-team-files-available";
 import { useComposioAvailable } from "../common/use-composio-available";
 import { useT } from "../i18n";
 import { useAgentCommandGroup, useAutopilotCommandGroup, useChatCommandGroup, useInboxCommandGroup, useProjectCommandGroup } from "./commands/context-commands";
@@ -50,6 +52,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   myIssues: ["my", "issues", "assigned", "mine", "我的", "任务"],
   issues: ["issues", "tasks", "bugs", "任务"],
   views: ["views", "saved", "filters", "视图", "筛选"],
+  files: ["files", "文件"],
   projects: ["projects", "kanban", "项目"],
   autopilots: ["autopilot", "autopilots", "automation", "schedule", "cron", "webhook", "自动化", "定时"],
   agents: ["agents", "bots", "ai", "智能体"],
@@ -217,22 +220,26 @@ export function useRootModel(
   const server = useServerSearch(searching, { projects: scope === "all" });
   // A guest (MUL-9420) has no docs; the server refuses doc search.
   const guest = useIsGuest(wsId);
+  const filesAvailable = useTeamFilesAvailable(wsId);
   const docSearch = useDocSearch(searching, scope === "all" && !guest);
   const objects = useObjectSearch(scope === "issues" || scope === "commands" ? "" : q, active);
   const recent = useRecentItems(active && !rawQuery.trim());
-  const recentIssues = useRecentIssuesStore(selectRecentIssues(wsId));
-  const recentVisits = useRecentVisitsStore(selectRecentVisits(wsId));
+  const userId = useAuthStore((s) => s.user?.id);
+  const recentIssues = useRecentIssuesStore(selectRecentIssues(userId, wsId));
+  const recentVisits = useRecentVisitsStore(selectRecentVisits(userId, wsId));
   const frecency = useCommandFrecencyStore(selectCommandFrecencyEntries);
 
   const appsAvailable = useComposioAvailable();
   const navPages = useMemo<NavPage[]>(
     () =>
-      NAV_PAGE_KEYS.filter((key) => key !== "apps" || appsAvailable).map((key) => ({
+      NAV_PAGE_KEYS.filter((key) =>
+        (key !== "apps" || appsAvailable) && (key !== "files" || filesAvailable),
+      ).map((key) => ({
         key,
         label: tNav(($) => $.nav[WORKSPACE_PAGES[key].navKey]),
         keywords: PAGE_KEYWORDS[key],
       })),
-    [tNav, appsAvailable],
+    [tNav, appsAvailable, filesAvailable],
   );
 
   return useMemo<RootModel>(() => {

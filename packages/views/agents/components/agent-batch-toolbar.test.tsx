@@ -214,6 +214,26 @@ describe("AgentBatchToolbar — bulk Set access scope", () => {
     expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
   });
 
+  it("accepts an explicit click on the preselected Only me scope", async () => {
+    renderToolbar([makeRow("a", "user-1"), makeRow("b", "user-1"), makeRow("c", "user-2")]);
+    fireEvent.click(screen.getByRole("button", { name: "Set access scope" }));
+    const ownerOnly = await screen.findByRole("radio", { name: /Only me/ });
+    const apply = screen.getByRole("button", { name: "Apply" });
+    expect(ownerOnly).toBeChecked();
+    expect(apply).toBeDisabled();
+    fireEvent.click(ownerOnly);
+    await waitFor(() => expect(apply).toBeEnabled());
+    expect(updateAgentSpy).not.toHaveBeenCalled();
+    fireEvent.click(apply);
+    await waitFor(() => expect(updateAgentSpy).toHaveBeenCalledTimes(2));
+    for (const id of ["a", "b"]) {
+      expect(updateAgentSpy).toHaveBeenCalledWith(id, {
+        permission_mode: "private",
+        invocation_targets: [],
+      });
+    }
+  });
+
   // Regression: AgentBatchToolbar <-> AccessPicker used to notify each other on
   // every render (unstable onReadyChange + a change object rebuilt per render,
   // plus a cleanup that cleared the parent on each dependency change). Picking a

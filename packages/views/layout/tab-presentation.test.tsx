@@ -1,3 +1,4 @@
+import { onInboxAccessChanged } from "@multica/core/inbox/ws-updaters";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { ReactNode } from "react";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
@@ -8,6 +9,7 @@ import type { Issue, ListIssueStatusesResponse } from "@multica/core/types";
 import { onIssueUpdated } from "@multica/core/issues";
 import { issueDetailOptions } from "@multica/core/issues/queries";
 import { issueStatusListOptions } from "@multica/core/issue-statuses/queries";
+import { autopilotKeys } from "@multica/core/autopilots/queries";
 import { projectDetailOptions } from "@multica/core/projects/queries";
 import { chatSessionsOptions } from "@multica/core/chat/queries";
 import {
@@ -309,6 +311,26 @@ describe("useTabPresentation — live from cache", () => {
 });
 
 describe("useTabPresentation — pending / fallback", () => {
+  it("replaces a saved automation title after access loss and follows readmission", async () => {
+    const qc = makeClient();
+    const key = autopilotKeys.detail("ws1", "a1");
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => useTabPresentation("/acme/autopilots/a1", "Saved"), { wrapper },
+    );
+    expect(result.current.title).toBe("Autopilot");
+    act(() => qc.setQueryData(key, { autopilot: { title: "Nightly" } }));
+    await waitFor(() => expect(result.current.title).toBe("Nightly"));
+    act(() => qc.setQueryData(key, null));
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Autopilot", titleResolved: true }));
+    act(() => qc.setQueryData(key, { autopilot: { title: "Restored" } }));
+    await waitFor(() => expect(result.current.title).toBe("Restored"));
+    await act(() => qc.resetQueries({ queryKey: key }));
+    await waitFor(() => expect(result.current.title).toBe("Autopilot"));
+  });
+
   it.each([undefined, "Saved session"])("keeps an unresolved chat selection pending with fallback %s", async (fallback) => {
     const qc = makeClient();
     const wrapper = ({ children }: { children: ReactNode }) => (
@@ -524,7 +546,8 @@ describe("useTabPresentation — restored issue tabs", () => {
     expect(getIssue).not.toHaveBeenCalled();
   });
 
-  it.each([new Error("offline"), new ApiError("Not found", 404, "Not Found")])("preserves the title and unresolved status when the request fails: %s", async (error) => {
+  it("preserves the title and unresolved status while offline", async () => {
+    const error = new Error("offline");
     getIssue.mockRejectedValue(error);
     const { result } = renderHook(
       () => useTabPresentation(`/acme/issues/${issue.id}`, "Saved", { fetch: true }), { wrapper },
@@ -532,6 +555,64 @@ describe("useTabPresentation — restored issue tabs", () => {
     await waitFor(() => expect(qc.getQueryState(issueDetailOptions("ws1", issue.id).queryKey)?.status).toBe("error"));
     expect(result.current).toMatchObject({ title: "Saved", titleResolved: false, visual: { status: null } });
     expect(getIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reuse the saved title after the first request is refused", async () => {
+    getIssue.mockRejectedValue(new ApiError("Not found", 404, "Not Found"));
+    const { result } = renderHook(
+      () => useTabPresentation(`/acme/issues/${issue.id}`, "Saved", { fetch: true }), { wrapper },
+    );
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Issue", titleResolved: true }));
+    expect(getIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([issue.id, issue.identifier])("forgets the denied issue and both cached routes for %s", async (id) => {
+    const { result } = renderHook(() => useTabPresentation(`/acme/issues/${id}`, "Saved", { fetch: true }), { wrapper });
+    await waitFor(() => expect(result.current.title).toBe("MUL-7: Restore tabs"));
+    const refresh = () => act(async () => {
+      await qc.invalidateQueries({ queryKey: ["issues", "ws1"] });
+    });
+    getIssue.mockRejectedValue(new Error("offline"));
+    await refresh();
+    expect(result.current.title).toBe("MUL-7: Restore tabs");
+    getIssue.mockRejectedValue(new ApiError("Not found", 404, "Not Found"));
+    await refresh();
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Issue", titleResolved: true }));
+    for (const ref of [issue.id, issue.identifier]) {
+      expect(qc.getQueryData(issueDetailOptions("ws1", ref).queryKey)).toBeUndefined();
+    }
+    getIssue.mockResolvedValue({ ...issue, title: "Rejoined" });
+    await refresh();
+    await waitFor(() => expect(result.current.title).toBe("MUL-7: Rejoined"));
+  });
+
+  it("clears a project tab and its cached page on a refusal and reloads after readmission", async () => {
+    const getProject = vi.fn().mockResolvedValue({ id: "p1", title: "Roadmap" });
+    setApiInstance({ getProject } as unknown as ApiClient);
+    const options = projectDetailOptions("ws1", "p1");
+    await qc.fetchQuery(options);
+    const { result } = renderHook(() => useTabPresentation("/acme/projects/p1", "Saved", { fetch: true }), { wrapper });
+    expect(result.current.title).toBe("Roadmap");
+    const refresh = () => act(async () => {
+      await qc.invalidateQueries({ queryKey: ["projects", "ws1"] });
+    });
+    getProject.mockRejectedValue(new ApiError("Forbidden", 403, "Forbidden"));
+    await refresh();
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Project", titleResolved: true }));
+    expect(qc.getQueryData(options.queryKey)).toBeUndefined();
+    getProject.mockResolvedValue({ id: "p1", title: "Rejoined" });
+    await refresh();
+    await waitFor(() => expect(result.current.title).toBe("Rejoined"));
+  });
+
+  it("discards the saved notification title while a new access check has no matching row", async () => {
+    seed(qc);
+    const { result } = renderHook(() => useTabPresentation("/acme/inbox?issue=n2", "Saved"), { wrapper });
+    expect(result.current.title).toBe("Quick create failed");
+    await act(async () => { await onInboxAccessChanged(qc, "ws1"); });
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Inbox", titleResolved: true }));
+    act(() => seed(qc));
+    await waitFor(() => expect(result.current.title).toBe("Quick create failed"));
   });
 
   it("refreshes a background tab after reconnect invalidation", async () => {

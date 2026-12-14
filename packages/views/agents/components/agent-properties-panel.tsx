@@ -29,6 +29,8 @@ import { CHIP_CLASS } from "./inspector/chip";
 import { ModelPicker } from "./inspector/model-picker";
 import { RuntimePicker } from "./inspector/runtime-picker";
 import { ThinkingPropRow } from "./inspector/thinking-prop-row";
+import { TeamTemplateReview } from "./team-template-review";
+import { TeamExecutionFields } from "./inspector/team-fallback";
 import { useExecutionControls } from "./inspector/use-execution-controls";
 import { AgentPerformanceSummary, SuccessRate } from "./tabs/activity-tab";
 
@@ -124,62 +126,71 @@ export function AgentPropertiesPanel({
           </Value>
         </ObjectProperty>
 
-        <ObjectProperty label={t(($) => $.inspector.prop_runtime)}>
-          <RuntimePicker
-            value={agent.runtime_id}
-            runtimes={runtimeOptions}
-            members={members}
-            currentUserId={currentUserId}
-            canEdit={canEdit && !qoderRuntime}
-            onChange={changeRuntime}
-          />
-        </ObjectProperty>
+        <TeamExecutionFields
+          wsId={wsId}
+          agentId={agent.id}
+          currentUserId={currentUserId}
+          canEdit={canEdit && !qoderRuntime}
+          runtimes={runtimes}
+          members={members}
+        >
+          <ObjectProperty label={t(($) => $.inspector.prop_runtime)}>
+            <RuntimePicker
+              value={agent.runtime_id}
+              runtimes={runtimeOptions}
+              members={members}
+              currentUserId={currentUserId}
+              canEdit={canEdit && !qoderRuntime}
+              onChange={changeRuntime}
+            />
+          </ObjectProperty>
 
-        <ObjectProperty label={tr(($) => $.page.columns.harness)}>
-          <Value>
-            {runtime ? (
-              <>
-                <ProviderLogo provider={runtime.provider} className="size-3.5 shrink-0" />
-                <span className="truncate">{providerDisplayName(runtime.provider)}</span>
-              </>
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            )}
-          </Value>
-        </ObjectProperty>
-
-        {/* A Qoder agent's model lives on its agent in Qoder Cloud Agents; the
-            bound agent id is what identifies it here. */}
-        {qoderRuntime ? (
-          <ObjectProperty label={tr(($) => $.qoder.agent)}>
+          <ObjectProperty label={tr(($) => $.page.columns.harness)}>
             <Value>
-              <span className="truncate font-mono">
-                {qoderAgentId(agent.runtime_config) || "—"}
-              </span>
+              {runtime ? (
+                <>
+                  <ProviderLogo provider={runtime.provider} className="size-3.5 shrink-0" />
+                  <span className="truncate">{providerDisplayName(runtime.provider)}</span>
+                </>
+              ) : (
+                <span className="text-muted-foreground">—</span>
+              )}
             </Value>
           </ObjectProperty>
-        ) : (
-          <>
-            <ObjectProperty label={t(($) => $.inspector.prop_model)}>
-              <ModelPicker
+
+          {/* A Qoder agent's model lives on its agent in Qoder Cloud Agents; the
+              bound agent id is what identifies it here. */}
+          {qoderRuntime ? (
+            <ObjectProperty label={tr(($) => $.qoder.agent)}>
+              <Value>
+                <span className="truncate font-mono">
+                  {qoderAgentId(agent.runtime_config) || "—"}
+                </span>
+              </Value>
+            </ObjectProperty>
+          ) : (
+            <>
+              <ObjectProperty label={t(($) => $.inspector.prop_model)}>
+                <ModelPicker
+                  runtimeId={agent.runtime_id}
+                  runtimeOnline={canDiscoverRuntimeModels}
+                  value={agent.model ?? ""}
+                  canEdit={canEdit}
+                  onChange={changeModel}
+                />
+              </ObjectProperty>
+              <ThinkingPropRow
                 runtimeId={agent.runtime_id}
                 runtimeOnline={canDiscoverRuntimeModels}
-                value={agent.model ?? ""}
+                provider={runtime?.provider ?? ""}
+                model={agent.model ?? ""}
+                value={agent.thinking_level ?? ""}
                 canEdit={canEdit}
-                onChange={changeModel}
+                onChange={(thinkingLevel) => update({ thinking_level: thinkingLevel })}
               />
-            </ObjectProperty>
-            <ThinkingPropRow
-              runtimeId={agent.runtime_id}
-              runtimeOnline={canDiscoverRuntimeModels}
-              provider={runtime?.provider ?? ""}
-              model={agent.model ?? ""}
-              value={agent.thinking_level ?? ""}
-              canEdit={canEdit}
-              onChange={(thinkingLevel) => update({ thinking_level: thinkingLevel })}
-            />
-          </>
-        )}
+            </>
+          )}
+        </TeamExecutionFields>
 
         <ObjectProperty label={t(($) => $.columns.access)}>
           <button
@@ -221,6 +232,12 @@ export function AgentPropertiesPanel({
       </ObjectPanelSection>
 
       <div className="border-t pt-3">
+        <TeamTemplateReview
+          agent={agent}
+          wsId={wsId}
+          userId={currentUserId}
+          members={members}
+        />
         <Button
           variant="ghost"
           size="sm"

@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "템플릿 검토",
+      "privacy": "개인 데이터는 요청자만 볼 수 있습니다. 승인해도 격리 실행이 활성화되지는 않습니다.",
+      "approved": "승인됨",
+      "pending": "미승인",
+      "unavailable": "현재 구성은 승인할 수 없습니다.",
+      "approve": "템플릿 승인",
+      "withdrawn": "승인을 철회했습니다",
+      "withdraw": "승인 철회",
+      "conflict": "템플릿이 변경되었습니다. 최신 버전을 불러와 다시 검토하세요.",
+      "failed": "상태를 확인할 수 없습니다. 최신 버전을 불러오세요."
+    }
+  },
   "page": {
     "title": "에이전트",
     "new_agent": "새 에이전트",
@@ -149,6 +163,14 @@
     "id_copied_toast": "에이전트 ID를 복사했습니다"
   },
   "inspector": {
+    "fallback_load_error": "실행 설정을 불러오지 못했습니다.",
+    "fallback_save_error": "실행 설정을 저장하지 못했습니다.",
+    "fallback_unavailable": "사용할 수 없는 행 {{total}}개가 숨겨져 있습니다. 저장하면 해당 행이 삭제됩니다.",
+    "fallback_conflict": "실행 설정이 변경되었습니다. 최신 버전을 불러오면 초안이 삭제됩니다.",
+    "fallback_reload": "최신 버전 불러오기",
+    "fallback_add": "대체 설정 추가",
+    "fallback_move": "드래그하거나 위아래 방향키로 {{position}}번째 행 이동",
+    "fallback_remove": "{{position}}번째 행 삭제",
     "section_profile": "프로필",
     "section_execution": "실행 설정",
     "qoder_execution_note": "모델, 도구, 스킬은 Qoder Cloud Agents의 에이전트에서 설정합니다.",
@@ -717,6 +739,14 @@
     "trigger_quick_create": "빠른 생성",
     "trigger_doc_comment": "문서 댓글에서",
     "trigger_direct": "직접 지정",
+    "trace_attempt": "{{attempt}}번째 시도",
+    "trace_row": "{{row}}번째 행",
+    "trace_upgrade": "프로젝트 변경 사항을 복원하려면 이 런타임을 업데이트하세요",
+    "trace_waiting": "사용 가능한 런타임 대기 중",
+    "trace_login_expired": "제공업체 로그인 만료",
+    "trace_transient": "일시적인 서비스 오류",
+    "trace_hidden": "런타임 세부 정보 숨김",
+    "trace_deferred": "재시도 대기 중",
     "run_info": "실행 세부정보",
     "details_runtime": "런타임",
     "details_provider": "제공자",

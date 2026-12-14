@@ -405,3 +405,7 @@ func TestPrivateProjectTaskCacheExpiresAndRetriesFailures(t *testing.T) {
 		t.Fatalf("expired cache audience = %v, %v, %v", members, private, err)
 	}
 }
+
+func (fakeAudienceQuerier) ListQuickCreateAttachmentProjects(context.Context, db.ListQuickCreateAttachmentProjectsParams) ([]db.ListQuickCreateAttachmentProjectsRow, error) {
+	return nil, errors.New("unexpected attachment lookup")
+}

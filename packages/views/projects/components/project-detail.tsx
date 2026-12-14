@@ -246,17 +246,10 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   );
   const recordRecentContext = useRecentContextStore((s) => s.recordVisit);
   useEffect(() => {
-    if (project) {
-      recordRecentContext(wsId, {
-        type: "project",
-        id: project.id,
-        label: project.title,
-        subtitle: project.description ?? undefined,
-        icon: project.icon,
-        projectStatus: project.status,
-      });
+    if (project?.id && userId) {
+      recordRecentContext(userId, wsId, { type: "project", id: project.id });
     }
-  }, [project?.id, project?.title, project?.description, project?.icon, project?.status, recordRecentContext, wsId]);
+  }, [project?.id, userId, recordRecentContext, wsId]);
   const issueScope = useMemo(
     () => ({ type: "project" as const, projectId }),
     [projectId],

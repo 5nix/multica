@@ -227,3 +227,23 @@ describe("WorkspaceIndex", () => {
     expect(store.issues.size).toBe(0);
   });
 });
+
+it("requires a successful catch-up started after access changed, without rebuilding on reconnect", async () => {
+  const server = new FakeServer();
+  server.apply({ kind: "issue", record: issueRecord(1, "Private title") });
+  const { index } = makeIndex(server);
+  await index.start();
+  const pending = index.searchIssues({ q: "private" });
+  const previous = index.sync();
+  index.revalidate();
+  expect(index.isServing()).toBe(false);
+  expect(await pending).toBeNull();
+  await previous;
+  expect(index.isServing()).toBe(false);
+  server.failNext.changes = new Error("offline");
+  await index.sync();
+  expect(index.isServing()).toBe(false);
+  await index.sync();
+  expect(index.isServing()).toBe(true);
+  expect(server.calls.filter((op) => op === "manifest")).toHaveLength(1);
+});

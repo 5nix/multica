@@ -3237,6 +3237,25 @@ describe("IssueDetail (shared)", () => {
   });
 
   describe("highlightCommentId scroll-to-comment", () => {
+    it("lands on a notified reply outside the recent timeline", async () => {
+      const root = {
+        id: "previous-root", issue_id: "issue-1", author_type: "member", author_id: "u",
+        content: "Original discussion", type: "comment", parent_id: null,
+        created_at: "2025-01-03T01:00:00Z", updated_at: "2025-01-03T01:00:00Z",
+        reactions: [], attachments: [], resolved_at: null, resolved_by_type: null, resolved_by_id: null,
+      };
+      mockApiObj.listComments.mockResolvedValue([root, {
+        ...root, id: "previous-reply", parent_id: root.id, content: "Older requested reply",
+      }]);
+      renderIssueDetailWithHighlight("previous-reply");
+      await waitFor(() => expect(mockApiObj.listComments).toHaveBeenCalledWith("issue-1", { thread: "previous-reply" }));
+      await waitFor(() => expect(hasHighlightedCommentBackground(
+        document.getElementById("comment-previous-reply"),
+      )).toBe(true));
+      expect(screen.getAllByText("Older requested reply")).toHaveLength(1);
+      expect(mockApiObj.listComments).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       { kind: "root", delayedViewport: false, lateScrollReset: false },
       { kind: "reply", delayedViewport: false, lateScrollReset: false },
@@ -3656,6 +3675,7 @@ describe("IssueDetail (shared)", () => {
       await waitFor(() => {
         expect(hasHighlightedCommentBackground(document.getElementById(`comment-${taskId}`))).toBe(true);
       });
+      expect(mockApiObj.listComments).not.toHaveBeenCalled();
     });
 
     it.each([

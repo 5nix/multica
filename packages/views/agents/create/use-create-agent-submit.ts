@@ -8,7 +8,7 @@ import { api, ApiError } from "@multica/core/api";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { refreshFeaturesOnLockedError } from "@multica/core/billing";
 import { useWorkspacePaths } from "@multica/core/paths";
-import type { Agent } from "@multica/core/types";
+import type { Agent, CreateAgentRequest } from "@multica/core/types";
 import {
   cacheAgentResponse,
   workspaceKeys,
@@ -45,6 +45,7 @@ export function classifyAgentCreateError(
  */
 export function useCreateAgentSubmit(options: {
   draft: AgentDraft;
+  fallbackAlternates?: CreateAgentRequest["fallback_rows"];
   runtimeId: string | null;
   /** Provider of `runtimeId`, so settings it cannot run are not submitted. */
   runtimeProvider?: string;
@@ -87,6 +88,7 @@ export function useCreateAgentSubmit(options: {
           draft,
           runtimeId,
           runtimeProvider,
+          fallbackAlternates: options.fallbackAlternates,
           template,
           duplicateSource,
         }),

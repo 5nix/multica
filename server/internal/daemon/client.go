@@ -223,6 +223,16 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityRPCV1,
 		protocol.DaemonCapabilityPlatformSkillV1,
 		protocol.DaemonCapabilityCheckoutKeepsWorkV1,
+		protocol.DaemonCapabilityTaskScopedReposV1,
+		protocol.DaemonCapabilityProjectHandoffV2,
+		protocol.DaemonCapabilityProjectBranchV1,
+		protocol.DaemonCapabilityProjectCreateV1,
+		protocol.DaemonCapabilityProjectAutopilotV1,
+		protocol.DaemonCapabilityProjectChatV1,
+		protocol.DaemonCapabilityProjectDirectoriesV1,
+		protocol.DaemonCapabilityProjectPlanV1,
+		protocol.DaemonCapabilityProjectSparseV1,
+		protocol.DaemonCapabilityProjectMultiV1,
 		protocol.DaemonCapabilityJoinedWakeupsV1,
 		protocol.DaemonCapabilityWorkflowStatusRulesV1,
 		protocol.DaemonCapabilityWorkflowStatusMapV1,
@@ -538,6 +548,27 @@ var errStartClaimRejected = errors.New("task start claim rejected")
 
 func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...string) (bool, error) {
 	var negotiated bool
+	if task.ProjectHandoffDigest != "" {
+		capabilities = append(capabilities, protocol.DaemonCapabilityProjectHandoffV2)
+		if task.AutopilotRunID != "" {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectAutopilotV1)
+		}
+		if task.ChatSessionID != "" {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectChatV1)
+		}
+		if task.ProjectPlanSupported {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectPlanV1)
+		}
+		if task.ProjectDirectoriesSupported {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectDirectoriesV1)
+		}
+		if task.ProjectHandoff != nil && len(task.ProjectHandoff.Checkout.Repositories) > 0 {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectMultiV1)
+		}
+		if task.ProjectHandoff != nil && task.ProjectHandoff.Checkout.Sparse() {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectSparseV1)
+		}
+	}
 	var decodeResponse responseDecoder = func(r io.Reader) error {
 		data, err := io.ReadAll(io.LimitReader(r, maxStartTaskResponseBytes+1))
 		if err != nil {
@@ -547,8 +578,9 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 			return fmt.Errorf("%w: task start exceeds %d bytes", errInvalidResponseBody, maxStartTaskResponseBytes)
 		}
 		var response struct {
-			SupplementCapability     string `json:"supplement_capability"`
-			ProcessCleanupCapability string `json:"process_cleanup_capability"`
+			ProjectHandoff           *protocol.ProjectHandoff `json:"project_handoff"`
+			SupplementCapability     string                   `json:"supplement_capability"`
+			ProcessCleanupCapability string                   `json:"process_cleanup_capability"`
 		}
 		// Empty acknowledgements start the task without negotiating supplements.
 		// Invalid JSON fails without retrying; transport read failures can retry.
@@ -556,6 +588,14 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 			if err := json.Unmarshal(data, &response); err != nil {
 				return fmt.Errorf("%w: task start: %w", errInvalidResponseBody, err)
 			}
+		}
+		if task.ProjectHandoffDigest != "" {
+			if task.ProjectHandoff == nil || task.ProjectHandoffDigest != response.ProjectHandoff.Digest() || !task.ProjectHandoff.Checkout.Equal(response.ProjectHandoff.Checkout) ||
+				(len(response.ProjectHandoff.Plan) > 0 && !task.ProjectPlanSupported) ||
+				(response.ProjectHandoff.NeedsDirectories() && !task.ProjectDirectoriesSupported) {
+				return fmt.Errorf("%w: missing or mismatched project work at start", errInvalidResponseBody)
+			}
+			*task.ProjectHandoff = *response.ProjectHandoff
 		}
 		negotiated = response.SupplementCapability == protocol.DaemonCapabilityTaskSupplementV1
 		if slices.Contains(capabilities, protocol.DaemonCapabilityMuseAppProcessCleanupV1) && response.ProcessCleanupCapability != protocol.DaemonCapabilityMuseAppProcessCleanupV1 {
@@ -694,30 +734,40 @@ func (c *Client) ReportTaskMessages(ctx context.Context, taskID string, messages
 }
 
 func (c *Client) CompleteTask(ctx context.Context, taskID, output, branchName, sessionID, workDir string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string) error {
-	return c.completeTaskWithRetrySchedule(ctx, taskID, output, branchName, sessionID, workDir, sessionRolloutMissing, retiredSessionID, durableWorkDir, defaultTerminalRetrySchedule)
+	return c.completeTaskWithRetrySchedule(ctx, terminalTaskReport{
+		kind: terminalTaskReportComplete, taskID: taskID, output: output, branchName: branchName,
+		sessionID: sessionID, workDir: workDir, sessionRolloutMissing: sessionRolloutMissing,
+		retiredSessionID: retiredSessionID, durableWorkDir: durableWorkDir,
+	}, defaultTerminalRetrySchedule)
 }
 
-func (c *Client) completeTaskWithRetrySchedule(ctx context.Context, taskID, output, branchName, sessionID, workDir string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string, schedule []time.Duration) error {
-	body := map[string]any{"output": output}
-	if branchName != "" {
-		body["branch_name"] = branchName
+func (c *Client) completeTaskWithRetrySchedule(ctx context.Context, report terminalTaskReport, schedule []time.Duration) error {
+	body := map[string]any{"output": report.output}
+	if report.runtimeID != "" {
+		body["runtime_id"] = report.runtimeID
 	}
-	if sessionID != "" {
-		body["session_id"] = sessionID
+	if report.dispatchedAt != "" {
+		body["dispatched_at"] = report.dispatchedAt
 	}
-	if workDir != "" {
-		body["work_dir"] = workDir
+	if report.branchName != "" {
+		body["branch_name"] = report.branchName
 	}
-	if durableWorkDir != "" {
-		body["durable_work_dir"] = durableWorkDir
+	if report.sessionID != "" {
+		body["session_id"] = report.sessionID
 	}
-	if sessionRolloutMissing {
+	if report.workDir != "" {
+		body["work_dir"] = report.workDir
+	}
+	if report.durableWorkDir != "" {
+		body["durable_work_dir"] = report.durableWorkDir
+	}
+	if report.sessionRolloutMissing {
 		body["session_rollout_missing"] = true
 	}
-	if retiredSessionID != "" {
-		body["retired_session_id"] = retiredSessionID
+	if report.retiredSessionID != "" {
+		body["retired_session_id"] = report.retiredSessionID
 	}
-	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/complete", taskID), body, nil, schedule)
+	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/complete", report.taskID), body, nil, schedule)
 }
 
 func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []TaskUsageEntry) error {
@@ -845,8 +895,29 @@ func (c *Client) FailTask(ctx context.Context, taskID, errMsg, sessionID, workDi
 	}, defaultTerminalRetrySchedule)
 }
 
+// A tool-free failure alone says nothing about process or writer ownership.
+func (report terminalTaskReport) verifiedExecutionRelease() *protocol.TaskExecutionRelease {
+	r := report.executionRelease
+	if report.kind != terminalTaskReportFail || !report.noToolCallsStarted ||
+		report.durableWorkDir != "" || report.branchName != "" ||
+		r == nil || !r.ProcessStopped || !r.WriterReleased || strings.TrimSpace(r.RuntimeID) == "" {
+		return nil
+	}
+	if report.workDir != "" || r.ScratchTaskID != "" {
+		if report.workDir == "" || r.ScratchTaskID == "" || r.ScratchTaskID != report.taskID {
+			return nil
+		}
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.DispatchedAt); err != nil {
+		return nil
+	}
+	return r
+}
+
 func (c *Client) failTaskWithRetrySchedule(ctx context.Context, report terminalTaskReport, schedule []time.Duration) error {
 	body := protocol.TaskFailRequest{
+		RuntimeID:             report.runtimeID,
+		DispatchedAt:          report.dispatchedAt,
 		Error:                 report.errorMessage,
 		SessionID:             report.sessionID,
 		WorkDir:               report.workDir,
@@ -856,6 +927,7 @@ func (c *Client) failTaskWithRetrySchedule(ctx context.Context, report terminalT
 		SessionRolloutMissing: report.sessionRolloutMissing,
 		RetiredSessionID:      report.retiredSessionID,
 		NoToolCallsStarted:    report.noToolCallsStarted,
+		ExecutionRelease:      report.verifiedExecutionRelease(),
 	}
 	// Older servers automatically replay a provider_network failure. Keep the
 	// original server-error label on the wire when the turn cannot be verified.

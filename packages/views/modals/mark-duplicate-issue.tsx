@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuthStore } from "@multica/core/auth";
 import { useMemo } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -70,7 +71,8 @@ export function MarkDuplicateIssueModal({
     staleTime: 60_000,
   });
 
-  const recentEntries = useRecentIssuesStore(selectRecentIssues(wsId));
+  const userId = useAuthStore((s) => s.user?.id);
+  const recentEntries = useRecentIssuesStore(selectRecentIssues(userId, wsId));
   const recentQueries = useQueries({
     queries: recentEntries
       .filter((entry) => entry.id !== issueId)

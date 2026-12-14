@@ -1,5 +1,30 @@
 {
+  "web": {
+    "files": {
+      "preview": "Vista previa",
+      "preview_failed": "No se puede previsualizar este archivo.",
+      "use_in_task": "Usar en tarea",
+      "task_access": "Selecciona tus tareas administradas en ejecución para darles acceso de solo lectura. Revocar el acceso solo afecta a las lecturas futuras.",
+      "no_tasks": "No hay tareas administradas en ejecución disponibles",
+      "tasks_changed": "Puede que los permisos hayan cambiado. Vuelve a cargar la lista de tareas.",
+      "tasks_failed": "No se pudo verificar el acceso de las tareas.",
+      "personal": "Mis archivos",
+      "project": "Archivos del proyecto",
+      "public": "Recursos públicos",
+      "choose": "Elegir proyecto",
+      "no_projects": "No hay proyectos disponibles",
+      "retry": "Reintentar",
+      "failed": "No se pudo acceder al archivo o a la ubicación",
+      "move": "Mover",
+      "download": "Descargar",
+      "upload": "Subir",
+      "destination": "Elegir destino",
+      "read_only": "Solo lectura",
+      "empty": "No hay archivos"
+    }
+  },
   "nav": {
+    "files": "Archivos",
     "inbox": "Bandeja de entrada",
     "chat": "Chat",
     "my_issues": "Mis tareas",

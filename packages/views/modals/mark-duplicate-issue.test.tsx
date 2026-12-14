@@ -18,6 +18,10 @@ const mocks = vi.hoisted(() => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock("@multica/core/auth", () => ({
+  useAuthStore: (select: (state: { user: { id: string } }) => unknown) =>
+    select({ user: { id: "user-1" } }),
+}));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@multica/core/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@multica/core/api")>(),

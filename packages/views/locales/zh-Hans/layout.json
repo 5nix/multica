@@ -1,5 +1,30 @@
 {
+  "web": {
+    "files": {
+      "preview": "预览",
+      "preview_failed": "无法预览此文件",
+      "use_in_task": "用于任务",
+      "task_access": "勾选你正在运行的受管任务，授予此文件的只读权限。取消勾选可撤销权限，仅影响后续读取。",
+      "no_tasks": "暂无可选的运行中受管任务",
+      "tasks_changed": "权限可能已变更，请重新加载任务列表。",
+      "tasks_failed": "无法确认任务的访问权限。",
+      "personal": "我的文件",
+      "project": "项目文件",
+      "public": "公共资料",
+      "choose": "选择项目",
+      "no_projects": "暂无可选项目",
+      "retry": "重试",
+      "failed": "无法访问文件或位置",
+      "move": "移动",
+      "download": "下载",
+      "upload": "上传",
+      "destination": "选择目标位置",
+      "read_only": "只读",
+      "empty": "暂无文件"
+    }
+  },
   "nav": {
+    "files": "文件",
     "inbox": "收件箱",
     "chat": "聊天",
     "my_issues": "我的任务",

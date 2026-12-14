@@ -14,8 +14,9 @@ export interface RecentIssueEntry {
 }
 
 interface RecentIssuesState {
+  ownerId: string | null;
   byWorkspace: Record<string, RecentIssueEntry[]>;
-  recordVisit: (wsId: string, id: string) => void;
+  recordVisit: (userId: string, wsId: string, id: string) => void;
   forgetIssue: (wsId: string, id: string) => void;
   pruneWorkspaces: (activeWsIds: string[]) => void;
 }
@@ -33,16 +34,19 @@ interface RecentIssuesState {
 export const useRecentIssuesStore = create<RecentIssuesState>()(
   persist(
     (set) => ({
+      ownerId: null,
       byWorkspace: {},
-      recordVisit: (wsId, id) =>
+      recordVisit: (userId, wsId, id) =>
         set((state) => {
-          const bucket = state.byWorkspace[wsId] ?? EMPTY;
+          if (!userId || !wsId) return state;
+          const previous = userId === state.ownerId ? state.byWorkspace : {};
+          const bucket = previous[wsId] ?? EMPTY;
           const filtered = bucket.filter((i) => i.id !== id);
           const updated: RecentIssueEntry = { id, visitedAt: Date.now() };
           const nextBucket = [updated, ...filtered].slice(0, MAX_RECENT_ISSUES);
 
           let nextByWorkspace = {
-            ...state.byWorkspace,
+            ...previous,
             [wsId]: nextBucket,
           };
 
@@ -61,7 +65,7 @@ export const useRecentIssuesStore = create<RecentIssuesState>()(
             nextByWorkspace = rest;
           }
 
-          return { byWorkspace: nextByWorkspace };
+          return { ownerId: userId, byWorkspace: nextByWorkspace };
         }),
       forgetIssue: (wsId, id) =>
         set((state) => {
@@ -92,19 +96,15 @@ export const useRecentIssuesStore = create<RecentIssuesState>()(
     {
       name: "multica_recent_issues",
       storage: createJSONStorage(() => defaultStorage),
-      partialize: (state) => ({ byWorkspace: state.byWorkspace }),
-      // v0 stored a flat `items` array under the bare key (or, when the
-      // workspace slug happened to be set at write time, under
-      // `multica_recent_issues:<slug>`). Both shapes are unsafe to surface
-      // because v0 entries don't know which workspace they belonged to —
-      // drop them and let the cache repopulate as the user visits issues.
-      version: 1,
-      migrate: () => ({ byWorkspace: {} }),
+      partialize: ({ ownerId, byWorkspace }) => ({ ownerId, byWorkspace }),
+      // Do not assign another account's legacy visits to the first user who signs in.
+      version: 2,
+      migrate: () => ({ ownerId: null, byWorkspace: {} }),
     },
   ),
 );
 
-export function selectRecentIssues(wsId: string | null) {
+export function selectRecentIssues(userId: string | undefined, wsId: string | null) {
   return (state: RecentIssuesState) =>
-    wsId ? (state.byWorkspace[wsId] ?? EMPTY) : EMPTY;
+    userId && state.ownerId === userId && wsId ? (state.byWorkspace[wsId] ?? EMPTY) : EMPTY;
 }

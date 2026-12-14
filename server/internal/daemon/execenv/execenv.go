@@ -38,6 +38,7 @@ type ProjectResourceForEnv struct {
 
 // PrepareParams holds all inputs needed to set up an execution environment.
 type PrepareParams struct {
+	ProjectLaunch   string // fingerprint of the resolved custom project command
 	WorkspacesRoot  string // base path for all envs (e.g., ~/multica_workspaces)
 	WorkspaceID     string // workspace UUID — stable identity and path suffix
 	WorkspaceSlug   string // human-readable workspace path prefix
@@ -669,6 +670,7 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 	// session), which must never block dispatching this task.
 	if params.LocalWorkDir == "" && (params.Task.IssueID != "" || params.Task.ChatSessionID != "" || params.Task.DocID != "") {
 		if err := WriteManagedEnvProvenance(envRoot, ManagedEnvProvenance{
+			ProjectLaunch:   params.ProjectLaunch,
 			WorkspaceID:     params.WorkspaceID,
 			IssueID:         params.Task.IssueID,
 			CommentThreadID: params.Task.CommentThreadID,
@@ -1303,6 +1305,7 @@ const ManagedEnvProvenanceManagedBy = "multica-daemon-managed-env"
 // chat envs, so its presence is itself the "safe to reuse, not a user
 // local_directory" assertion; see shouldReusePriorWorkdir.
 type ManagedEnvProvenance struct {
+	ProjectLaunch   string `json:"project_launch,omitempty"`
 	ManagedBy       string `json:"managed_by"`
 	WorkspaceID     string `json:"workspace_id"`
 	IssueID         string `json:"issue_id,omitempty"`
@@ -1414,11 +1417,18 @@ func (c *EnvRootClaim) RootDir() string {
 
 // Release drops the claim. Safe on nil and safe to call twice.
 func (c *EnvRootClaim) Release() {
+	c.ReleaseConfirmed()
+}
+
+// ReleaseConfirmed is true only for the caller that held and successfully
+// dropped this claim. A repeated call cannot attest to an earlier unlock.
+func (c *EnvRootClaim) ReleaseConfirmed() bool {
 	if c == nil || c.lock == nil {
-		return
+		return false
 	}
-	releaseLockFile(c.lock)
+	f := c.lock
 	c.lock = nil
+	return releaseLockFile(f) == nil
 }
 
 // ClaimEnvRoot takes the full claim for a fresh preparation of taskID: it
@@ -1641,12 +1651,11 @@ func (env *Environment) ReleaseLock() {
 }
 
 // releaseLockFile drops the execution lock and closes the file. Safe on nil.
-func releaseLockFile(f *os.File) {
+func releaseLockFile(f *os.File) error {
 	if f == nil {
-		return
+		return nil
 	}
-	_ = unlockFile(f)
-	_ = f.Close()
+	return errors.Join(unlockFile(f), f.Close())
 }
 
 // writeEnvRootOwner records authoritative workspace/task identity. Callers

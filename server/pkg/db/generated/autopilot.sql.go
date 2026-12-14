@@ -226,7 +226,7 @@ INSERT INTO autopilot_run (
     $8, $9,
     $10, $11,
     COALESCE($12::uuid, gen_random_uuid())
-) RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key
+) RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation
 `
 
 type CreateAutopilotRunParams struct {
@@ -298,6 +298,7 @@ func (q *Queries) CreateAutopilotRun(ctx context.Context, arg CreateAutopilotRun
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
@@ -305,17 +306,17 @@ func (q *Queries) CreateAutopilotRun(ctx context.Context, arg CreateAutopilotRun
 const createAutopilotTask = `-- name: CreateAutopilotTask :one
 
 WITH enqueue_agent AS MATERIALIZED (
-    SELECT a.id, COALESCE(a.runtime_id, $12::uuid) AS runtime_id
+    SELECT a.id, COALESCE(a.runtime_id, $13::uuid) AS runtime_id
     FROM agent a
     WHERE a.id = $1
-      AND lock_task_owner_rows(a.id, NULL, COALESCE(a.runtime_id, $12::uuid))
+      AND lock_task_owner_rows(a.id, NULL, COALESCE(a.runtime_id, $13::uuid))
     FOR KEY SHARE OF a
 )
 INSERT INTO agent_task_queue (
     agent_id, runtime_id, issue_id, status, priority, autopilot_run_id, trigger_summary,
     originator_user_id, accountable_user_id, rule_version_id,
     originator_source, trigger_evidence_kind, trigger_evidence_ref_id,
-    id
+    id, context
 )
 SELECT
     $1, enqueue_agent.runtime_id, NULL, 'queued', $2, $3, $4,
@@ -325,7 +326,7 @@ SELECT
     $8,
     $9,
     $10,
-    COALESCE($11::uuid, gen_random_uuid())
+    COALESCE($11::uuid, gen_random_uuid()), $12::jsonb
 FROM enqueue_agent
 RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, workflow_step, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, first_dispatched_at
 `
@@ -342,6 +343,7 @@ type CreateAutopilotTaskParams struct {
 	TriggerEvidenceKind  pgtype.Text `json:"trigger_evidence_kind"`
 	TriggerEvidenceRefID pgtype.UUID `json:"trigger_evidence_ref_id"`
 	ID                   pgtype.UUID `json:"id"`
+	Context              []byte      `json:"context"`
 	RuntimeID            pgtype.UUID `json:"runtime_id"`
 }
 
@@ -377,6 +379,7 @@ func (q *Queries) CreateAutopilotTask(ctx context.Context, arg CreateAutopilotTa
 		arg.TriggerEvidenceKind,
 		arg.TriggerEvidenceRefID,
 		arg.ID,
+		arg.Context,
 		arg.RuntimeID,
 	)
 	var i AgentTaskQueue
@@ -613,7 +616,7 @@ WITH updated_runs AS (
     SET status = 'failed', completed_at = now(), failure_reason = 'linked issue was deleted'
     WHERE issue_id = $1
       AND status IN ('issue_created', 'running')
-    RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key
+    RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation
 ), locked_reservations AS MATERIALIZED (
     SELECT qr.id, qr.workspace_id, qr.period_start, qr.period_end, qr.policy_revision, qr.subscription_version, qr.source, qr.idempotency_key, qr.state, qr.created_at, qr.finalized_at
     FROM autopilot_quota_reservation qr
@@ -646,7 +649,7 @@ WITH updated_runs AS (
       AND p.period_end = released.period_end
     RETURNING p.workspace_id
 )
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM updated_runs
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM updated_runs
 `
 
 type FailAutopilotRunsByIssueRow struct {
@@ -669,6 +672,7 @@ type FailAutopilotRunsByIssueRow struct {
 	QuotaReservationID pgtype.UUID        `json:"quota_reservation_id"`
 	ReasonCode         pgtype.Text        `json:"reason_code"`
 	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
+	IssueCancellation  []byte             `json:"issue_cancellation"`
 }
 
 // Fails active autopilot runs linked to a given issue.
@@ -704,6 +708,7 @@ func (q *Queries) FailAutopilotRunsByIssue(ctx context.Context, issueID pgtype.U
 			&i.QuotaReservationID,
 			&i.ReasonCode,
 			&i.IdempotencyKey,
+			&i.IssueCancellation,
 		); err != nil {
 			return nil, err
 		}
@@ -809,7 +814,7 @@ func (q *Queries) GetAutopilotInWorkspace(ctx context.Context, arg GetAutopilotI
 }
 
 const getAutopilotRun = `-- name: GetAutopilotRun :one
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM autopilot_run
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM autopilot_run
 WHERE id = $1
 `
 
@@ -836,12 +841,13 @@ func (q *Queries) GetAutopilotRun(ctx context.Context, id pgtype.UUID) (Autopilo
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
 
 const getAutopilotRunByIdempotencyKey = `-- name: GetAutopilotRunByIdempotencyKey :one
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM autopilot_run
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM autopilot_run
 WHERE autopilot_id = $1
   AND idempotency_key = $2
 `
@@ -874,13 +880,14 @@ func (q *Queries) GetAutopilotRunByIdempotencyKey(ctx context.Context, arg GetAu
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
 
 const getAutopilotRunByIssue = `-- name: GetAutopilotRunByIssue :one
 
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM autopilot_run
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM autopilot_run
 WHERE issue_id = $1 AND status IN ('issue_created', 'running')
 LIMIT 1
 `
@@ -911,12 +918,13 @@ func (q *Queries) GetAutopilotRunByIssue(ctx context.Context, issueID pgtype.UUI
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
 
 const getAutopilotRunByQuotaReservation = `-- name: GetAutopilotRunByQuotaReservation :one
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM autopilot_run
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM autopilot_run
 WHERE quota_reservation_id = $1
 LIMIT 1
 `
@@ -944,12 +952,13 @@ func (q *Queries) GetAutopilotRunByQuotaReservation(ctx context.Context, quotaRe
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
 
 const getAutopilotRunByTriggerAndPlanned = `-- name: GetAutopilotRunByTriggerAndPlanned :one
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM autopilot_run
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM autopilot_run
 WHERE trigger_id = $1
   AND planned_at = $2
 LIMIT 1
@@ -991,12 +1000,13 @@ func (q *Queries) GetAutopilotRunByTriggerAndPlanned(ctx context.Context, arg Ge
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
 
 const getAutopilotRunByWebhookDelivery = `-- name: GetAutopilotRunByWebhookDelivery :one
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM autopilot_run
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM autopilot_run
 WHERE webhook_delivery_id = $1
    OR id = (SELECT autopilot_run_id FROM webhook_delivery WHERE id = $1)
 LIMIT 1
@@ -1025,6 +1035,7 @@ func (q *Queries) GetAutopilotRunByWebhookDelivery(ctx context.Context, webhookD
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
@@ -1193,7 +1204,7 @@ func (q *Queries) GetAutopilotTriggerForAutopilot(ctx context.Context, arg GetAu
 }
 
 const getLatestAutopilotRunForIssueAttribution = `-- name: GetLatestAutopilotRunForIssueAttribution :one
-SELECT r.id, r.autopilot_id, r.trigger_id, r.source, r.status, r.issue_id, r.task_id, r.triggered_at, r.completed_at, r.failure_reason, r.trigger_payload, r.result, r.created_at, r.squad_id, r.planned_at, r.webhook_delivery_id, r.quota_reservation_id, r.reason_code, r.idempotency_key FROM autopilot_run r
+SELECT r.id, r.autopilot_id, r.trigger_id, r.source, r.status, r.issue_id, r.task_id, r.triggered_at, r.completed_at, r.failure_reason, r.trigger_payload, r.result, r.created_at, r.squad_id, r.planned_at, r.webhook_delivery_id, r.quota_reservation_id, r.reason_code, r.idempotency_key, r.issue_cancellation FROM autopilot_run r
 JOIN autopilot a ON a.id = r.autopilot_id
 WHERE r.issue_id = $1 AND r.autopilot_id = $2
   AND a.workspace_id = $3
@@ -1231,6 +1242,7 @@ func (q *Queries) GetLatestAutopilotRunForIssueAttribution(ctx context.Context, 
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
@@ -1382,7 +1394,7 @@ func (q *Queries) ListAutopilotIDsForCollaborator(ctx context.Context, userID pg
 }
 
 const listAutopilotRuns = `-- name: ListAutopilotRuns :many
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM autopilot_run
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM autopilot_run
 WHERE autopilot_id = $1
 ORDER BY created_at DESC
 LIMIT $2 OFFSET $3
@@ -1423,6 +1435,7 @@ func (q *Queries) ListAutopilotRuns(ctx context.Context, arg ListAutopilotRunsPa
 			&i.QuotaReservationID,
 			&i.ReasonCode,
 			&i.IdempotencyKey,
+			&i.IssueCancellation,
 		); err != nil {
 			return nil, err
 		}
@@ -1586,14 +1599,16 @@ SELECT
     WHERE t.autopilot_id = a.id AND t.enabled AND t.kind = 'schedule'
       AND a.status = 'active'
   )::timestamptz AS next_run_at,
-  COALESCE((
-    SELECT r.status
-    FROM autopilot_run r
-    WHERE r.autopilot_id = a.id
-    ORDER BY r.triggered_at DESC
-    LIMIT 1
-  ), '')::text AS last_run_status
+  COALESCE(latest.status, '')::text AS last_run_status,
+  COALESCE(latest.reason_code, '')::text AS last_run_reason_code
 FROM autopilot a
+LEFT JOIN LATERAL (
+  SELECT r.status, r.reason_code
+  FROM autopilot_run r
+  WHERE r.autopilot_id = a.id
+  ORDER BY r.triggered_at DESC, r.id DESC
+  LIMIT 1
+) latest ON true
 WHERE a.workspace_id = $1
   AND (
     ($2::text IS NULL AND a.status <> 'archived')
@@ -1608,23 +1623,24 @@ type ListAutopilotsParams struct {
 }
 
 type ListAutopilotsRow struct {
-	Autopilot     Autopilot          `json:"autopilot"`
-	TriggerKinds  []string           `json:"trigger_kinds"`
-	NextRunAt     pgtype.Timestamptz `json:"next_run_at"`
-	LastRunStatus string             `json:"last_run_status"`
+	Autopilot         Autopilot          `json:"autopilot"`
+	TriggerKinds      []string           `json:"trigger_kinds"`
+	NextRunAt         pgtype.Timestamptz `json:"next_run_at"`
+	LastRunStatus     string             `json:"last_run_status"`
+	LastRunReasonCode string             `json:"last_run_reason_code"`
 }
 
 // =====================
 // Autopilot CRUD
 // =====================
-// List rows carry three derived columns the list UI needs (trigger badges,
+// List rows carry derived columns the list UI needs (trigger badges,
 // next run, last-run outcome) so the page never has to N+1 into the detail
 // endpoint. trigger_kinds/next_run_at only consider ENABLED triggers — the
 // columns answer "how does this fire today", not "what is configured".
 // next_run_at is also left NULL for an autopilot that is not active: the
 // scheduler skips every trigger of a paused one.
 // last_run_status is COALESCEd to ” (never ran) because sqlc cannot infer
-// nullability through a scalar subquery; the handler maps ” back to omitted.
+// nullability through a lateral join; the handler maps ” back to omitted.
 func (q *Queries) ListAutopilots(ctx context.Context, arg ListAutopilotsParams) ([]ListAutopilotsRow, error) {
 	rows, err := q.db.Query(ctx, listAutopilots, arg.WorkspaceID, arg.Status)
 	if err != nil {
@@ -1654,7 +1670,77 @@ func (q *Queries) ListAutopilots(ctx context.Context, arg ListAutopilotsParams) 
 			&i.TriggerKinds,
 			&i.NextRunAt,
 			&i.LastRunStatus,
+			&i.LastRunReasonCode,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecoverableAutopilotRuns = `-- name: ListRecoverableAutopilotRuns :many
+SELECT ar.id, ar.task_id, ar.issue_id
+FROM autopilot_run ar
+JOIN autopilot a ON a.id = ar.autopilot_id
+LEFT JOIN agent_task_queue t ON t.id = ar.task_id
+LEFT JOIN issue i ON i.id = ar.issue_id AND i.workspace_id = a.workspace_id
+WHERE ar.status IN ('issue_created', 'running')
+  AND ar.id > $1::uuid
+  AND (
+    (ar.issue_id IS NULL AND ar.status = 'running' AND t.autopilot_run_id = ar.id
+      AND t.status IN ('completed', 'failed', 'cancelled'))
+    OR (i.origin_type = 'autopilot' AND i.origin_id = a.id AND (
+      -- An issue cancellation ends the run even if its task is still active.
+      ar.issue_cancellation IS NOT NULL OR i.status = 'cancelled' OR EXISTS (
+        SELECT 1 FROM issue_status st
+        WHERE st.workspace_id = i.workspace_id AND st.key = i.status
+          AND st.category = 'closed' AND NOT st.is_system
+      )
+      OR (t.issue_id = ar.issue_id AND t.status IN ('completed', 'failed', 'cancelled'))
+      OR (ar.task_id IS NULL AND (
+        -- Leave custom keys to the workspace status resolver. Ordinary
+        -- open issues need no recovery unless the dispatch lost its link.
+        i.status NOT IN ('backlog', 'todo', 'in_progress', 'blocked')
+        OR (i.creator_type = 'agent' AND EXISTS (
+          SELECT 1 FROM agent_task_queue root
+          WHERE root.issue_id = i.id AND root.agent_id = i.creator_id
+            AND root.retry_of_task_id IS NULL
+            AND root.status IN ('completed', 'failed', 'cancelled')
+        ))
+      ))
+    ))
+  )
+ORDER BY ar.id
+LIMIT $2
+`
+
+type ListRecoverableAutopilotRunsParams struct {
+	AfterID  pgtype.UUID `json:"after_id"`
+	RowLimit int32       `json:"row_limit"`
+}
+
+type ListRecoverableAutopilotRunsRow struct {
+	ID      pgtype.UUID `json:"id"`
+	TaskID  pgtype.UUID `json:"task_id"`
+	IssueID pgtype.UUID `json:"issue_id"`
+}
+
+// The direct task is the current attempt. For an issue the recorded task
+// is the root, so a terminal root is only a hint to inspect the chain.
+func (q *Queries) ListRecoverableAutopilotRuns(ctx context.Context, arg ListRecoverableAutopilotRunsParams) ([]ListRecoverableAutopilotRunsRow, error) {
+	rows, err := q.db.Query(ctx, listRecoverableAutopilotRuns, arg.AfterID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecoverableAutopilotRunsRow{}
+	for rows.Next() {
+		var i ListRecoverableAutopilotRunsRow
+		if err := rows.Scan(&i.ID, &i.TaskID, &i.IssueID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2093,7 +2179,7 @@ SET webhook_delivery_id = candidate.retry_id,
     reason_code = CASE WHEN candidate.reopen THEN NULL ELSE r.reason_code END
 FROM candidate
 WHERE r.webhook_delivery_id = candidate.prior_id
-RETURNING r.id, r.autopilot_id, r.trigger_id, r.source, r.status, r.issue_id, r.task_id, r.triggered_at, r.completed_at, r.failure_reason, r.trigger_payload, r.result, r.created_at, r.squad_id, r.planned_at, r.webhook_delivery_id, r.quota_reservation_id, r.reason_code, r.idempotency_key
+RETURNING r.id, r.autopilot_id, r.trigger_id, r.source, r.status, r.issue_id, r.task_id, r.triggered_at, r.completed_at, r.failure_reason, r.trigger_payload, r.result, r.created_at, r.squad_id, r.planned_at, r.webhook_delivery_id, r.quota_reservation_id, r.reason_code, r.idempotency_key, r.issue_cancellation
 `
 
 // Keep the original run, issue, and consumed quota. The old delivery retains
@@ -2121,6 +2207,7 @@ func (q *Queries) ResumeFailedWebhookIssueDelivery(ctx context.Context, id pgtyp
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
@@ -2498,7 +2585,7 @@ const updateAutopilotRunIssueCreated = `-- name: UpdateAutopilotRunIssueCreated 
 UPDATE autopilot_run
 SET status = 'issue_created', issue_id = $2
 WHERE id = $1
-RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key
+RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation
 `
 
 type UpdateAutopilotRunIssueCreatedParams struct {
@@ -2529,6 +2616,7 @@ func (q *Queries) UpdateAutopilotRunIssueCreated(ctx context.Context, arg Update
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
@@ -2537,7 +2625,7 @@ const updateAutopilotRunRunning = `-- name: UpdateAutopilotRunRunning :one
 UPDATE autopilot_run
 SET status = 'running', task_id = $2
 WHERE id = $1
-RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key
+RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation
 `
 
 type UpdateAutopilotRunRunningParams struct {
@@ -2568,6 +2656,7 @@ func (q *Queries) UpdateAutopilotRunRunning(ctx context.Context, arg UpdateAutop
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
@@ -2577,7 +2666,7 @@ UPDATE autopilot_run
 SET status = 'skipped', completed_at = now(), failure_reason = $2,
     reason_code = $3
 WHERE id = $1
-RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key
+RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation
 `
 
 type UpdateAutopilotRunSkippedParams struct {
@@ -2617,6 +2706,7 @@ func (q *Queries) UpdateAutopilotRunSkipped(ctx context.Context, arg UpdateAutop
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }
@@ -2625,6 +2715,7 @@ const updateAutopilotRunTerminalWithQuota = `-- name: UpdateAutopilotRunTerminal
 WITH updated_run AS (
     UPDATE autopilot_run AS ar
     SET status = $1::text,
+        issue_cancellation = NULL,
         completed_at = now(),
         result = CASE
             WHEN $1::text = 'completed' THEN $2::jsonb
@@ -2639,7 +2730,15 @@ WITH updated_run AS (
             ELSE ar.reason_code
         END
     WHERE ar.id = $5
-    RETURNING ar.id, ar.autopilot_id, ar.trigger_id, ar.source, ar.status, ar.issue_id, ar.task_id, ar.triggered_at, ar.completed_at, ar.failure_reason, ar.trigger_payload, ar.result, ar.created_at, ar.squad_id, ar.planned_at, ar.webhook_delivery_id, ar.quota_reservation_id, ar.reason_code, ar.idempotency_key
+      -- Issue delivery and task listeners can both observe an active run.
+      -- Recheck under the row lock so only the winner can publish a result.
+      AND ar.status IN ('pending', 'issue_created', 'running')
+      -- The first cancellation is immutable until settlement. A stale
+      -- listener must leave it for the next listener or recovery pass.
+      AND (ar.issue_cancellation IS NOT NULL) = $6::boolean
+      AND ($7::uuid IS NULL
+           OR (ar.status = 'running' AND ar.task_id = $7::uuid))
+    RETURNING ar.id, ar.autopilot_id, ar.trigger_id, ar.source, ar.status, ar.issue_id, ar.task_id, ar.triggered_at, ar.completed_at, ar.failure_reason, ar.trigger_payload, ar.result, ar.created_at, ar.squad_id, ar.planned_at, ar.webhook_delivery_id, ar.quota_reservation_id, ar.reason_code, ar.idempotency_key, ar.issue_cancellation
 ), locked_reservation AS MATERIALIZED (
     SELECT qr.id, qr.workspace_id, qr.period_start, qr.period_end, qr.policy_revision, qr.subscription_version, qr.source, qr.idempotency_key, qr.state, qr.created_at, qr.finalized_at
     FROM autopilot_quota_reservation qr
@@ -2648,7 +2747,7 @@ WITH updated_run AS (
     FOR UPDATE
 ), finalized_reservation AS (
     UPDATE autopilot_quota_reservation AS qr
-    SET state = CASE WHEN $6::boolean THEN 'consumed' ELSE 'released' END,
+    SET state = CASE WHEN $8::boolean THEN 'consumed' ELSE 'released' END,
         finalized_at = now()
     FROM locked_reservation AS locked
     WHERE qr.id = locked.id
@@ -2662,7 +2761,7 @@ WITH updated_run AS (
 ), settled_period AS (
     UPDATE autopilot_quota_period AS p
     SET reserved_count = reserved_count - 1,
-        used_count = used_count + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
+        used_count = used_count + CASE WHEN $8::boolean THEN 1 ELSE 0 END,
         updated_at = now()
     FROM finalized_reservation AS finalized
     WHERE p.workspace_id = finalized.workspace_id
@@ -2670,16 +2769,18 @@ WITH updated_run AS (
       AND p.period_end = finalized.period_end
     RETURNING p.workspace_id
 )
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM updated_run
+SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, issue_cancellation FROM updated_run
 `
 
 type UpdateAutopilotRunTerminalWithQuotaParams struct {
-	TerminalStatus string      `json:"terminal_status"`
-	Result         []byte      `json:"result"`
-	FailureReason  pgtype.Text `json:"failure_reason"`
-	ReasonCode     pgtype.Text `json:"reason_code"`
-	RunID          pgtype.UUID `json:"run_id"`
-	Consume        bool        `json:"consume"`
+	TerminalStatus       string      `json:"terminal_status"`
+	Result               []byte      `json:"result"`
+	FailureReason        pgtype.Text `json:"failure_reason"`
+	ReasonCode           pgtype.Text `json:"reason_code"`
+	RunID                pgtype.UUID `json:"run_id"`
+	ObservedCancellation bool        `json:"observed_cancellation"`
+	ExpectedTaskID       pgtype.UUID `json:"expected_task_id"`
+	Consume              bool        `json:"consume"`
 }
 
 type UpdateAutopilotRunTerminalWithQuotaRow struct {
@@ -2702,6 +2803,7 @@ type UpdateAutopilotRunTerminalWithQuotaRow struct {
 	QuotaReservationID pgtype.UUID        `json:"quota_reservation_id"`
 	ReasonCode         pgtype.Text        `json:"reason_code"`
 	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
+	IssueCancellation  []byte             `json:"issue_cancellation"`
 }
 
 // Finalizes a run and its still-reserved quota slot in one statement. Runs
@@ -2719,6 +2821,8 @@ func (q *Queries) UpdateAutopilotRunTerminalWithQuota(ctx context.Context, arg U
 		arg.FailureReason,
 		arg.ReasonCode,
 		arg.RunID,
+		arg.ObservedCancellation,
+		arg.ExpectedTaskID,
 		arg.Consume,
 	)
 	var i UpdateAutopilotRunTerminalWithQuotaRow
@@ -2742,6 +2846,7 @@ func (q *Queries) UpdateAutopilotRunTerminalWithQuota(ctx context.Context, arg U
 		&i.QuotaReservationID,
 		&i.ReasonCode,
 		&i.IdempotencyKey,
+		&i.IssueCancellation,
 	)
 	return i, err
 }

@@ -1,5 +1,9 @@
 {
   "web": {
+    "fresh_rerun": "從頭執行",
+    "fresh_rerun_tooltip": "使用新的工作階段和工作目錄，不沿用上次執行的變更。",
+    "fresh_rerun_blocked": "專案存取遭拒，無法從頭執行。",
+    "fresh_rerun_unknown": "無法確認是否已開始新的執行。請先查看執行紀錄，再決定是否重試。",
     "open_in_desktop": "在桌面版開啟"
   },
   "desktop": {

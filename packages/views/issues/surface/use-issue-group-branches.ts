@@ -1,5 +1,6 @@
 "use client";
 
+import { useRowPlaceholders } from "./use-row-placeholders";
 import {
   useCallback,
   useEffect,
@@ -208,9 +209,7 @@ export function useIssueGroupBranches({
         : [],
     [activeCursorState.cursors, branchKeys, enabled],
   );
-  const headPlaceholderRef = useRef(
-    new Map<string, IssueTableRowsResponse>(),
-  );
+  const headPlaceholderRef = useRowPlaceholders<string>(wsId);
   const pageQueries = useMemo(
     () =>
       pageTargets.map(({ key, cursor }) => {
@@ -229,7 +228,7 @@ export function useIssueGroupBranches({
           enabled,
         };
       }),
-    [enabled, group, pageTargets, query, wsId],
+    [enabled, group, headPlaceholderRef, pageTargets, query, wsId],
   );
   const pageResults = useQueries({ queries: pageQueries }) as Array<
     UseQueryResult<IssueTableRowsResponse, Error>
@@ -243,6 +242,7 @@ export function useIssueGroupBranches({
         target?.cursor !== null ||
         !result?.data ||
         result.isPlaceholderData ||
+        result.isFetching ||
         result.isError
       ) {
         continue;
@@ -250,7 +250,7 @@ export function useIssueGroupBranches({
       next.set(target.key, result.data);
     }
     headPlaceholderRef.current = next;
-  }, [pageResults, pageTargets]);
+  }, [headPlaceholderRef, pageResults, pageTargets]);
 
   const primaryByBranch = useMemo(() => {
     const map = new Map<string, IssueTableGroupDescriptor>();

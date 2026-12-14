@@ -10,11 +10,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 const (
@@ -39,7 +43,7 @@ const (
 // ACL boundary, so protection comes from the current user's profile/workspace
 // ACL; the queue never carries an auth token on either platform.
 //
-// Version stays at 1 because the rejection fields are additive and older
+// Version stays at 1 because the new fields are additive and older
 // daemons ignore unknown JSON fields. A future incompatible version is left
 // untouched and reported on every replay pass; downgrading must never delete a
 // payload merely because the older binary cannot decode it.
@@ -48,6 +52,8 @@ type persistedTerminalTaskReport struct {
 	CreatedAt             time.Time `json:"created_at"`
 	Kind                  string    `json:"kind"`
 	TaskID                string    `json:"task_id"`
+	RuntimeID             string    `json:"runtime_id,omitempty"`
+	DispatchedAt          string    `json:"dispatched_at,omitempty"`
 	Output                string    `json:"output,omitempty"`
 	BranchName            string    `json:"branch_name,omitempty"`
 	ErrorMessage          string    `json:"error,omitempty"`
@@ -58,6 +64,8 @@ type persistedTerminalTaskReport struct {
 	NoToolCallsStarted    bool      `json:"no_tool_calls_started,omitempty"`
 	SessionRolloutMissing bool      `json:"session_rollout_missing,omitempty"`
 	RetiredSessionID      string    `json:"retired_session_id,omitempty"`
+
+	ExecutionRelease *protocol.TaskExecutionRelease `json:"execution_release,omitempty"`
 
 	PermanentRejectionCount   int        `json:"permanent_rejection_count,omitempty"`
 	FirstPermanentRejectionAt *time.Time `json:"first_permanent_rejection_at,omitempty"`
@@ -140,6 +148,8 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 		CreatedAt:             createdAt.UTC(),
 		Kind:                  kind,
 		TaskID:                report.taskID,
+		RuntimeID:             report.runtimeID,
+		DispatchedAt:          report.dispatchedAt,
 		Output:                report.output,
 		BranchName:            report.branchName,
 		ErrorMessage:          report.errorMessage,
@@ -148,6 +158,7 @@ func persistedTerminalReport(report terminalTaskReport, createdAt time.Time) (pe
 		DurableWorkDir:        report.durableWorkDir,
 		FailureReason:         report.failureReason,
 		NoToolCallsStarted:    report.noToolCallsStarted,
+		ExecutionRelease:      report.verifiedExecutionRelease(),
 		SessionRolloutMissing: report.sessionRolloutMissing,
 		RetiredSessionID:      report.retiredSessionID,
 	}, nil
@@ -172,6 +183,8 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 	return terminalTaskReport{
 		kind:                  kind,
 		taskID:                record.TaskID,
+		runtimeID:             record.RuntimeID,
+		dispatchedAt:          record.DispatchedAt,
 		output:                record.Output,
 		branchName:            record.BranchName,
 		errorMessage:          record.ErrorMessage,
@@ -180,6 +193,7 @@ func (record persistedTerminalTaskReport) terminalReport() (terminalTaskReport, 
 		durableWorkDir:        record.DurableWorkDir,
 		failureReason:         record.FailureReason,
 		noToolCallsStarted:    record.NoToolCallsStarted,
+		executionRelease:      record.ExecutionRelease,
 		sessionRolloutMissing: record.SessionRolloutMissing,
 		retiredSessionID:      record.RetiredSessionID,
 	}, nil
@@ -211,6 +225,28 @@ func ensureTerminalReportDir(dir string) error {
 	return nil
 }
 
+// Compare the transmitted values, including independently decoded release evidence.
+func sameTerminalReport(a, b terminalTaskReport) bool {
+	a.executionRelease = a.verifiedExecutionRelease()
+	b.executionRelease = b.verifiedExecutionRelease()
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	// A subprocess can return arbitrary bytes. JSON replaces each invalid
+	// byte with one replacement rune, including adjacent invalid bytes.
+	// Leave the task ID, claim and release evidence byte-exact.
+	normalize := func(r *terminalTaskReport) {
+		for _, field := range []*string{&r.output, &r.errorMessage, &r.branchName, &r.sessionID, &r.workDir, &r.durableWorkDir, &r.retiredSessionID} {
+			if !utf8.ValidString(*field) {
+				*field = string([]rune(*field))
+			}
+		}
+	}
+	normalize(&a)
+	normalize(&b)
+	return reflect.DeepEqual(a, b)
+}
+
 func (s *terminalReportStore) enqueue(report terminalTaskReport) error {
 	record, err := persistedTerminalReport(report, time.Now())
 	if err != nil {
@@ -232,7 +268,7 @@ func (s *terminalReportStore) enqueue(report terminalTaskReport) error {
 		if decodeErr != nil {
 			return fmt.Errorf("existing terminal report %s is invalid: %w", name, decodeErr)
 		}
-		if existingReport != report {
+		if !sameTerminalReport(existingReport, report) {
 			return fmt.Errorf("terminal report for task %s conflicts with the original pending payload", report.taskID)
 		}
 		return nil
@@ -387,7 +423,7 @@ func (s *terminalReportStore) recoverTempFiles(entries []os.DirEntry) error {
 				continue
 			}
 			existingReport, decodeErr := existing.terminalReport()
-			if decodeErr != nil || existingReport != report {
+			if decodeErr != nil || !sameTerminalReport(existingReport, report) {
 				errs = append(errs, fmt.Errorf("interrupted terminal report %s conflicts with existing payload", name))
 				continue
 			}
@@ -419,11 +455,38 @@ func (s *terminalReportStore) recoverTempFiles(entries []os.DirEntry) error {
 	return errors.Join(errs...)
 }
 
+// A replay snapshot can outlive its file. Under the store lock, verify that
+// the task ID still names the same claim and payload before changing it.
+func (s *terminalReportStore) matchingRecord(item pendingTerminalTaskReport) (persistedTerminalTaskReport, error) {
+	if item.fileName != terminalReportFileName(item.report.taskID) {
+		return persistedTerminalTaskReport{}, errors.New("terminal report does not match task id")
+	}
+	body, err := os.ReadFile(filepath.Join(s.dir, item.fileName))
+	if err != nil {
+		return persistedTerminalTaskReport{}, fmt.Errorf("read terminal report: %w", err)
+	}
+	record, err := decodePersistedTerminalReport(body)
+	if err != nil {
+		return persistedTerminalTaskReport{}, fmt.Errorf("decode terminal report: %w", err)
+	}
+	report, err := record.terminalReport()
+	if err != nil {
+		return persistedTerminalTaskReport{}, fmt.Errorf("validate terminal report: %w", err)
+	}
+	if !sameTerminalReport(report, item.report) {
+		return persistedTerminalTaskReport{}, errors.New("terminal report no longer matches queued payload")
+	}
+	return record, nil
+}
+
 func (s *terminalReportStore) acknowledge(item pendingTerminalTaskReport) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if item.fileName != terminalReportFileName(item.report.taskID) {
-		return errors.New("terminal report acknowledgement does not match task id")
+	if _, err := s.matchingRecord(item); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	}
 	path := filepath.Join(s.dir, item.fileName)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -465,20 +528,9 @@ func (s *terminalReportStore) recordPermanentRejection(item pendingTerminalTaskR
 		return false, err
 	}
 	path := filepath.Join(s.dir, item.fileName)
-	body, err := os.ReadFile(path)
+	record, err := s.matchingRecord(item)
 	if err != nil {
-		return false, fmt.Errorf("read rejected terminal report: %w", err)
-	}
-	record, err := decodePersistedTerminalReport(body)
-	if err != nil {
-		return false, fmt.Errorf("decode rejected terminal report: %w", err)
-	}
-	report, err := record.terminalReport()
-	if err != nil {
-		return false, fmt.Errorf("validate rejected terminal report: %w", err)
-	}
-	if item.fileName != terminalReportFileName(report.taskID) || report != item.report {
-		return false, errors.New("rejected terminal report no longer matches queued payload")
+		return false, err
 	}
 
 	now = now.UTC()
@@ -512,7 +564,7 @@ func (s *terminalReportStore) recordPermanentRejection(item pendingTerminalTaskR
 			return false, fmt.Errorf("existing failed terminal report is unreadable: %w", decodeErr)
 		}
 		existingReport, decodeErr := existing.terminalReport()
-		if decodeErr != nil || existingReport != report {
+		if decodeErr != nil || !sameTerminalReport(existingReport, item.report) {
 			return false, errors.New("failed terminal report conflicts with queued payload")
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -687,6 +739,8 @@ func (d *Daemon) handleTerminalReportDeliveryError(ctx context.Context, item pen
 		fallback := terminalTaskReport{
 			kind:                  terminalTaskReportFail,
 			taskID:                item.report.taskID,
+			runtimeID:             item.report.runtimeID,
+			dispatchedAt:          item.report.dispatchedAt,
 			errorMessage:          fmt.Sprintf("successful terminal result was rejected by the server with HTTP %d; the original completion is preserved in the daemon failed terminal-report queue", status),
 			branchName:            item.report.branchName,
 			sessionID:             item.report.sessionID,

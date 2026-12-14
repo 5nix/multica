@@ -67,6 +67,7 @@ const (
 	// work, so such a daemon keeps getting a fresh directory and the parent's
 	// stays untouched on disk.
 	DaemonCapabilityCheckoutKeepsWorkV1 = "checkout-keeps-work-v1"
+	DaemonCapabilityTaskScopedReposV1   = "task-scoped-repos-v1"
 	// DaemonCapabilityJoinedWakeupsV1 advertises that the daemon renders the
 	// claim's wakeup_joined field into the prompt. Only such a claim takes
 	// along the inputs of wakeup rules that waited for this run; for any other
@@ -255,8 +256,24 @@ type TaskUsageUpdatedPayload struct {
 	DocID         string `json:"doc_id,omitempty"`
 }
 
+// TaskExecutionRelease is optional evidence for a specific failed dispatch.
+// Omit it if the process tree or exclusive writer cannot be accounted for.
+type TaskExecutionRelease struct {
+	ProjectEditDigest string          `json:"project_edit_digest,omitempty"`
+	ProjectHandoff    *ProjectHandoff `json:"project_handoff,omitempty"`
+	// ScratchTaskID binds a released, non-reused working directory to its task.
+	ScratchTaskID  string `json:"scratch_task_id,omitempty"`
+	RuntimeID      string `json:"runtime_id"`
+	DispatchedAt   string `json:"dispatched_at"`
+	ProcessStopped bool   `json:"process_stopped"`
+	WriterReleased bool   `json:"writer_released"`
+}
+
 // TaskFailRequest reports the terminal failure of a daemon task.
 type TaskFailRequest struct {
+	// The claim generation fences a failure even when replay is unsafe.
+	RuntimeID      string `json:"runtime_id,omitempty"`
+	DispatchedAt   string `json:"dispatched_at,omitempty"`
 	Error          string `json:"error"`
 	SessionID      string `json:"session_id,omitempty"`
 	WorkDir        string `json:"work_dir,omitempty"`
@@ -269,7 +286,10 @@ type TaskFailRequest struct {
 	// A known unresumable session must also be retired for subsequent tasks.
 	RetiredSessionID string `json:"retired_session_id,omitempty"`
 	// Older daemons and incomplete transcripts leave this proof unset.
-	NoToolCallsStarted bool `json:"no_tool_calls_started,omitempty"`
+	// Project text reads and edits are mediated and verified against the pinned checkout.
+	// Any other tool activity must leave this false.
+	NoToolCallsStarted bool                  `json:"no_tool_calls_started,omitempty"`
+	ExecutionRelease   *TaskExecutionRelease `json:"execution_release,omitempty"`
 }
 
 // TaskCompletedPayload is sent from daemon to server when a task finishes.

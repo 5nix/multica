@@ -7,4 +7,4 @@ export {
   searchProjects,
   wipeLocalSearchIndex,
 } from "./instance";
-export { useLocalSearchIndexSync } from "./hooks";
+export { useLocalSearchIndexSync, useSearchAccessRevision } from "./hooks";

@@ -3,6 +3,8 @@ package handler
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 )
@@ -32,4 +34,16 @@ func (h *Handler) taskCancellationActor(
 		}
 	}
 	return actor
+}
+
+// A stop sent to a failed attempt can cancel a different task in its retry
+// chain. Attribute the activity to the row that actually changed.
+func (h *Handler) recordTaskCancellation(ctx context.Context, workspaceID pgtype.UUID, actorType, actorID string, result *service.CancelTaskResult) {
+	if !result.Changed || !result.Task.IssueID.Valid {
+		return
+	}
+	h.recordIssueActivity(ctx, workspaceID, result.Task.IssueID, actorType, actorID, "task_cancelled", map[string]string{
+		"task_id":  uuidToString(result.Task.ID),
+		"agent_id": uuidToString(result.Task.AgentID),
+	})
 }

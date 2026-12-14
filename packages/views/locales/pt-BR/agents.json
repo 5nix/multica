@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "Revisar modelo",
+      "privacy": "Apenas quem fez a solicitação pode ver os dados pessoais. A aprovação não ativa a execução isolada.",
+      "approved": "Aprovado",
+      "pending": "Não aprovado",
+      "unavailable": "Não é possível aprovar esta configuração.",
+      "approve": "Aprovar modelo",
+      "withdrawn": "Aprovação retirada",
+      "withdraw": "Retirar aprovação",
+      "conflict": "O modelo mudou. Carregue a versão mais recente antes de decidir.",
+      "failed": "Não foi possível verificar o estado do modelo. Carregue a versão mais recente."
+    }
+  },
   "page": {
     "title": "Agentes",
     "new_agent": "Novo agente",
@@ -157,6 +171,14 @@
     "id_copied_toast": "ID do agente copiado"
   },
   "inspector": {
+    "fallback_load_error": "Não foi possível carregar as configurações de execução.",
+    "fallback_save_error": "Não foi possível salvar as configurações de execução.",
+    "fallback_unavailable": "Ao salvar, as linhas ocultas que estão indisponíveis serão removidas ({{total}}).",
+    "fallback_conflict": "As configurações mudaram. Carregar a versão mais recente descartará o rascunho.",
+    "fallback_reload": "Carregar versão mais recente",
+    "fallback_add": "Adicionar alternativa",
+    "fallback_move": "Arraste a linha {{position}} ou mova-a com as setas para cima e para baixo",
+    "fallback_remove": "Remover linha {{position}}",
     "section_profile": "Perfil",
     "section_execution": "Execução",
     "qoder_execution_note": "Modelo, ferramentas e skills são definidos no agente no Qoder Cloud Agents.",
@@ -883,6 +905,14 @@
     "trigger_quick_create": "Criação rápida",
     "trigger_doc_comment": "De um comentário em documento",
     "trigger_direct": "Atribuição direta",
+    "trace_attempt": "Tentativa {{attempt}}",
+    "trace_row": "Linha {{row}}",
+    "trace_upgrade": "Atualize este runtime para restaurar as alterações do projeto",
+    "trace_waiting": "Aguardando um runtime disponível",
+    "trace_login_expired": "Sessão do provedor expirada",
+    "trace_transient": "Problema temporário no serviço",
+    "trace_hidden": "Detalhes do runtime ocultos",
+    "trace_deferred": "Nova tentativa agendada",
     "run_info": "Detalhes da execução",
     "details_runtime": "Runtime",
     "details_provider": "Provedor",

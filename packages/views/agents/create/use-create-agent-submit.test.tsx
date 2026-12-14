@@ -99,6 +99,27 @@ beforeEach(() => {
   mockCreateAgent.mockResolvedValue(CREATED_AGENT);
 });
 
+it("submits the primary and alternates in a single create call", async () => {
+  const alternate = { runtime_id: "runtime-2", model: "second", thinking_level: "" };
+  const { result } = renderHook(
+    () => useCreateAgentSubmit({
+      draft: { ...EMPTY_AGENT_DRAFT, name: "New", model: " first " },
+      runtimeId: "runtime-1",
+      fallbackAlternates: [alternate],
+      squadId: null,
+    }),
+    { wrapper: wrapper(new QueryClient()) },
+  );
+  await act(() => result.current.create());
+  expect(mockCreateAgent).toHaveBeenCalledTimes(1);
+  expect(mockCreateAgent).toHaveBeenCalledWith(expect.objectContaining({
+    fallback_rows: [
+      { runtime_id: "runtime-1", model: "first", thinking_level: "" },
+      alternate,
+    ],
+  }));
+});
+
 describe("useCreateAgentSubmit cache handoff", () => {
   it("hydrates list and detail before navigating without awaiting reconciliation", async () => {
     const queryClient = new QueryClient({

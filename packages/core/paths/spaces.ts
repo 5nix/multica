@@ -31,6 +31,7 @@ const SPACE_BY_SEGMENT: Record<string, AppSpaceId> = {
   inbox: "work",
   "my-issues": "work",
   issues: "work",
+  files: "work",
   projects: "work",
   views: "work",
   agents: "team",

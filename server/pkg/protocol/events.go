@@ -121,6 +121,10 @@ const (
 	// member list changed (MUL-8472).
 	EventProjectMembersChanged = "project:members_changed"
 
+	// Refresh only the affected member's workspace views. A removed member
+	// no longer receives project events and must not need the project ID.
+	EventProjectAccessChanged = "project:access_changed"
+
 	// Label events
 	EventLabelCreated       = "label:created"
 	EventLabelUpdated       = "label:updated"
@@ -179,6 +183,12 @@ const (
 	EventInvitationRevoked  = "invitation:revoked"
 
 	// Autopilot events
+	// Keep the autopilot prefix so existing clients refresh their lists.
+	// Member changes are private. A visibility switch affects the whole
+	// workspace. Neither signal carries resource or actor information.
+	EventAutopilotAccessChanged            = "autopilot:access_changed"
+	EventAutopilotProjectVisibilityChanged = "autopilot:project_visibility_changed"
+
 	EventAutopilotCreated  = "autopilot:created"
 	EventAutopilotUpdated  = "autopilot:updated"
 	EventAutopilotDeleted  = "autopilot:deleted"

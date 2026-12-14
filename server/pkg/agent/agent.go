@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // Backend is the unified interface for executing prompts via coding agents.
@@ -25,6 +27,10 @@ type Backend interface {
 
 // ExecOptions configures a single execution.
 type ExecOptions struct {
+	// These callbacks mediate ACP text access and plan updates in a pinned project checkout.
+	ReadProjectText   func(context.Context, string) ([]byte, error) `json:"-"`
+	WriteProjectText  func(context.Context, string, []byte) error   `json:"-"`
+	RecordProjectPlan func(protocol.ProjectPlan) bool               `json:"-"`
 	// SkillInvocation is set only for validated member-authored skill selections.
 	SkillInvocation *SkillInvocation
 	// EnableTaskSupplement installs provider hooks only for runs whose daemon/server
@@ -333,8 +339,13 @@ type Result struct {
 	SessionID  string
 	Usage      map[string]TokenUsage // keyed by model name
 	// NoToolCallsStarted is set only for a failed prompt whose complete native
-	// turn history was observed without a tool call. Missing evidence is false.
+	// turn history was observed without a tool call. Successful daemon-mediated
+	// project text reads and writes are the only filesystem exceptions.
 	NoToolCallsStarted bool
+	// ProcessTreeStopped requires both a reaped leader and a confirmed empty
+	// owned process group. On Unix it cannot cover descendants that leave
+	// that group, and is never proof of isolation or exclusive workspace use.
+	ProcessTreeStopped bool
 	// ResumeRejected is positive evidence that this run's requested resume
 	// was permanently refused — the transcript is gone, the session belongs to
 	// another provider account, OR the session still exists but its history

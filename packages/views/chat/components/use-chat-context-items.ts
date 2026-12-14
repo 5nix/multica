@@ -1,9 +1,10 @@
 "use client";
 
+import { useAuthStore } from "@multica/core/auth";
 import { issueStatusCategory } from "@multica/core/issues";
 import { useMemo } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { selectRecentContexts, useRecentContextStore, type RecentContextEntry } from "@multica/core/chat";
+import { selectRecentContexts, useRecentContextStore } from "@multica/core/chat";
 import { issueDetailOptions } from "@multica/core/issues/queries";
 import { projectDetailOptions } from "@multica/core/projects/queries";
 import type { Issue, Project } from "@multica/core/types";
@@ -46,26 +47,6 @@ function projectToMentionItem(project: Pick<Project, "id" | "title" | "descripti
   };
 }
 
-function recentEntryToMentionItem(entry: RecentContextEntry): MentionItem {
-  return {
-    id: entry.id,
-    label: entry.label ?? entry.id,
-    type: entry.type,
-    description: entry.subtitle,
-    status: entry.status,
-    projectStatus: entry.projectStatus,
-    icon: entry.icon,
-    group: "recent",
-  };
-}
-
-function hydrateRecentEntry(entry: RecentContextEntry, data: Issue | Project | undefined): MentionItem {
-  if (!data) return recentEntryToMentionItem(entry);
-  return entry.type === "issue"
-    ? issueToMentionItem(data as Issue, "recent")
-    : projectToMentionItem(data as Project, "recent");
-}
-
 export function parseCurrentContextRoute(pathname: string, searchParams: URLSearchParams): { type: "issue" | "project"; id: string } | null {
   const issueMatch = pathname.match(/^\/[^/]+\/issues\/([^/]+)$/);
   if (issueMatch?.[1]) return { type: "issue", id: decodeURIComponent(issueMatch[1]) };
@@ -83,7 +64,8 @@ export function parseCurrentContextRoute(pathname: string, searchParams: URLSear
 export function useChatContextItems(wsId: string): MentionItem[] {
   const { pathname, searchParams } = useNavigation();
   const currentRoute = parseCurrentContextRoute(pathname, searchParams);
-  const recentEntries = useRecentContextStore(selectRecentContexts(wsId));
+  const userId = useAuthStore((state) => state.user?.id);
+  const recentEntries = useRecentContextStore(selectRecentContexts(userId, wsId));
   const visibleRecentEntries = useMemo(
     () => recentEntries.slice(0, MAX_RECENT_MENTION_ITEMS),
     [recentEntries],
@@ -115,7 +97,13 @@ export function useChatContextItems(wsId: string): MentionItem[] {
 
     const hidden = new Set(currentItems.map(mentionKey));
     const recentItems = visibleRecentEntries
-      .map((entry, index) => hydrateRecentEntry(entry, recentQueries[index]?.data as Issue | Project | undefined))
+      .flatMap((entry, index) => {
+        const query = recentQueries[index];
+        if (!query?.isSuccess || !query.data) return [];
+        return entry.type === "issue"
+          ? issueToMentionItem(query.data as Issue, "recent")
+          : projectToMentionItem(query.data as Project, "recent");
+      })
       .filter((item) => !hidden.has(mentionKey(item)))
       .slice(0, MAX_RECENT_MENTION_ITEMS);
 

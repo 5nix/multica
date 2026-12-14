@@ -16,6 +16,9 @@ WITH
 batch AS MATERIALIZED (
     SELECT id FROM unnest($1::uuid[]) AS t(id)
 ),
+deleted_fallbacks AS (
+    DELETE FROM team_task_fallback WHERE task_id IN (SELECT id FROM batch)
+),
 deleted_task_usage AS (
     DELETE FROM task_usage WHERE task_id IN (SELECT id FROM batch)
 ),
@@ -144,6 +147,15 @@ func (q *Queries) DeleteWorkspaceAdministration(ctx context.Context, workspaceID
 }
 
 const deleteWorkspaceAgents = `-- name: DeleteWorkspaceAgents :exec
+WITH watches AS (
+    DELETE FROM team_personal_watch WHERE team_personal_watch.workspace_id = $1
+), reviews AS (
+    DELETE FROM team_template_review WHERE team_template_review.workspace_id = $1
+), routes AS (
+    DELETE FROM team_task_fallback WHERE team_task_fallback.workspace_id = $1
+), preferences AS (
+    DELETE FROM team_agent_fallback WHERE team_agent_fallback.workspace_id = $1
+)
 DELETE FROM agent WHERE agent.workspace_id = $1
 `
 
@@ -833,6 +845,12 @@ const deleteWorkspaceRuntimesAndProjects = `-- name: DeleteWorkspaceRuntimesAndP
 WITH
 deleted_runtimes AS (
     DELETE FROM agent_runtime WHERE agent_runtime.workspace_id = $1
+),
+deleted_quota_probes AS (
+    DELETE FROM team_quota_probe WHERE team_quota_probe.workspace_id = $1
+),
+deleted_team_login AS (
+    DELETE FROM team_runtime_login WHERE team_runtime_login.workspace_id = $1
 ),
 deleted_runtime_rate_limits AS (
     DELETE FROM runtime_rate_limit WHERE runtime_rate_limit.workspace_id = $1

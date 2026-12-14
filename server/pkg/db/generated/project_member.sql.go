@@ -656,6 +656,41 @@ func (q *Queries) ListProjectMembers(ctx context.Context, arg ListProjectMembers
 	return items, nil
 }
 
+const listQuickCreateAttachmentProjects = `-- name: ListQuickCreateAttachmentProjects :many
+SELECT id, project_id FROM quick_create_attachment_scope
+WHERE workspace_id = $1 AND id = ANY($2::uuid[])
+`
+
+type ListQuickCreateAttachmentProjectsParams struct {
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+	Ids         []pgtype.UUID `json:"ids"`
+}
+
+type ListQuickCreateAttachmentProjectsRow struct {
+	ID        pgtype.UUID `json:"id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+}
+
+func (q *Queries) ListQuickCreateAttachmentProjects(ctx context.Context, arg ListQuickCreateAttachmentProjectsParams) ([]ListQuickCreateAttachmentProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listQuickCreateAttachmentProjects, arg.WorkspaceID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListQuickCreateAttachmentProjectsRow{}
+	for rows.Next() {
+		var i ListQuickCreateAttachmentProjectsRow
+		if err := rows.Scan(&i.ID, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspaceProjectIDs = `-- name: ListWorkspaceProjectIDs :many
 SELECT id FROM project
 WHERE workspace_id = $1 AND id = ANY($2::uuid[])

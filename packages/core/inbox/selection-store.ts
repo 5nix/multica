@@ -68,6 +68,7 @@ export interface InboxTransition {
 const INBOX_TRANSITION_TTL_MS = 3_000;
 
 interface InboxSelectionState {
+  resetAccess: (wsId: string) => void;
   lastResolvedKeyByWorkspace: Record<string, string>;
   rememberResolvedKey: (wsId: string, key: string) => void;
   /**
@@ -146,6 +147,14 @@ const heldRowId = (wsId: string, list: string) => `${wsId}:${list}`;
 // Keep only the last resolved pointer per workspace, for this client run.
 // Notification data and its cache lifetime remain owned by TanStack Query.
 export const useInboxSelectionStore = create<InboxSelectionState>()((set, get) => ({
+  resetAccess: (wsId) =>
+    set((state) => {
+      const { [wsId]: _cleared, ...lastClearedByWorkspace } = state.lastClearedByWorkspace;
+      return {
+        heldRows: Object.fromEntries(Object.entries(state.heldRows).filter(([id]) => !id.startsWith(`${wsId}:`))),
+        lastClearedByWorkspace,
+      };
+    }),
   lastResolvedKeyByWorkspace: {},
   rememberResolvedKey: (wsId, key) =>
     set((state) => state.lastResolvedKeyByWorkspace[wsId] === key ? state : {

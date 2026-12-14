@@ -381,7 +381,8 @@ export const MentionList = forwardRef<MentionListRef, MentionListProps>(
     const { t } = useT("editor");
     const wsId = getCurrentWsId() ?? "";
     const { colorOf: statusColorOf, iconOf: statusIconOf } = useIssueStatuses(wsId);
-    const recentIssues = useRecentIssuesStore(selectRecentIssues(wsId || null));
+    const userId = useAuthStore((s) => s.user?.id);
+    const recentIssues = useRecentIssuesStore(selectRecentIssues(userId, wsId || null));
     const recentIssueIds = useMemo(
       () => new Set(recentIssues.map((entry) => entry.id)),
       [recentIssues],

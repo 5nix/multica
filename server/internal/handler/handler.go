@@ -47,6 +47,9 @@ import (
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
+	"github.com/multica-ai/multica/server/internal/teamfiles"
+	"github.com/multica-ai/multica/server/internal/teammanaged"
+	"github.com/multica-ai/multica/server/internal/teamquota"
 	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/internal/util/secretbox"
@@ -227,6 +230,11 @@ type RuntimeRecoveryNotifier interface {
 }
 
 type Handler struct {
+	TeamRepos              *TeamRepoAdapter
+	TeamFiles              *teamfiles.Service
+	TeamManaged            *teammanaged.Registry
+	personalRuns           *personalRuns
+	TeamQuota              *teamquota.Registry
 	InboxReads             *inboxread.Guard
 	InboxTrimmer           *inbox.Trimmer // nil leaves inboxes untrimmed
 	Queries                *db.Queries

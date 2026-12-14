@@ -338,6 +338,41 @@ function inboxCommands() {
 }
 
 describe("InboxPage", () => {
+  it.each([PHONE, DESKTOP])("keeps the clicked comment when a newer notification arrives at width %i", (width) => {
+    reset();
+    layout.width = width;
+    const old = item({ id: "n1", details: { comment_id: "c1" } });
+    listData.active = [old];
+    if (width === DESKTOP) searchParams = new URLSearchParams("issue=issue-1");
+    const { rerender } = render(<InboxPage />);
+    if (width === PHONE) {
+      fireEvent.click(screen.getByTestId("row"));
+      searchParams = new URLSearchParams("issue=issue-1");
+    }
+    expect(issueDetailProps.at(-1)?.highlightCommentId).toBe("c1");
+    const token = issueDetailProps.at(-1)?.highlightRequestToken;
+    const beforeUpdate = issueDetailProps.length;
+
+    listData.active = [
+      item({ id: "n2", read: false, created_at: "2026-06-15T08:01:00Z", details: { comment_id: "c2" } }),
+      old,
+    ];
+    rerender(<InboxPage />);
+    expect(screen.getByTestId("issue-detail")).toHaveTextContent("issue-1");
+    for (const props of issueDetailProps.slice(beforeUpdate)) {
+      expect(props).toMatchObject({ highlightCommentId: "c1", highlightRequestToken: token });
+    }
+
+    if (width === DESKTOP) {
+      act(() => useInboxSelectionStore.getState().requestLanding("issue-1"));
+    } else {
+      searchParams = new URLSearchParams();
+      rerender(<InboxPage />);
+      fireEvent.click(screen.getByText("n2"));
+    }
+    expect(issueDetailProps.at(-1)?.highlightCommentId).toBe("c2");
+  });
+
   it("chooses a fresh anchor after returning to the list and reopening the same issue", () => {
     reset();
     layout.width = PHONE;

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { advanceProjectAccessVersion } from "@multica/core/projects/access-version";
 import { setApiInstance } from "@multica/core/api";
 import type { ApiClient } from "@multica/core/api/client";
 import type {
@@ -151,6 +152,14 @@ describe("useIssueStatusBranches", () => {
     await waitFor(() => expect(result.current.issues).toHaveLength(2));
     expect(listIssueTableRows).toHaveBeenCalledTimes(2);
 
+    // A collapsed section has no observers during access refresh. Its
+    // previous first page must not be used while the next read is pending.
+    rerender({ statuses: [] });
+    queryClient.removeQueries({ queryKey: ["issues", "ws-1"] });
+    listIssueTableRows.mockImplementation(() => new Promise(() => {}));
+    act(() => advanceProjectAccessVersion("ws-1"));
+    rerender({ statuses: ["todo"] });
+    expect(result.current.issues).toEqual([]);
     queryClient.clear();
   });
 });

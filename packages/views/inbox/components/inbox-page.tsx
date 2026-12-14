@@ -16,6 +16,7 @@ import { useWorkspacePaths } from "@multica/core/paths";
 import { useModalStore } from "@multica/core/modals";
 import { useIssueDraftStore } from "@multica/core/issues/stores/draft-store";
 import { cachedIssueRouteRef } from "@multica/core/issues/canonical-id";
+import { projectAccessVersion } from "@multica/core/projects/access-version";
 import { useInboxSelectionStore, type LastInboxCleared } from "@multica/core/inbox/selection-store";
 import { inboxRowKey, nextInboxRow } from "@multica/core/inbox/open-row";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
@@ -375,11 +376,15 @@ export function InboxPage() {
   // the shell's progress bar covers the swap on both platforms.
   useReportNavigating(detailSwapping);
 
+  const resolvedAccess = useRef<{ wsId: string; key: string; version: number } | null>(null);
   // Keep recognition across page mounts and query-cache eviction. A remembered
   // selection that disappears stays in Inbox; an unknown shared link still
   // falls back to the issue page.
   useEffect(() => {
-    if (selected) useInboxSelectionStore.getState().rememberResolvedKey(wsId, selectedKey);
+    if (!selected) return;
+    const store = useInboxSelectionStore.getState();
+    resolvedAccess.current = { wsId, key: selectedKey, version: projectAccessVersion(wsId) };
+    store.rememberResolvedKey(wsId, selectedKey);
   }, [wsId, selected, selectedKey]);
 
   // Both the tab and the selection live in the URL, so every write carries
@@ -454,6 +459,10 @@ export function InboxPage() {
     const store = useInboxSelectionStore.getState();
     // An Inbox action that took the open row opens what comes next itself.
     if (store.leftRowKeyByWorkspace[wsId] === selectedKey) return;
+    // Keep only the route while access is missing. A later grant can
+    // resolve the same selection from freshly fetched rows.
+    const resolved = resolvedAccess.current;
+    if (resolved?.wsId === wsId && resolved.key === selectedKey && resolved.version !== projectAccessVersion(wsId)) return;
     if (store.lastResolvedKeyByWorkspace[wsId] === selectedKey) {
       setSelectedKey("");
       return;

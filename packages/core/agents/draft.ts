@@ -18,6 +18,8 @@ import {
 // without types/ having to import from agents/.
 export type { AgentPermissionScope };
 
+export const MAX_AGENT_FALLBACK_ROWS = 32;
+
 const QODER_PROVIDER = "qoder_cloud";
 
 /**
@@ -222,6 +224,8 @@ export function buildDuplicateDraft(
  * concurrency) — mirroring `multica agent copy`.
  */
 export function buildCreateAgentRequest(options: {
+  /** Additional rows only. The native fields determine the primary row. */
+  fallbackAlternates?: CreateAgentRequest["fallback_rows"];
   draft: AgentDraft;
   runtimeId: string;
   /** Provider of `runtimeId`; drafts outlive runtime switches, so fields the target runtime cannot run are dropped here. */
@@ -269,6 +273,24 @@ export function buildCreateAgentRequest(options: {
     skill_ids: [...draft.skillIds],
     template,
   };
+  const alternates = options.fallbackAlternates;
+  if (!qoder && alternates?.length) {
+    if (alternates.length >= MAX_AGENT_FALLBACK_ROWS) {
+      throw new RangeError("Too many fallback rows");
+    }
+    request.fallback_rows = [
+      {
+        runtime_id: request.runtime_id,
+        model: request.model ?? "",
+        thinking_level: request.thinking_level ?? "",
+      },
+      ...alternates.map(({ runtime_id, model, thinking_level }) => ({
+        runtime_id,
+        model: model.trim(),
+        thinking_level: thinking_level.trim(),
+      })),
+    ];
+  }
   if (duplicateSource) {
     if (!qoder && duplicateSource.custom_args.length > 0) {
       request.custom_args = duplicateSource.custom_args;

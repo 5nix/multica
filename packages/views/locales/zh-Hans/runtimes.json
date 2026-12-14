@@ -1,4 +1,20 @@
 {
+  "web": {
+    "team_quota": {
+      "title": "团队额度",
+      "general": "通用",
+      "remaining": "剩余 {{pct}}%",
+      "unknown": "未知",
+      "not_started": "未开始",
+      "usage": "近 30 天 Token 用量",
+      "initiator": "发起人",
+      "agent": "智能体",
+      "input": "输入",
+      "output": "输出",
+      "unattributed": "无法归因",
+      "unattended": "无人触发"
+    }
+  },
   "page": {
     "title": "运行时",
     "scope_mine": "我的",

@@ -1503,6 +1503,27 @@
     "toast_disconnect_failed": "La déconnexion a échoué",
     "bot_token_label": "Jeton du bot"
   },
+  "team_repos": {
+    "task_access": "Sélectionnez vos tâches gérées en cours pour leur donner un accès en lecture seule. La révocation ne concerne que les lectures futures.",
+    "personal": "Dépôts personnels",
+    "organization": "Dépôts de l’organisation",
+    "github": "Accès personnel à GitHub",
+    "disconnect_failed": "Impossible de déconnecter GitHub. Réessayez.",
+    "unconfirmed": "GitHub n’a pas confirmé la révocation. Vérifiez vos applications autorisées sur GitHub.",
+    "cancelled": "Autorisation GitHub annulée.",
+    "back": "Retour aux paramètres",
+    "all": "Tous les dépôts",
+    "search": "Rechercher des dépôts",
+    "include": "Inclut les dépôts actuels et futurs de ce compte.",
+    "restore": "Enregistrez pour rétablir les dépôts encore accessibles de votre sélection précédente.",
+    "expand": "Pour activer cette option, autorisez la GitHub App à accéder à tous les dépôts de ce compte.",
+    "configure": "Ouvrir les paramètres GitHub",
+    "return_confirm": "Enregistrez la modification sur GitHub, puis revenez ici pour vérifier l’accès et activer tous les dépôts.",
+    "verify_enable": "Vérifier et activer",
+    "failed": "Impossible de charger les droits d’accès aux dépôts.",
+    "retry": "Réessayer",
+    "changed": "Les droits ou la sélection ont changé. Vérifiez les paramètres et réessayez."
+  },
   "repositories": {
     "section_title": "Dépôts",
     "description": "Les agents peuvent utiliser ces dépôts pour travailler sur le code.",

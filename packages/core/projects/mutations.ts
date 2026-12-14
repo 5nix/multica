@@ -1,5 +1,6 @@
 import { onlineManager, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
+import { projectAccessVersion } from "./access-version";
 import { projectKeys } from "./queries";
 import { issueKeys } from "../issues/queries";
 import { autopilotKeys } from "../autopilots/queries";
@@ -16,7 +17,9 @@ export function useCreateProject() {
   return useMutation({
     mutationFn: (data: CreateProjectRequest) => api.createProject(data),
     onError: (err) => refreshFeaturesOnLockedError(qc, wsId, err),
-    onSuccess: (newProject) => {
+    onMutate: () => projectAccessVersion(wsId),
+    onSuccess: (newProject, _vars, version) => {
+      if (version !== projectAccessVersion(wsId)) return;
       qc.setQueryData<ListProjectsResponse>(projectKeys.list(wsId), (old) =>
         old && !old.projects.some((p) => p.id === newProject.id)
           ? { ...old, projects: [...old.projects, newProject], total: old.total + 1 }
@@ -45,11 +48,13 @@ export function useUpdateProject() {
       qc.setQueryData<Project>(projectKeys.detail(wsId, id), (old) =>
         old ? { ...old, ...data } : old,
       );
-      return { prevList, prevDetail, id };
+      return { prevList, prevDetail, id, accessVersion: projectAccessVersion(wsId) };
     },
     onError: (err, _vars, ctx) => {
-      if (ctx?.prevList) qc.setQueryData(projectKeys.list(wsId), ctx.prevList);
-      if (ctx?.prevDetail) qc.setQueryData(projectKeys.detail(wsId, ctx.id), ctx.prevDetail);
+      if (ctx?.accessVersion === projectAccessVersion(wsId)) {
+        if (ctx.prevList) qc.setQueryData(projectKeys.list(wsId), ctx.prevList);
+        if (ctx.prevDetail) qc.setQueryData(projectKeys.detail(wsId, ctx.id), ctx.prevDetail);
+      }
       refreshFeaturesOnLockedError(qc, wsId, err);
     },
     onSettled: (_data, _err, vars) => {
@@ -126,7 +131,10 @@ export function useArchiveProject() {
   const writeProject = useWriteProjectToCache();
   return useMutation({
     mutationFn: (id: string) => api.archiveProject(id),
-    onSuccess: ({ paused_autopilot_ids: _paused, ...project }) => writeProject(project),
+    onMutate: () => projectAccessVersion(wsId),
+    onSuccess: ({ paused_autopilot_ids: _paused, ...project }, _id, version) => {
+      if (version === projectAccessVersion(wsId)) writeProject(project);
+    },
     onSettled: (_data, _err, id) => {
       qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, id) });
       qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
@@ -142,7 +150,10 @@ export function useRestoreProject() {
   const writeProject = useWriteProjectToCache();
   return useMutation({
     mutationFn: (id: string) => api.restoreProject(id),
-    onSuccess: (project) => writeProject(project),
+    onMutate: () => projectAccessVersion(wsId),
+    onSuccess: (project, _id, version) => {
+      if (version === projectAccessVersion(wsId)) writeProject(project);
+    },
     onSettled: (_data, _err, id) => {
       qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, id) });
       qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });

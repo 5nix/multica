@@ -30,7 +30,7 @@ import { projectKeys } from "../projects/queries";
 import { projectResourceKeys } from "../projects/resource-queries";
 import { pinKeys } from "../pins/queries";
 import { autopilotKeys } from "../autopilots/queries";
-import { runtimeKeys } from "../runtimes/queries";
+import { runtimeKeys, teamQuotaOptions, teamQuotaUsageOptions } from "../runtimes/queries";
 import { labelKeys } from "../labels/queries";
 import { propertyKeys } from "../properties/queries";
 import { issueStatusKeys } from "../issue-statuses/queries";
@@ -78,7 +78,7 @@ import {
   markForCoalescedRefresh,
   onCoalescedRefreshFocusChange,
 } from "./coalesced-refresh";
-import { onInboxNew, onInboxInvalidate, onInboxIssueStatusChanged, onInboxIssueDeleted, onInboxSummaryInvalidate } from "../inbox/ws-updaters";
+import { onInboxNew, onInboxAccessChanged, onInboxInvalidate, onInboxIssueStatusChanged, onInboxIssueDeleted, onInboxSummaryInvalidate } from "../inbox/ws-updaters";
 import { noteInboxAutoArchive } from "../inbox/auto-archive";
 import {
   notificationPreferenceOptions,
@@ -114,6 +114,7 @@ import type {
   IssueTableFacetsRequest,
   IssueTableQuerySpec,
   MemberAddedPayload,
+  MemberUpdatedPayload,
   WorkspaceDeletedPayload,
   WorkspaceUpdatedPayload,
   MemberRemovedPayload,
@@ -715,29 +716,61 @@ export function createChatReplyNotifier(
   };
 }
 
+function refreshProjectAccess(qc: QueryClient, wsId: string): void {
+  // Invalidation alone reuses an unfinished first load, which may predate
+  // the membership change. Keep mounted data while checking access again.
+  for (const queryKey of [projectKeys.all(wsId), issueKeys.all(wsId)]) {
+    void qc.cancelQueries({ queryKey, predicate: (query) => query.state.data === undefined || !query.isActive() });
+    // Inactive queries won't refetch. A later route can seed its detail
+    // from a list or either issue reference. Don't restore initialData.
+    for (const query of qc.getQueryCache().findAll({ queryKey, type: "inactive" })) {
+      if (query.state.data !== undefined) {
+        query.setState({ data: undefined, dataUpdatedAt: 0, status: "pending", error: null });
+      }
+    }
+    void qc.invalidateQueries({ queryKey });
+  }
+  void qc.invalidateQueries({ queryKey: issueWorkflowKeys.all(wsId) });
+  void qc.invalidateQueries({ queryKey: issueViewKeys.all(wsId) });
+  void qc.invalidateQueries({ queryKey: subscribedIssueKeys.all(wsId) });
+  void refreshIssueUnread(qc, wsId);
+  void onInboxAccessChanged(qc, wsId);
+}
+
+function refreshAutopilotAccess(qc: QueryClient, wsId: string): void {
+  const queryKey = autopilotKeys.all(wsId);
+  void qc.cancelQueries({ queryKey, predicate: (query) => query.state.data === undefined });
+  void qc.invalidateQueries({ queryKey });
+  // Inactive queries (including disabled tab titles) won't refetch on
+  // invalidation. Don't surface their old payloads on the next mount.
+  void qc.resetQueries({
+    queryKey,
+    predicate: (query) => !query.isActive() && query.queryKey[2] !== "cron-preview" && query.queryKey[2] !== "usage",
+  });
+}
+
 /**
  * Invalidates workspace and account caches. Used after reconnect and when a
  * new WSClient instance is detected (workspace switch) to recover events
  * missed while disconnected.
  */
-function invalidateWorkspaceScopedQueries(qc: QueryClient): void {
+function invalidateWorkspaceScopedQueries(qc: QueryClient, userId?: string): void {
   const wsId = getCurrentWsId();
   if (wsId) {
-    qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
-    void refreshIssueUnread(qc, wsId);
-    qc.invalidateQueries({ queryKey: subscribedIssueKeys.all(wsId) });
-    // Through the inbox's own entry point, not a plain invalidate: a reconnect
-    // can land during the list's first load, and a plain invalidate would be
-    // answered by the request already on the wire (see refreshInboxQuery).
-    void onInboxInvalidate(qc, wsId);
+    refreshProjectAccess(qc, wsId);
+    refreshAutopilotAccess(qc, wsId);
     qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.members(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.squads(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.skills(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.invitations(wsId) });
-    qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
+    if (userId) {
+      // Don't let a first load started before disconnect answer the refresh.
+      // Usage is separate from runtime liveness to avoid polling on daemon events.
+      void qc.cancelQueries({ queryKey: teamQuotaOptions(wsId, userId).queryKey, exact: true });
+      void qc.resetQueries({ queryKey: teamQuotaUsageOptions(wsId, userId).queryKey, exact: true });
+    }
     qc.invalidateQueries({ queryKey: runtimeKeys.all(wsId) });
-    qc.invalidateQueries({ queryKey: autopilotKeys.all(wsId) });
     // Every open tab reconnects, and these two stay mounted for the whole
     // workspace session. A hidden page only marks them; both refetch on window
     // focus once it is shown, and neither refetches on `online` while hidden.
@@ -756,8 +789,6 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient): void {
     // 5-minute staleTime — long enough to offer a status the server already
     // archived, or to keep painting its old name.
     qc.invalidateQueries({ queryKey: issueStatusKeys.all(wsId) });
-    qc.invalidateQueries({ queryKey: issueWorkflowKeys.all(wsId) });
-    qc.invalidateQueries({ queryKey: issueViewKeys.all(wsId) });
     qc.invalidateQueries({ queryKey: issueViewPrefKeys.all(wsId) });
     qc.invalidateQueries({ queryKey: docKeys.all(wsId) });
   }
@@ -768,12 +799,9 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient): void {
   // with no browser focus or online event to trigger the fallback refetch.
   qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
   // Per-issue caches are keyed without wsId, so the issueKeys.all(wsId)
-  // prefix above does not reach them. They rely entirely on WS events for
-  // freshness (staleTime: Infinity), so events missed while disconnected
-  // left them stale until a full reload — the inbox showed an agent's new
-  // comment while the issue timeline didn't (#3953). Inactive caches only
-  // get marked stale here and refetch on next mount; the one mounted issue
-  // refetches immediately, same as its own useWSReconnect already does.
+  // prefix above does not reach them (#3953). Invalidation alone reuses
+  // unfinished first reads, which can still contain pre-disconnect comments.
+  void qc.cancelQueries({ queryKey: issueKeys.timelineAll(), predicate: (q) => q.state.data === undefined || !q.isActive() });
   qc.invalidateQueries({ queryKey: issueKeys.timelineAll() });
   qc.invalidateQueries({ queryKey: issueKeys.subscribersAll() });
   qc.invalidateQueries({ queryKey: issueKeys.usageAll() });
@@ -1344,6 +1372,20 @@ export function useRealtimeSync(
 
     const unsubAny = ws.onAny((msg) => {
       if (specificEvents.has(msg.type)) return;
+      if (msg.type === "autopilot:access_changed") {
+        const wsId = getCurrentWsId();
+        if (wsId) refreshAutopilotAccess(qc, wsId);
+        return;
+      }
+      if (msg.type === "project:access_changed" || msg.type === "autopilot:project_visibility_changed") {
+        const wsId = getCurrentWsId();
+        if (wsId) {
+          refreshProjectAccess(qc, wsId);
+          if (msg.type === "autopilot:project_visibility_changed") refreshAutopilotAccess(qc, wsId);
+        }
+        void onInboxSummaryInvalidate(qc);
+        return;
+      }
       const prefix = msg.type.split(":")[0] ?? "";
       if (prefix === "task") {
         const payload = msg.payload as { task_id?: unknown; agent_id?: unknown; issue_id?: unknown; doc_id?: unknown; chat_session_id?: unknown; issue_revision?: unknown };
@@ -1669,6 +1711,18 @@ export function useRealtimeSync(
         refetchType: "none",
       });
     };
+    // The view patches a loaded timeline in place. First reads and separate
+    // historical threads have no such patch, so replace their stale snapshots.
+    const refreshChangedDiscussion = (issueId: string) => {
+      const queryKey = issueKeys.timeline(issueId);
+      void qc.cancelQueries({ queryKey, predicate: (q) => q.state.data === undefined || !q.isActive() });
+      invalidateTimeline(issueId);
+      void qc.refetchQueries({
+        queryKey,
+        type: "active",
+        predicate: (q) => q.state.data === undefined || q.queryKey.length > queryKey.length || q.state.fetchStatus === "fetching",
+      });
+    };
     // The issue attachment list is the complete file inventory, labelled with
     // each file's comment. Only comment writes bind, rebind or delete comment
     // files; activity, reactions and resolutions leave it as it is.
@@ -1736,7 +1790,7 @@ export function useRealtimeSync(
       const payload = p as CommentUpdatedPayload;
       const { comment, issue_revision } = payload;
       if (!comment?.issue_id) return;
-      invalidateTimeline(comment.issue_id);
+      refreshChangedDiscussion(comment.issue_id);
       invalidateCommentFiles(comment.issue_id);
       const wsId = getCurrentWsId();
       if (wsId) {
@@ -1754,7 +1808,7 @@ export function useRealtimeSync(
       const payload = p as CommentDeletedPayload;
       const { issue_id, issue_revision } = payload;
       if (!issue_id) return;
-      invalidateTimeline(issue_id);
+      refreshChangedDiscussion(issue_id);
       invalidateCommentFiles(issue_id);
       const wsId = getCurrentWsId();
       if (wsId) {
@@ -1770,12 +1824,12 @@ export function useRealtimeSync(
 
     const unsubCommentResolved = ws.on("comment:resolved", (p) => {
       const { comment } = p as CommentResolvedPayload;
-      if (comment?.issue_id) invalidateTimeline(comment.issue_id);
+      if (comment?.issue_id) refreshChangedDiscussion(comment.issue_id);
     });
 
     const unsubCommentUnresolved = ws.on("comment:unresolved", (p) => {
       const { comment } = p as CommentUnresolvedPayload;
-      if (comment?.issue_id) invalidateTimeline(comment.issue_id);
+      if (comment?.issue_id) refreshChangedDiscussion(comment.issue_id);
     });
 
     const unsubActivityCreated = ws.on("activity:created", (p) => {
@@ -1885,6 +1939,16 @@ export function useRealtimeSync(
         logger.warn("current workspace deleted, switching");
         onToast?.("This workspace was deleted", "info");
         relocateAfterWorkspaceLoss(workspace_id);
+      }
+    });
+
+    const unsubMemberUpdated = ws.on("member:updated", (p) => {
+      const member = (p as MemberUpdatedPayload | null)?.member;
+      const userId = authStore.getState().user?.id;
+      const wsId = getCurrentWsId();
+      if (wsId && userId && member?.user_id === userId && member.workspace_id === wsId) {
+        // Drop the previous role's summary while the server rechecks usage access.
+        void qc.resetQueries({ queryKey: teamQuotaOptions(wsId, userId).queryKey, exact: true });
       }
     });
 
@@ -2430,6 +2494,7 @@ export function useRealtimeSync(
       unsubSubscriberRemoved();
       unsubWsUpdated();
       unsubWsDeleted();
+      unsubMemberUpdated();
       unsubMemberRemoved();
       unsubMemberAdded();
       unsubInvitationCreated();
@@ -2473,14 +2538,14 @@ export function useRealtimeSync(
     const unsub = client.onReconnect(async () => {
       logger.info("reconnected, refetching all data");
       try {
-        invalidateWorkspaceScopedQueries(qc);
+        invalidateWorkspaceScopedQueries(qc, authStore.getState().user?.id);
       } catch (e) {
         logger.error("reconnect refetch failed", e);
       }
     });
 
     return unsub;
-  }, [client, qc]);
+  }, [authStore, client, qc]);
 
   // New WSClient instance (workspace switch) -> invalidate workspace-scoped
   // queries to recover events missed while the previous instance was torn down.
@@ -2497,6 +2562,6 @@ export function useRealtimeSync(
     wsInstanceRef.current = client;
 
     logger.info("new WSClient instance detected, invalidating workspace queries");
-    invalidateWorkspaceScopedQueries(qc);
-  }, [client, qc]);
+    invalidateWorkspaceScopedQueries(qc, authStore.getState().user?.id);
+  }, [authStore, client, qc]);
 }

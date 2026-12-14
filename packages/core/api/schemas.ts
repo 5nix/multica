@@ -3198,8 +3198,8 @@ export const EMPTY_LIST_WEBHOOK_DELIVERIES_RESPONSE: ListWebhookDeliveriesRespon
 
 // Autopilot list schema. Enums (`status`, `execution_mode`, `trigger_kinds`,
 // `last_run_status`) stay `z.string()` so future server-side values degrade
-// to a generic UI fallback. The three derived fields (trigger_kinds /
-// next_run_at / last_run_status) are list-endpoint-only and absent on older
+// to a generic UI fallback. The derived fields (trigger_kinds /
+// next_run_at / last_run_status / last_run_reason_code) are absent on older
 // servers — optional by contract, the list renders "—" without them.
 
 const AutopilotListItemSchema = z.object({
@@ -3223,6 +3223,7 @@ const AutopilotListItemSchema = z.object({
   trigger_kinds: z.array(z.string()).optional(),
   next_run_at: z.string().nullable().optional(),
   last_run_status: z.string().nullable().optional(),
+  last_run_reason_code: z.string().nullish().catch(undefined),
   // Per-caller write capability; absent on older servers (treated as unknown).
   can_write: z.boolean().optional(),
   // Narrower per-caller access-management capability (detail endpoint only).

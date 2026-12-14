@@ -105,6 +105,12 @@ const (
 	// but the squad's handoff guard (round or daily limit) sent it to the squad
 	// leader instead. The leader's run covers the comment.
 	ReasonHandedToLeader ReasonCode = "handed_to_leader"
+	// ReasonMemberCancelled records an explicit stop of a run-only task.
+	ReasonMemberCancelled ReasonCode = "member_cancelled"
+	// ReasonIssueCancelled records a cancellation of the linked issue,
+	// independent of whether its execution was stopped.
+	ReasonIssueCancelled ReasonCode = "issue_cancelled"
+
 	// ReasonInternalError: an unexpected server error prevented a clean decision.
 	ReasonInternalError ReasonCode = "internal_error"
 )

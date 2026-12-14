@@ -32,6 +32,7 @@ import { deriveGitHubSettings, githubInstallationsOptions, type AgentGitIdentity
 import { cn } from "@multica/ui/lib/utils";
 import { api } from "@multica/core/api";
 import type { Workspace } from "@multica/core/types";
+import { TeamRepositoriesSection } from "./team-repositories-section";
 import { useT } from "../../i18n";
 import {
   SettingsCard,
@@ -389,6 +390,8 @@ export function CodeTab() {
       </SettingsSection>
 
       <RepositoriesSection connection={githubConnection} />
+
+      {isManager ? <TeamRepositoriesSection source="organization" /> : null}
 
       <SettingsSection
         title={t(($) => $.code.pr_linking_title)}

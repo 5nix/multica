@@ -2,6 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useTeamFilesAvailable } from "../../files/use-team-files-available";
+import { Folder } from "@multica/ui/icons";
 import { useAuthStore } from "@multica/core/auth";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { isIssueUuid } from "@multica/core/issues/canonical-id";
@@ -19,7 +21,7 @@ import { inboxTabFromParam } from "../../inbox/components/inbox-view";
 import { IssueContextMenuProvider } from "../../issues/actions";
 import { useIssueViewActions } from "../../issue-views/use-view-actions";
 import { useT } from "../../i18n";
-import { PanelBody, PanelHeader, isPathWithin } from "../panel-nav";
+import { PanelBody, PanelHeader, PanelLink, PanelList, isPathWithin } from "../panel-nav";
 import { INBOX_LIST, InboxSection, useInboxSectionRows } from "./inbox-section";
 import { PinnedSection, usePanelPins } from "./pinned-section";
 import { useKeptActiveItem } from "./sidebar-tree";
@@ -98,6 +100,7 @@ export function WorkPanel() {
   const { pathname, searchParams, openInNewTab } = useNavigation();
   const wsId = useCurrentWorkspace()?.id;
   const userId = useAuthStore((s) => s.user?.id);
+  const showFiles = useTeamFilesAvailable(wsId);
   const viewActions = useIssueViewActions();
 
   const { data: projects = EMPTY_PROJECTS } = useQuery({
@@ -242,6 +245,16 @@ export function WorkPanel() {
               rows={inboxRows}
               pathname={pathname}
             />
+          )}
+          {wsId && showFiles && (
+            <PanelList>
+              <PanelLink
+                href={p.files()}
+                icon={<Folder />}
+                label={t(($) => $.nav.files)}
+                active={pathname === p.files()}
+              />
+            </PanelList>
           )}
           {wsId && <AutoArchivePromptDialog wsId={wsId} active={!!inboxOpenKey} />}
 

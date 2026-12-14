@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { ListProjectsResponse, Project } from "../types";
+import { onInboxAccessChanged } from "../inbox/ws-updaters";
 import { projectKeys } from "./queries";
 import { useRecentContextStore } from "../chat/recent-context-store";
 import { setApiInstance } from "../api";
@@ -95,7 +96,7 @@ describe("useDeleteProject", () => {
       store.getState().setViewMode("list");
       useRecentContextStore
         .getState()
-        .recordVisit("ws-1", { type: "project", id: "p1" });
+        .recordVisit("user-a", "ws-1", { type: "project", id: "p1" });
       deleteProject.mockRejectedValue(error);
       const { result } = renderHook(() => useDeleteProject(), {
         wrapper: createWrapper(qc),
@@ -359,6 +360,28 @@ describe("useUpdateProject", () => {
   afterEach(() => {
     qc.clear();
     vi.restoreAllMocks();
+  });
+
+  it("keeps the newly visible project list when a previous edit fails", async () => {
+    const pending = Promise.withResolvers<void>();
+    updateProject.mockReturnValue(pending.promise);
+    const { result } = renderHook(() => useUpdateProject(), { wrapper: createWrapper(qc) });
+    const list = projectKeys.list("ws-1");
+    const detail = projectKeys.detail("ws-1", "p1");
+    const project = { id: "p1", title: "Private" };
+    qc.setQueryData(list, { projects: [project], total: 1 });
+    qc.setQueryData(detail, project);
+    await act(async () => {
+      const write = result.current.mutateAsync({ id: project.id, title: "Draft" });
+      await waitFor(() => expect(updateProject).toHaveBeenCalledOnce());
+      await onInboxAccessChanged(qc, "ws-1");
+      qc.removeQueries({ queryKey: detail });
+      qc.setQueryData(list, { projects: [], total: 0 });
+      pending.reject(new Error("Denied"));
+      await expect(write).rejects.toThrow("Denied");
+    });
+    expect(qc.getQueryData(list)).toEqual({ projects: [], total: 0 });
+    expect(qc.getQueryData(detail)).toBeUndefined();
   });
 
   it("invalidates the issue table windows when the status changes", async () => {

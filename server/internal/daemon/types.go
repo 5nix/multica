@@ -80,6 +80,17 @@ type ProjectWorkflowData struct {
 // Task represents a claimed task from the server.
 // Agent data (name, skills) is populated by the claim endpoint.
 type Task struct {
+	// Local only. The resolved custom command can change independently of the server profile.
+	projectLaunch string
+
+	// Directory support alone does not grant permission to create files.
+	ProjectDirectoriesSupported bool `json:"project_directories_supported,omitempty"`
+	ProjectPlanSupported        bool `json:"project_plan_supported,omitempty"`
+
+	ProjectCreateSupported    bool                     `json:"project_create_supported,omitempty"`
+	ProjectHandoffDigest      string                   `json:"project_handoff_digest,omitempty"`
+	ProjectHandoff            *protocol.ProjectHandoff `json:"project_handoff,omitempty"`
+	ExecutionReleaseSupported bool                     `json:"execution_release_supported,omitempty"`
 	// StartClaimSupported gates retries when talking to older servers.
 	StartClaimSupported  bool                   `json:"start_claim_supported,omitempty"`
 	DispatchedAt         string                 `json:"dispatched_at,omitempty"`
@@ -388,7 +399,8 @@ type TaskResult struct {
 	DurableWorkDir     string `json:"durable_work_dir,omitempty"`
 	EnvRoot            string `json:"-"` // env root dir for writing GC metadata (not sent to server)
 	FailureReason      string `json:"-"` // classifier forwarded to FailTask on the blocked path; empty falls back to 'agent_error'
-	NoToolCallsStarted bool   `json:"-"` // positive evidence from the original prompt
+	executionRelease   *protocol.TaskExecutionRelease
+	NoToolCallsStarted bool `json:"-"` // positive evidence from the original prompt
 	// SessionRolloutMissing is set when the daemon withheld this task's Codex
 	// session because its rollout was not in the store (MUL-5305). Forwarded to
 	// the terminal report so the server clears the resume pointer and flags the

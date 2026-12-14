@@ -199,6 +199,7 @@ func (h *Handler) JoinPrivateProject(w http.ResponseWriter, r *http.Request) {
 	)...)
 
 	h.publishProjectMembersChanged(project, owner.UserID)
+	h.refreshAddedProjectMembers(inserted)
 	h.notifyProjectOwnerJoined(ctx, project, owner.UserID, existing)
 	writeJSON(w, http.StatusOK, projectToResponse(project))
 }

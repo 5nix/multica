@@ -416,6 +416,7 @@ type AutopilotRun struct {
 	QuotaReservationID pgtype.UUID        `json:"quota_reservation_id"`
 	ReasonCode         pgtype.Text        `json:"reason_code"`
 	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
+	IssueCancellation  []byte             `json:"-"`
 }
 
 type AutopilotSubscriber struct {
@@ -808,6 +809,7 @@ type Comment struct {
 	PinnedByID         pgtype.UUID        `json:"pinned_by_id"`
 	ActorSource        pgtype.Text        `json:"actor_source"`
 	ActorSourceLabel   pgtype.Text        `json:"actor_source_label"`
+	ContentEditedAt    pgtype.Timestamptz `json:"content_edited_at"`
 }
 
 type CommentIdempotencyReceipt struct {
@@ -2001,6 +2003,12 @@ type QuickAction struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
+type QuickCreateAttachmentScope struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	ProjectID   pgtype.UUID `json:"project_id"`
+}
+
 type RemoteAppConnection struct {
 	ID            pgtype.UUID        `json:"id"`
 	AppSlug       string             `json:"app_slug"`
@@ -2309,6 +2317,69 @@ type TaskUsageHourlyRollupState struct {
 	LastRunFinishedAt pgtype.Timestamptz `json:"last_run_finished_at"`
 	LastRunRows       int64              `json:"last_run_rows"`
 	LastError         pgtype.Text        `json:"last_error"`
+}
+
+type TeamAgentFallback struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	AgentID     pgtype.UUID `json:"agent_id"`
+	Version     int64       `json:"version"`
+	Rows        []byte      `json:"rows"`
+}
+
+type TeamPersonalWatch struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	ResourceID  pgtype.UUID `json:"resource_id"`
+	Kind        string      `json:"kind"`
+	SubjectID   pgtype.UUID `json:"subject_id"`
+	Stamp       pgtype.UUID `json:"stamp"`
+}
+
+type TeamQuotaProbe struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	RuntimeID   pgtype.UUID `json:"runtime_id"`
+	OwnerID     pgtype.UUID `json:"owner_id"`
+	Generation  int64       `json:"generation"`
+	BindingHash []byte      `json:"binding_hash"`
+	Samples     []byte      `json:"samples"`
+}
+
+type TeamRuntimeLogin struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	RuntimeID   pgtype.UUID        `json:"runtime_id"`
+	OwnerID     pgtype.UUID        `json:"owner_id"`
+	Provider    string             `json:"provider"`
+	Generation  int64              `json:"generation"`
+	ObservedAt  pgtype.Timestamptz `json:"observed_at"`
+	Expired     bool               `json:"expired"`
+}
+
+type TeamTaskFallback struct {
+	TaskID              pgtype.UUID        `json:"task_id"`
+	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
+	AgentID             pgtype.UUID        `json:"agent_id"`
+	OwnerID             pgtype.UUID        `json:"owner_id"`
+	RootTaskID          pgtype.UUID        `json:"root_task_id"`
+	Version             int64              `json:"version"`
+	Candidates          []byte             `json:"candidates"`
+	RowIndex            int32              `json:"row_index"`
+	Retries             int32              `json:"retries"`
+	Waiting             bool               `json:"waiting"`
+	Reason              string             `json:"reason"`
+	ReleaseRuntimeID    pgtype.UUID        `json:"release_runtime_id"`
+	ReleaseDispatchedAt pgtype.Timestamptz `json:"release_dispatched_at"`
+	QuotaWait           []byte             `json:"quota_wait"`
+	ReleaseProject      []byte             `json:"release_project"`
+	ProjectHandoff      []byte             `json:"project_handoff"`
+	InvocationRevoked   bool               `json:"invocation_revoked"`
+}
+
+type TeamTemplateReview struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+	Version     int64              `json:"version"`
+	ReviewedBy  pgtype.UUID        `json:"reviewed_by"`
+	ReviewedAt  pgtype.Timestamptz `json:"reviewed_at"`
+	Fingerprint string             `json:"fingerprint"`
 }
 
 type ThemeStoreDownload struct {

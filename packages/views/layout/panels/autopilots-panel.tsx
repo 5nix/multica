@@ -10,6 +10,7 @@ import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import type { Autopilot } from "@multica/core/types";
 import { useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
+import { runCancellationReason } from "../../autopilots/components/run-status";
 import { AUTOPILOT_TEMPLATES } from "../../autopilots/components/autopilot-templates";
 import {
   isWakeupsTab,
@@ -37,13 +38,13 @@ const TRIGGER_ICONS: Record<string, typeof Zap> = {
 };
 
 /** Last run failed on an autopilot that is still meant to run. */
-function isAutopilotFailing(autopilot: Autopilot): boolean {
+function hasFailedRun(autopilot: Autopilot): boolean {
   return autopilot.status === "active" && autopilot.last_run_status === "failed";
 }
 
 function hasDescription(autopilot: Autopilot): boolean {
   return (
-    isAutopilotFailing(autopilot) ||
+    hasFailedRun(autopilot) ||
     autopilot.status === "paused" ||
     (autopilot.trigger_kinds?.length ?? 0) > 0
   );
@@ -51,7 +52,11 @@ function hasDescription(autopilot: Autopilot): boolean {
 
 function AutopilotDescription({ autopilot }: { autopilot: Autopilot }) {
   const { t } = useT("autopilots");
-  if (isAutopilotFailing(autopilot)) {
+  const { t: tAgents } = useT("agents");
+  if (hasFailedRun(autopilot)) {
+    if (runCancellationReason(autopilot.last_run_status, autopilot.last_run_reason_code)) {
+      return <>{tAgents(($) => $.transcript.status_cancelled)}</>;
+    }
     return <span className="text-destructive">{t(($) => $.run_status.failed)}</span>;
   }
   if (autopilot.status === "paused") return <>{t(($) => $.status.paused)}</>;

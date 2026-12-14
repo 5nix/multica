@@ -412,6 +412,13 @@ const deleteIssue = `-- name: DeleteIssue :exec
 WITH target AS (
     SELECT issue.id FROM issue WHERE issue.id = $1 AND issue.workspace_id = $2
 ),
+detached_chat_attachments AS (
+    UPDATE attachment AS a SET issue_id = NULL, comment_id = NULL
+    WHERE a.workspace_id = $2
+      AND (a.chat_session_id IS NOT NULL OR a.chat_message_id IS NOT NULL OR a.task_id IS NOT NULL)
+      AND (a.issue_id IN (SELECT target.id FROM target)
+           OR a.comment_id IN (SELECT c.id FROM comment c WHERE c.issue_id IN (SELECT target.id FROM target)))
+),
 cleared_wakeup_receipts AS (
  DELETE FROM issue_wakeup_receipt WHERE wakeup_id IN (SELECT id FROM issue_wakeup WHERE issue_id IN (SELECT target.id FROM target))
 ),
@@ -487,6 +494,7 @@ type DeleteIssueParams struct {
 // when a caller passes a foreign issue_id with its own workspace_id (the issue
 // itself is correctly untouched, but the links are already gone) — the exact
 // cross-tenant leak the #1661 guard above exists to prevent.
+// Legacy mixed bindings must survive deletion of either cascading parent.
 // task_context_receipt has no FK; the issue's tasks go by the legacy cascade,
 // so their receipts are swept here by the issue_id copied onto each row.
 func (q *Queries) DeleteIssue(ctx context.Context, arg DeleteIssueParams) error {

@@ -1,4 +1,18 @@
 {
+  "web": {
+    "template": {
+      "review": "Revisar plantilla",
+      "privacy": "Solo quien hace la solicitud puede ver los datos personales. La aprobación no activa la ejecución aislada.",
+      "approved": "Aprobada",
+      "pending": "Sin aprobar",
+      "unavailable": "No se puede aprobar esta configuración.",
+      "approve": "Aprobar plantilla",
+      "withdrawn": "Aprobación retirada",
+      "withdraw": "Retirar aprobación",
+      "conflict": "La plantilla cambió. Carga la última versión antes de decidir.",
+      "failed": "No se pudo verificar el estado de la plantilla. Carga la última versión."
+    }
+  },
   "page": {
     "title": "Agentes",
     "new_agent": "Nuevo agente",
@@ -157,6 +171,14 @@
     "id_copied_toast": "ID del agente copiado"
   },
   "inspector": {
+    "fallback_load_error": "No se pudo cargar la configuración de ejecución.",
+    "fallback_save_error": "No se pudo guardar la configuración de ejecución.",
+    "fallback_unavailable": "Al guardar se eliminarán las filas ocultas que ya no están disponibles ({{total}}).",
+    "fallback_conflict": "La configuración cambió. Al cargar la última versión se descartará el borrador.",
+    "fallback_reload": "Cargar última versión",
+    "fallback_add": "Añadir alternativa",
+    "fallback_move": "Arrastra la fila {{position}} o muévela con las flechas arriba y abajo",
+    "fallback_remove": "Eliminar fila {{position}}",
     "section_profile": "Perfil",
     "section_execution": "Ejecución",
     "section_access": "Acceso",
@@ -858,6 +880,14 @@
     "trigger_quick_create": "Creación rápida",
     "trigger_doc_comment": "Desde un comentario de documento",
     "trigger_direct": "Asignación directa",
+    "trace_attempt": "Intento {{attempt}}",
+    "trace_row": "Fila {{row}}",
+    "trace_upgrade": "Actualiza este runtime para restaurar los cambios del proyecto",
+    "trace_waiting": "Esperando un runtime disponible",
+    "trace_login_expired": "Sesión del proveedor caducada",
+    "trace_transient": "Problema temporal del servicio",
+    "trace_hidden": "Detalles del runtime ocultos",
+    "trace_deferred": "Reintento programado",
     "run_info": "Detalles de la ejecución",
     "details_runtime": "Runtime",
     "details_provider": "Proveedor",

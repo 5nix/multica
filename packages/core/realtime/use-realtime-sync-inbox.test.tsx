@@ -32,8 +32,54 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("refreshes an inactive Inbox after inbox:new then issue:updated (MUL-7286)", async () => {
+function mountInboxSync(getRows: () => InboxItem[]) {
   const qc = createQueryClient();
+  const listInbox = vi.fn(async () => getRows());
+  setApiInstance({
+    listInbox,
+    getInboxUnreadSummary: async () => [
+      {
+        workspace_id: "ws-1",
+        count: deduplicateInboxItems(getRows()).filter((item) => !item.read).length,
+      },
+    ],
+  } as unknown as ApiClient);
+
+  const handlers: Record<string, (payload: unknown) => void> = {};
+  const ws = {
+    on: (event: string, handler: (payload: unknown) => void) => {
+      handlers[event] = handler;
+      return () => {
+        delete handlers[event];
+      };
+    },
+    onAny: () => () => {},
+    onReconnect: vi.fn(() => () => {}),
+  } as unknown as WSClient;
+  const stores = {
+    authStore: { getState: () => ({ user: { id: "u1" } }) },
+  } as unknown as RealtimeSyncStores;
+  function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+  }
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+  const shell = renderHook(
+    () => {
+      useRealtimeSync(ws, stores);
+      return useInboxUnreadCount("ws-1");
+    },
+    { wrapper: Wrapper },
+  );
+  const mountInbox = () =>
+    renderHook(() => useQuery(inboxListOptions("ws-1")), { wrapper: Wrapper });
+  const reconnect = () => act(() => {
+    for (const [cb] of vi.mocked(ws.onReconnect).mock.calls) cb();
+  });
+  return { qc, handlers, listInbox, shell, mountInbox, reconnect };
+}
+
+it("refreshes an inactive Inbox after inbox:new then issue:updated (MUL-7286)", async () => {
   const oldItem: InboxItem = {
     id: "n1",
     workspace_id: "ws-1",
@@ -53,45 +99,7 @@ it("refreshes an inactive Inbox after inbox:new then issue:updated (MUL-7286)", 
     details: null,
   };
   let rows = [oldItem];
-  const listInbox = vi.fn(async () => rows);
-  setApiInstance({
-    listInbox,
-    getInboxUnreadSummary: async () => [
-      {
-        workspace_id: "ws-1",
-        count: deduplicateInboxItems(rows).filter((item) => !item.read).length,
-      },
-    ],
-  } as unknown as ApiClient);
-
-  const handlers: Record<string, (payload: unknown) => void> = {};
-  const ws = {
-    on: (event: string, handler: (payload: unknown) => void) => {
-      handlers[event] = handler;
-      return () => {
-        delete handlers[event];
-      };
-    },
-    onAny: () => () => {},
-    onReconnect: () => () => {},
-  } as unknown as WSClient;
-  const stores = {
-    authStore: { getState: () => ({ user: { id: "u1" } }) },
-  } as unknown as RealtimeSyncStores;
-  function Wrapper({ children }: { children: ReactNode }) {
-    return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
-  }
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-
-  const shell = renderHook(
-    () => {
-      useRealtimeSync(ws, stores);
-      return useInboxUnreadCount("ws-1");
-    },
-    { wrapper: Wrapper },
-  );
-  const mountInbox = () =>
-    renderHook(() => useQuery(inboxListOptions("ws-1")), { wrapper: Wrapper });
+  const { qc, handlers, listInbox, shell, mountInbox } = mountInboxSync(() => rows);
   let page = mountInbox();
   try {
     await waitFor(() => expect(page.result.current.data).toEqual([oldItem]));
@@ -132,3 +140,58 @@ it("refreshes an inactive Inbox after inbox:new then issue:updated (MUL-7286)", 
     qc.clear();
   }
 });
+
+it.each([true, false])(
+  "recovers an issue-less wait notification and its read state on reconnect (mounted %s)",
+  async (mounted) => {
+    let rows: InboxItem[] = [];
+    const { qc, listInbox, shell, mountInbox, reconnect } = mountInboxSync(() => rows);
+    let page = mountInbox();
+    try {
+      await waitFor(() => expect(page.result.current.data).toEqual([]));
+      if (!mounted) page.unmount();
+      const notice: InboxItem = {
+        id: "wait-1",
+        workspace_id: "ws-1",
+        recipient_type: "member",
+        recipient_id: "u1",
+        actor_type: "system",
+        actor_id: null,
+        type: "app_action_result",
+        severity: "info",
+        issue_id: null,
+        issue_status: null,
+        title: "Task waiting for an available runtime",
+        body: "The task will resume automatically when a runtime becomes available.",
+        read: false,
+        archived: false,
+        created_at: "2026-09-11T00:01:00Z",
+        details: { task_id: "task-1" },
+      };
+
+      // The socket missed both the new item and a later read on another device.
+      rows = [notice];
+      await reconnect();
+      await waitFor(() => expect(shell.result.current).toBe(1));
+      if (!mounted) {
+        expect(listInbox).toHaveBeenCalledTimes(1);
+        expect(qc.getQueryState(inboxKeys.list("ws-1"))?.isInvalidated).toBe(true);
+        page = mountInbox();
+      }
+      await waitFor(() => expect(page.result.current.data).toEqual([notice]));
+      rows = [{ ...notice, read: true }];
+      await reconnect();
+      await waitFor(() => expect(shell.result.current).toBe(0));
+      await waitFor(() => expect(page.result.current.data).toEqual(rows));
+      await reconnect();
+      await waitFor(() => expect(listInbox).toHaveBeenCalledTimes(4));
+      await waitFor(() => expect(qc.isFetching({ queryKey: ["inbox"] })).toBe(0));
+      expect(page.result.current.data).toEqual(rows);
+      expect(shell.result.current).toBe(0);
+    } finally {
+      page.unmount();
+      shell.unmount();
+      qc.clear();
+    }
+  },
+);

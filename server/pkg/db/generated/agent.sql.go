@@ -1508,24 +1508,102 @@ func (q *Queries) CancelQueuedIssueTaskForReassign(ctx context.Context, arg Canc
 }
 
 const cancelSupersededDeferredRetriesForRuntimes = `-- name: CancelSupersededDeferredRetriesForRuntimes :many
-UPDATE agent_task_queue r
-SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
-    cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL
-WHERE r.runtime_id = ANY($1::uuid[])
-  AND r.status = 'deferred'
-  AND r.issue_id IS NOT NULL
-  AND r.retry_of_task_id IS NOT NULL
-  AND COALESCE(r.context->>'channel_issue_media_pending', '') <> 'true'
-  AND EXISTS (
-    SELECT 1 FROM agent_task_queue successor
-    WHERE successor.issue_id = r.issue_id
-      AND successor.agent_id = r.agent_id
-      AND successor.comment_thread_id IS NOT DISTINCT FROM r.comment_thread_id
-      AND successor.id <> r.id
-      AND successor.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
-  )
-RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, workflow_step, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, first_dispatched_at
+WITH cancelled AS (
+    UPDATE agent_task_queue r
+    SET status = 'cancelled', completed_at = now(), prepare_lease_expires_at = NULL,
+        cancelled_by_type = 'system', cancelled_by_id = NULL, cancelled_by_name = NULL
+    WHERE r.runtime_id = ANY($1::uuid[])
+      AND r.status = 'deferred'
+      AND r.issue_id IS NOT NULL
+      AND r.retry_of_task_id IS NOT NULL
+      AND COALESCE(r.context->>'channel_issue_media_pending', '') <> 'true'
+      AND EXISTS (
+        SELECT 1 FROM agent_task_queue successor
+        WHERE successor.issue_id = r.issue_id
+          AND successor.agent_id = r.agent_id
+          AND successor.comment_thread_id IS NOT DISTINCT FROM r.comment_thread_id
+          AND successor.id <> r.id
+          AND successor.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
+      )
+    RETURNING r.id, r.agent_id, r.issue_id, r.status, r.priority, r.dispatched_at, r.started_at, r.completed_at, r.result, r.error, r.created_at, r.context, r.runtime_id, r.session_id, r.work_dir, r.trigger_comment_id, r.chat_session_id, r.autopilot_run_id, r.attempt, r.max_attempts, r.parent_task_id, r.failure_reason, r.trigger_summary, r.force_fresh_session, r.is_leader_task, r.wait_reason, r.initiator_user_id, r.handoff_note, r.prepare_lease_expires_at, r.squad_id, r.runtime_mcp_overlay, r.escalation_for_task_id, r.fire_at, r.originator_user_id, r.runtime_connected_apps, r.coalesced_comment_ids, r.delivered_comment_ids, r.chat_input_task_id, r.chat_finalize_deferred_at, r.originator_source, r.delegated_from_task_id, r.retry_of_task_id, r.rerun_of_task_id, r.rule_version_id, r.trigger_evidence_kind, r.trigger_evidence_ref_id, r.accountable_user_id, r.session_rollout_missing, r.retired_session_id, r.quick_actions_disabled, r.regenerate_quick_actions_for, r.branch_name, r.durable_work_dir, r.channel_context_revision, r.comment_thread_id, r.cancelled_by_type, r.cancelled_by_id, r.cancelled_by_name, r.issue_snapshot, r.workflow_step, r.usage_squad_id, r.doc_id, r.doc_thread_id, r.doc_comment_id, r.transcript_purged_at, r.transcript_purged_by, r.first_dispatched_at
+), cleared AS (
+    UPDATE team_task_fallback f SET project_handoff = NULL, release_project = NULL
+    FROM cancelled c
+    WHERE f.task_id = c.id AND f.agent_id = c.agent_id
+      AND (f.project_handoff IS NOT NULL OR f.release_project IS NOT NULL)
+)
+SELECT id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, workflow_step, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, first_dispatched_at FROM cancelled
 `
+
+type CancelSupersededDeferredRetriesForRuntimesRow struct {
+	ID                        pgtype.UUID        `json:"id"`
+	AgentID                   pgtype.UUID        `json:"agent_id"`
+	IssueID                   pgtype.UUID        `json:"issue_id"`
+	Status                    string             `json:"status"`
+	Priority                  int32              `json:"priority"`
+	DispatchedAt              pgtype.Timestamptz `json:"dispatched_at"`
+	StartedAt                 pgtype.Timestamptz `json:"started_at"`
+	CompletedAt               pgtype.Timestamptz `json:"completed_at"`
+	Result                    []byte             `json:"result"`
+	Error                     pgtype.Text        `json:"error"`
+	CreatedAt                 pgtype.Timestamptz `json:"created_at"`
+	Context                   []byte             `json:"context"`
+	RuntimeID                 pgtype.UUID        `json:"runtime_id"`
+	SessionID                 pgtype.Text        `json:"session_id"`
+	WorkDir                   pgtype.Text        `json:"work_dir"`
+	TriggerCommentID          pgtype.UUID        `json:"trigger_comment_id"`
+	ChatSessionID             pgtype.UUID        `json:"chat_session_id"`
+	AutopilotRunID            pgtype.UUID        `json:"autopilot_run_id"`
+	Attempt                   int32              `json:"attempt"`
+	MaxAttempts               int32              `json:"max_attempts"`
+	ParentTaskID              pgtype.UUID        `json:"parent_task_id"`
+	FailureReason             pgtype.Text        `json:"failure_reason"`
+	TriggerSummary            pgtype.Text        `json:"trigger_summary"`
+	ForceFreshSession         bool               `json:"force_fresh_session"`
+	IsLeaderTask              bool               `json:"is_leader_task"`
+	WaitReason                pgtype.Text        `json:"wait_reason"`
+	InitiatorUserID           pgtype.UUID        `json:"initiator_user_id"`
+	HandoffNote               pgtype.Text        `json:"handoff_note"`
+	PrepareLeaseExpiresAt     pgtype.Timestamptz `json:"prepare_lease_expires_at"`
+	SquadID                   pgtype.UUID        `json:"squad_id"`
+	RuntimeMcpOverlay         []byte             `json:"runtime_mcp_overlay"`
+	EscalationForTaskID       pgtype.UUID        `json:"escalation_for_task_id"`
+	FireAt                    pgtype.Timestamptz `json:"fire_at"`
+	OriginatorUserID          pgtype.UUID        `json:"originator_user_id"`
+	RuntimeConnectedApps      []byte             `json:"runtime_connected_apps"`
+	CoalescedCommentIds       []pgtype.UUID      `json:"coalesced_comment_ids"`
+	DeliveredCommentIds       []pgtype.UUID      `json:"delivered_comment_ids"`
+	ChatInputTaskID           pgtype.UUID        `json:"chat_input_task_id"`
+	ChatFinalizeDeferredAt    pgtype.Timestamptz `json:"chat_finalize_deferred_at"`
+	OriginatorSource          pgtype.Text        `json:"originator_source"`
+	DelegatedFromTaskID       pgtype.UUID        `json:"delegated_from_task_id"`
+	RetryOfTaskID             pgtype.UUID        `json:"retry_of_task_id"`
+	RerunOfTaskID             pgtype.UUID        `json:"rerun_of_task_id"`
+	RuleVersionID             pgtype.UUID        `json:"rule_version_id"`
+	TriggerEvidenceKind       pgtype.Text        `json:"trigger_evidence_kind"`
+	TriggerEvidenceRefID      pgtype.UUID        `json:"trigger_evidence_ref_id"`
+	AccountableUserID         pgtype.UUID        `json:"accountable_user_id"`
+	SessionRolloutMissing     bool               `json:"session_rollout_missing"`
+	RetiredSessionID          pgtype.Text        `json:"retired_session_id"`
+	QuickActionsDisabled      bool               `json:"quick_actions_disabled"`
+	RegenerateQuickActionsFor pgtype.UUID        `json:"regenerate_quick_actions_for"`
+	BranchName                pgtype.Text        `json:"branch_name"`
+	DurableWorkDir            pgtype.Text        `json:"durable_work_dir"`
+	ChannelContextRevision    pgtype.Int8        `json:"channel_context_revision"`
+	CommentThreadID           pgtype.UUID        `json:"comment_thread_id"`
+	CancelledByType           pgtype.Text        `json:"cancelled_by_type"`
+	CancelledByID             pgtype.UUID        `json:"cancelled_by_id"`
+	CancelledByName           pgtype.Text        `json:"cancelled_by_name"`
+	IssueSnapshot             []byte             `json:"issue_snapshot"`
+	WorkflowStep              pgtype.Text        `json:"workflow_step"`
+	UsageSquadID              pgtype.UUID        `json:"usage_squad_id"`
+	DocID                     pgtype.UUID        `json:"doc_id"`
+	DocThreadID               pgtype.UUID        `json:"doc_thread_id"`
+	DocCommentID              pgtype.UUID        `json:"doc_comment_id"`
+	TranscriptPurgedAt        pgtype.Timestamptz `json:"transcript_purged_at"`
+	TranscriptPurgedBy        pgtype.UUID        `json:"transcript_purged_by"`
+	FirstDispatchedAt         pgtype.Timestamptz `json:"first_dispatched_at"`
+}
 
 // Cancels deferred auto-retry rows that a newer active task has already
 // superseded, so one rerun click still means exactly one more run.
@@ -1549,15 +1627,17 @@ RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, c
 // 'running' and 'waiting_local_directory' count as superseding: the duplicate
 // fires precisely when the rerun has STARTED, which is when the row would
 // otherwise no longer look blocked.
-func (q *Queries) CancelSupersededDeferredRetriesForRuntimes(ctx context.Context, runtimeIds []pgtype.UUID) ([]AgentTaskQueue, error) {
+// Clear project data in the same statement as cancellation. The idle
+// claim path must not open a separate transaction for each poll.
+func (q *Queries) CancelSupersededDeferredRetriesForRuntimes(ctx context.Context, runtimeIds []pgtype.UUID) ([]CancelSupersededDeferredRetriesForRuntimesRow, error) {
 	rows, err := q.db.Query(ctx, cancelSupersededDeferredRetriesForRuntimes, runtimeIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AgentTaskQueue{}
+	items := []CancelSupersededDeferredRetriesForRuntimesRow{}
 	for rows.Next() {
-		var i AgentTaskQueue
+		var i CancelSupersededDeferredRetriesForRuntimesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.AgentID,
@@ -1655,7 +1735,9 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN $4::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             -- Queued private-runtime rows are claimable so the handler can
             -- settle an owner mismatch through the existing FailTask path
             -- before daemon delivery. Public runtimes remain shareable across
@@ -1675,7 +1757,7 @@ WHERE id = (
                 atq.issue_id IS NOT NULL
                 AND active.issue_id = atq.issue_id
                 AND (
-                  NOT $4::boolean
+                  NOT $5::boolean
                   OR active.comment_thread_id IS NOT DISTINCT FROM atq.comment_thread_id
                 )
               )
@@ -1693,6 +1775,21 @@ WHERE id = (
               )
             )
       )
+      -- A later turn may target a different runtime. Apply the same FIFO
+      -- order across runtimes. Keep a released project turn at the head
+      -- during backoff so later input cannot resume its old workdir.
+      AND (atq.chat_session_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM agent_task_queue prior
+          WHERE prior.chat_session_id = atq.chat_session_id
+            AND prior.agent_id = atq.agent_id
+            AND (prior.status = 'queued' OR (
+                 prior.status = 'deferred' AND prior.retry_of_task_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM team_task_fallback h
+                             WHERE h.task_id = prior.id AND h.project_handoff IS NOT NULL)))
+            AND (prior.context ? 'team_fallback' OR atq.context ? 'team_fallback')
+            AND (prior.priority > atq.priority OR
+                 (prior.priority = atq.priority AND (prior.created_at, prior.id) < (atq.created_at, atq.id)))
+      ))
     ORDER BY atq.priority DESC, atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -1704,6 +1801,7 @@ type ClaimAgentTaskParams struct {
 	PrepareLeaseSecs       float64     `json:"prepare_lease_secs"`
 	AgentID                pgtype.UUID `json:"agent_id"`
 	RuntimeID              pgtype.UUID `json:"runtime_id"`
+	EnableTeamFallback     bool        `json:"enable_team_fallback"`
 	AllowThreadConcurrency bool        `json:"allow_thread_concurrency"`
 }
 
@@ -1729,6 +1827,7 @@ func (q *Queries) ClaimAgentTask(ctx context.Context, arg ClaimAgentTaskParams) 
 		arg.PrepareLeaseSecs,
 		arg.AgentID,
 		arg.RuntimeID,
+		arg.EnableTeamFallback,
 		arg.AllowThreadConcurrency,
 	)
 	var i AgentTaskQueue
@@ -3106,7 +3205,7 @@ INSERT INTO agent_task_queue (
     squad_id, usage_squad_id, originator_user_id, accountable_user_id, runtime_mcp_overlay, runtime_connected_apps,
     originator_source, delegated_from_task_id, rule_version_id,
     trigger_evidence_kind, trigger_evidence_ref_id, retry_of_task_id,
-    chat_input_task_id, fire_at,
+    chat_input_task_id, fire_at, initiator_user_id,
     channel_context_revision, handoff_note, workflow_step, id
 )
 SELECT
@@ -3131,6 +3230,7 @@ SELECT
     p.originator_source, p.delegated_from_task_id, p.rule_version_id,
     p.trigger_evidence_kind, p.trigger_evidence_ref_id, p.id,
     p.chat_input_task_id, $2,
+    CASE WHEN p.chat_session_id IS NOT NULL AND p.context ? 'team_fallback' THEN p.initiator_user_id END,
     p.channel_context_revision,
     -- Carried for a wakeup's prompt and a workflow handoff's brief (MUL-7420);
     -- rows from before workflow_step existed may hold a retired assignment note.
@@ -3142,6 +3242,19 @@ SELECT
 FROM agent_task_queue p
 LEFT JOIN agent a ON a.id = p.agent_id
 WHERE p.id = $1
+  -- The owner can revoke access while retry planning waits for the agent lock.
+  AND NOT EXISTS (
+      SELECT 1 FROM team_task_fallback f
+      WHERE f.task_id = p.id AND f.agent_id = p.agent_id AND f.invocation_revoked
+  )
+  -- A queued follow-up reads this whole discussion. After the enqueue
+  -- lock, yield to it instead of dispatching the same discussion twice.
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_task_queue newer
+      WHERE p.context ? 'team_fallback' AND p.doc_id IS NOT NULL
+        AND newer.doc_id = p.doc_id AND newer.doc_thread_id = p.doc_thread_id
+        AND newer.agent_id = p.agent_id AND newer.status = 'queued'
+  )
   AND lock_task_owner_rows(p.agent_id, p.issue_id, COALESCE(a.runtime_id, p.runtime_id))
 ON CONFLICT (issue_id, agent_id, (COALESCE(comment_thread_id, '00000000-0000-0000-0000-000000000000'::uuid))) WHERE status IN ('queued', 'dispatched')
        OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
@@ -3398,6 +3511,7 @@ const expireStaleQueuedTasks = `-- name: ExpireStaleQueuedTasks :many
 WITH victims AS (
     SELECT id FROM agent_task_queue
     WHERE status = 'queued' AND context->>'wakeup_id' IS NULL
+      AND NOT COALESCE(context ? 'team_fallback', false)
       AND created_at < now() - make_interval(secs => $1::double precision)
       AND (
           runtime_id IS NULL
@@ -4848,7 +4962,8 @@ WITH retired_sessions AS (
       )
 ), latest_per_session AS (
     SELECT DISTINCT ON (t.session_id)
-        t.session_id, t.work_dir, t.runtime_id, t.status, t.failure_reason,
+        t.id, t.session_id, t.work_dir, t.runtime_id, t.status, t.failure_reason,
+        COALESCE(t.context ? 'team_fallback', false)::boolean AS routed,
         -- Counts in the adapter summary are not upstream HTTP statuses.
         -- Keep this pattern aligned with taskfailure.WithoutCodebuddyProtocolSummary.
         regexp_replace(COALESCE(t.error, ''), '^\[codebuddy protocol: exit_code=-?[0-9]+ stdout_bytes=[0-9]+ stderr_bytes=[0-9]+ event_count=[0-9]+ invalid_event_count=[0-9]+ assistant_event_count=[0-9]+ tool_use_count=[0-9]+ saw_result=(true|false) result_is_error=(true|false) result_bytes=[0-9]+ last_assistant_bytes=[0-9]+ scanner_error=(true|false)\]$', '', 'gn') AS error,
@@ -4862,13 +4977,22 @@ WITH retired_sessions AS (
       AND t.status IN ('completed', 'failed', 'cancelled')
     ORDER BY t.session_id, COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) DESC
 )
-SELECT session_id, work_dir, runtime_id, status, started_at, issue_snapshot FROM latest_per_session
+SELECT id, session_id, work_dir, runtime_id, status, started_at, issue_snapshot, routed FROM latest_per_session
 WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
   AND session_id NOT IN (SELECT session_id FROM active_sessions)
   AND (
     status IN ('completed', 'cancelled')
     OR (
       status = 'failed'
+      -- A routed retry takes ownership of the work. Even if the successor
+      -- is later cancelled, a new issue turn must not reopen the released
+      -- attempt's session and its stale local checkout.
+      AND (NOT routed OR NOT EXISTS (
+          SELECT 1 FROM agent_task_queue successor
+          WHERE successor.issue_id = $2 AND successor.agent_id = $1
+            AND successor.retry_of_task_id = latest_per_session.id
+            AND successor.context ? 'team_fallback'
+      ))
       AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew')
       -- Older daemons also labeled an explicit provider filter api_invalid_request.
       -- Only override the generic 400 guard; independent history failures still apply.
@@ -4921,12 +5045,14 @@ type GetLastTaskSessionParams struct {
 }
 
 type GetLastTaskSessionRow struct {
+	ID            pgtype.UUID        `json:"id"`
 	SessionID     pgtype.Text        `json:"session_id"`
 	WorkDir       pgtype.Text        `json:"work_dir"`
 	RuntimeID     pgtype.UUID        `json:"runtime_id"`
 	Status        string             `json:"status"`
 	StartedAt     pgtype.Timestamptz `json:"started_at"`
 	IssueSnapshot []byte             `json:"issue_snapshot"`
+	Routed        bool               `json:"routed"`
 }
 
 // Find resume context for an agent/issue from completed, failed, or cancelled
@@ -4962,12 +5088,14 @@ func (q *Queries) GetLastTaskSession(ctx context.Context, arg GetLastTaskSession
 	)
 	var i GetLastTaskSessionRow
 	err := row.Scan(
+		&i.ID,
 		&i.SessionID,
 		&i.WorkDir,
 		&i.RuntimeID,
 		&i.Status,
 		&i.StartedAt,
 		&i.IssueSnapshot,
+		&i.Routed,
 	)
 	return i, err
 }
@@ -5293,71 +5421,41 @@ func (q *Queries) HasPendingTaskForIssueAndAgent(ctx context.Context, arg HasPen
 	return has_pending, err
 }
 
-const hasPendingTaskForIssueAndAgentExcludingTriggerCommentInThread = `-- name: HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThread :one
-SELECT count(*) > 0 AS has_pending FROM agent_task_queue
-WHERE context->>'wakeup_id' IS NULL AND issue_id = $1
-  AND agent_id = $2
-  AND (
-    status IN ('queued', 'dispatched')
-    OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
-  )
-  AND trigger_comment_id IS DISTINCT FROM $3::uuid
-  AND (
-    COALESCE($4::text, '') = ''
-    OR context->>'head_sha' = $4::text
-  )
-  AND comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id($5::uuid)
+const hasPendingTaskForIssueAndAgentInThread = `-- name: HasPendingTaskForIssueAndAgentInThread :one
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue t
+    WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = $1 AND t.agent_id = $2
+      AND (
+          t.status IN ('queued', 'dispatched')
+          OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
+          OR ($3::boolean AND t.status = 'deferred' AND t.retry_of_task_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM team_task_fallback f WHERE f.task_id = t.id
+                          AND f.agent_id = t.agent_id AND f.project_handoff IS NOT NULL))
+      )
+      AND ($4::uuid IS NULL
+           OR t.trigger_comment_id IS DISTINCT FROM $4::uuid)
+      AND (COALESCE($5::text, '') = '' OR t.context->>'head_sha' = $5::text)
+      AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id($6::uuid)
+) AS has_pending
 `
 
-type HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThreadParams struct {
+type HasPendingTaskForIssueAndAgentInThreadParams struct {
 	IssueID                 pgtype.UUID `json:"issue_id"`
 	AgentID                 pgtype.UUID `json:"agent_id"`
+	IncludeProjectRetry     bool        `json:"include_project_retry"`
 	ExcludeTriggerCommentID pgtype.UUID `json:"exclude_trigger_comment_id"`
 	HeadSha                 pgtype.Text `json:"head_sha"`
 	ThreadCommentID         pgtype.UUID `json:"thread_comment_id"`
 }
 
-// Thread-scoped edit preview: ignore the comment whose old run save replaces.
-func (q *Queries) HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThread(ctx context.Context, arg HasPendingTaskForIssueAndAgentExcludingTriggerCommentInThreadParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasPendingTaskForIssueAndAgentExcludingTriggerCommentInThread,
-		arg.IssueID,
-		arg.AgentID,
-		arg.ExcludeTriggerCommentID,
-		arg.HeadSha,
-		arg.ThreadCommentID,
-	)
-	var has_pending bool
-	err := row.Scan(&has_pending)
-	return has_pending, err
-}
-
-const hasPendingTaskForIssueAndAgentInThread = `-- name: HasPendingTaskForIssueAndAgentInThread :one
-SELECT count(*) > 0 AS has_pending FROM agent_task_queue
-WHERE context->>'wakeup_id' IS NULL AND issue_id = $1 AND agent_id = $2
-  AND (
-    status IN ('queued', 'dispatched')
-    OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
-  )
-  AND (
-    COALESCE($3::text, '') = ''
-    OR context->>'head_sha' = $3::text
-  )
-  AND comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id($4::uuid)
-`
-
-type HasPendingTaskForIssueAndAgentInThreadParams struct {
-	IssueID         pgtype.UUID `json:"issue_id"`
-	AgentID         pgtype.UUID `json:"agent_id"`
-	HeadSha         pgtype.Text `json:"head_sha"`
-	ThreadCommentID pgtype.UUID `json:"thread_comment_id"`
-}
-
-// Same pending/head rules as HasPendingTaskForIssueAndAgent, scoped to one
-// root comment and all descendants. NULL selects assignment-level work.
+// Edit previews exclude the comment whose old run save replaces. Only
+// comment dispatch treats a pinned project retry as pending during backoff.
 func (q *Queries) HasPendingTaskForIssueAndAgentInThread(ctx context.Context, arg HasPendingTaskForIssueAndAgentInThreadParams) (bool, error) {
 	row := q.db.QueryRow(ctx, hasPendingTaskForIssueAndAgentInThread,
 		arg.IssueID,
 		arg.AgentID,
+		arg.IncludeProjectRetry,
+		arg.ExcludeTriggerCommentID,
 		arg.HeadSha,
 		arg.ThreadCommentID,
 	)
@@ -6444,7 +6542,7 @@ func (q *Queries) ListNonOwnerAgentsByRuntimeForUpdate(ctx context.Context, arg 
 }
 
 const listPendingDelegatedFailureRecoveries = `-- name: ListPendingDelegatedFailureRecoveries :many
-SELECT recovery.id, recovery.issue_id, recovery.author_type, recovery.author_id, recovery.content, recovery.type, recovery.created_at, recovery.updated_at, recovery.parent_id, recovery.workspace_id, recovery.resolved_at, recovery.resolved_by_type, recovery.resolved_by_id, recovery.source_task_id, recovery.quick_action_id, recovery.via_plugin_id, recovery.revision, recovery.recovery_settled_at, recovery.deleted_at, recovery.suppressed_agent_ids, recovery.pinned_at, recovery.pinned_by_type, recovery.pinned_by_id, recovery.actor_source, recovery.actor_source_label
+SELECT recovery.id, recovery.issue_id, recovery.author_type, recovery.author_id, recovery.content, recovery.type, recovery.created_at, recovery.updated_at, recovery.parent_id, recovery.workspace_id, recovery.resolved_at, recovery.resolved_by_type, recovery.resolved_by_id, recovery.source_task_id, recovery.quick_action_id, recovery.via_plugin_id, recovery.revision, recovery.recovery_settled_at, recovery.deleted_at, recovery.suppressed_agent_ids, recovery.pinned_at, recovery.pinned_by_type, recovery.pinned_by_id, recovery.actor_source, recovery.actor_source_label, recovery.content_edited_at
 FROM comment recovery
 JOIN agent_task_queue failed ON failed.id = recovery.source_task_id
 JOIN agent_task_queue source ON source.id = failed.delegated_from_task_id
@@ -6589,6 +6687,7 @@ func (q *Queries) ListPendingDelegatedFailureRecoveries(ctx context.Context, max
 			&i.PinnedByID,
 			&i.ActorSource,
 			&i.ActorSourceLabel,
+			&i.ContentEditedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -6705,7 +6804,9 @@ WHERE atq.runtime_id = $1
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -6821,7 +6922,9 @@ WHERE atq.runtime_id = ANY($1::uuid[])
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -8076,6 +8179,15 @@ WHERE id = (
       AND (
           t.status = 'queued'
           OR (t.status = 'deferred' AND t.context->>'channel_issue_media_pending' = 'true')
+          OR ($15::boolean AND t.status = 'deferred' AND t.retry_of_task_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM team_task_fallback f WHERE f.task_id = t.id
+                          AND f.agent_id = t.agent_id AND f.project_handoff IS NOT NULL)
+              AND NOT EXISTS (
+                  SELECT 1 FROM agent_task_queue active
+                  WHERE active.issue_id = t.issue_id AND active.agent_id = t.agent_id
+                    AND active.comment_thread_id IS NOT DISTINCT FROM t.comment_thread_id
+                    AND active.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
+              ))
       )
       -- Head-scoped (TEN-356, #5914): never fold across HEADs. The physical
       -- unique index is per (issue_id, agent_id, thread), so an insert-race loser can
@@ -8083,8 +8195,8 @@ WHERE id = (
       -- into it would give a new-HEAD comment old-HEAD review coverage. Empty/
       -- absent head_sha (no linked PR) matches any task, preserving coalescing.
       AND (
-          COALESCE($15::text, '') = ''
-          OR t.context->>'head_sha' = $15::text
+          COALESCE($16::text, '') = ''
+          OR t.context->>'head_sha' = $16::text
       )
     ORDER BY t.created_at DESC
     LIMIT 1
@@ -8108,6 +8220,7 @@ type MergeCommentIntoPendingTaskParams struct {
 	NewRuntimeConnectedApps []byte      `json:"new_runtime_connected_apps"`
 	IssueID                 pgtype.UUID `json:"issue_id"`
 	AgentID                 pgtype.UUID `json:"agent_id"`
+	IncludeProjectRetry     bool        `json:"include_project_retry"`
 	HeadSha                 pgtype.Text `json:"head_sha"`
 }
 
@@ -8121,17 +8234,20 @@ type MergeCommentIntoPendingTaskParams struct {
 //
 // Target is restricted to a pre-claim task on purpose (MUL-4195 review rounds
 // 2–4). This merge is reached when HasPendingTaskForIssueAndAgent matched a
-// 'queued'/'dispatched' task, or the channel-media deferred task described
+// 'queued'/'dispatched' task, or one of the deferred tasks described
 // below. 'dispatched' is deliberately NOT a
 // target: a dispatched / waiting_local_directory / running task has already had
 // its claim response built. Folding afterward would add a planned id that is
 // absent from that response's delivered_comment_ids receipt; completion
 // reconciliation handles it instead. Ordinary 'deferred' rows remain excluded:
 // assignee-fallback escalations have their own fire_at lifecycle and may coexist
-// with a queued primary. The one exception is a task explicitly marked
+// with a queued primary. One exception is a task explicitly marked
 // channel_issue_media_pending. It is the issue's sole assigned-agent task and
 // has not been claimable yet, so a new comment must merge into it instead of
-// creating a competing queued task. coalesced_comment_ids remains the pre-claim
+// creating a competing queued task. Likewise, a project retry with a pinned
+// handoff can take a reply during backoff without losing its edits or delay.
+// A superseding active run always takes precedence over that retry.
+// coalesced_comment_ids remains the pre-claim
 // plan; the claim path records the actual embedded subset in
 // delivered_comment_ids.
 //
@@ -8169,6 +8285,7 @@ func (q *Queries) MergeCommentIntoPendingTask(ctx context.Context, arg MergeComm
 		arg.NewRuntimeConnectedApps,
 		arg.IssueID,
 		arg.AgentID,
+		arg.IncludeProjectRetry,
 		arg.HeadSha,
 	)
 	var i AgentTaskQueue
@@ -8949,6 +9066,7 @@ reassigned AS (
     SET runtime_id = $2
     WHERE agent_id = $1
       AND status IN ('queued', 'deferred')
+      AND NOT COALESCE(context ? 'team_fallback', false)
       AND runtime_id IS DISTINCT FROM $2
       AND (SELECT ok FROM fence)
     RETURNING id
@@ -9083,7 +9201,9 @@ WHERE id = (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN $5::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -9110,6 +9230,7 @@ type ReclaimStaleDispatchedTaskForRuntimeParams struct {
 	PrepareLeaseSecs   float64     `json:"prepare_lease_secs"`
 	ClaimRecoverySecs  float64     `json:"claim_recovery_secs"`
 	DeliveryWindowSecs float64     `json:"delivery_window_secs"`
+	EnableTeamFallback bool        `json:"enable_team_fallback"`
 }
 
 // Re-delivers a task whose previous claim likely succeeded server-side but
@@ -9126,6 +9247,7 @@ func (q *Queries) ReclaimStaleDispatchedTaskForRuntime(ctx context.Context, arg 
 		arg.PrepareLeaseSecs,
 		arg.ClaimRecoverySecs,
 		arg.DeliveryWindowSecs,
+		arg.EnableTeamFallback,
 	)
 	var i AgentTaskQueue
 	err := row.Scan(
@@ -9218,7 +9340,9 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN $6::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -9234,7 +9358,7 @@ WITH candidates AS MATERIALIZED (
             AND r.status = 'online'
       )
     ORDER BY atq.priority DESC, atq.dispatched_at ASC
-    LIMIT $6::int
+    LIMIT $7::int
     FOR UPDATE SKIP LOCKED
 )
 UPDATE agent_task_queue
@@ -9250,6 +9374,7 @@ type ReclaimStaleDispatchedTasksForRuntimesParams struct {
 	ExcludeTaskIds     []pgtype.UUID `json:"exclude_task_ids"`
 	ClaimRecoverySecs  float64       `json:"claim_recovery_secs"`
 	DeliveryWindowSecs float64       `json:"delivery_window_secs"`
+	EnableTeamFallback bool          `json:"enable_team_fallback"`
 	MaxTasks           int32         `json:"max_tasks"`
 }
 
@@ -9272,6 +9397,7 @@ func (q *Queries) ReclaimStaleDispatchedTasksForRuntimes(ctx context.Context, ar
 		arg.ExcludeTaskIds,
 		arg.ClaimRecoverySecs,
 		arg.DeliveryWindowSecs,
+		arg.EnableTeamFallback,
 		arg.MaxTasks,
 	)
 	if err != nil {
@@ -9481,7 +9607,9 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
+            AND CASE WHEN atq.context ? 'team_fallback'
+                     THEN $5::boolean AND team_fallback_permits(atq.id, a.id, atq.runtime_id)
+                     ELSE a.runtime_id = atq.runtime_id END
             AND (
                 r.visibility = 'public'
                 OR (
@@ -9497,7 +9625,7 @@ WITH candidates AS MATERIALIZED (
             AND r.status = 'online'
       )
     ORDER BY atq.priority DESC, atq.dispatched_at ASC
-    LIMIT $5::int
+    LIMIT $6::int
     FOR UPDATE SKIP LOCKED
 )
 UPDATE agent_task_queue
@@ -9512,6 +9640,7 @@ type RecoverUndeliveredDispatchedTasksParams struct {
 	RuntimeIds         []pgtype.UUID `json:"runtime_ids"`
 	HeldTaskIds        []pgtype.UUID `json:"held_task_ids"`
 	DeliveryWindowSecs float64       `json:"delivery_window_secs"`
+	EnableTeamFallback bool          `json:"enable_team_fallback"`
 	MaxTasks           int32         `json:"max_tasks"`
 }
 
@@ -9532,6 +9661,7 @@ func (q *Queries) RecoverUndeliveredDispatchedTasks(ctx context.Context, arg Rec
 		arg.RuntimeIds,
 		arg.HeldTaskIds,
 		arg.DeliveryWindowSecs,
+		arg.EnableTeamFallback,
 		arg.MaxTasks,
 	)
 	if err != nil {
@@ -9764,7 +9894,7 @@ WITH enqueue_agent AS MATERIALIZED (
 )
 UPDATE agent_task_queue AS task
 SET status = 'queued',
-    runtime_id = COALESCE(enqueue_agent.runtime_id, task.runtime_id),
+    runtime_id = CASE WHEN task.context ? 'team_fallback' THEN task.runtime_id ELSE COALESCE(enqueue_agent.runtime_id, task.runtime_id) END,
     dispatched_at = NULL,
     first_dispatched_at = NULL,
     prepare_lease_expires_at = NULL,
@@ -9776,7 +9906,7 @@ WHERE task.id = $1
   AND task.status = 'dispatched'
   AND task.started_at IS NULL
   AND task.dispatched_at = $3
-  AND lock_task_owner_rows(task.agent_id, task.issue_id, COALESCE(enqueue_agent.runtime_id, task.runtime_id))
+  AND lock_task_owner_rows(task.agent_id, task.issue_id, CASE WHEN task.context ? 'team_fallback' THEN task.runtime_id ELSE COALESCE(enqueue_agent.runtime_id, task.runtime_id) END)
 RETURNING task.id, task.agent_id, task.issue_id, task.status, task.priority, task.dispatched_at, task.started_at, task.completed_at, task.result, task.error, task.created_at, task.context, task.runtime_id, task.session_id, task.work_dir, task.trigger_comment_id, task.chat_session_id, task.autopilot_run_id, task.attempt, task.max_attempts, task.parent_task_id, task.failure_reason, task.trigger_summary, task.force_fresh_session, task.is_leader_task, task.wait_reason, task.initiator_user_id, task.handoff_note, task.prepare_lease_expires_at, task.squad_id, task.runtime_mcp_overlay, task.escalation_for_task_id, task.fire_at, task.originator_user_id, task.runtime_connected_apps, task.coalesced_comment_ids, task.delivered_comment_ids, task.chat_input_task_id, task.chat_finalize_deferred_at, task.originator_source, task.delegated_from_task_id, task.retry_of_task_id, task.rerun_of_task_id, task.rule_version_id, task.trigger_evidence_kind, task.trigger_evidence_ref_id, task.accountable_user_id, task.session_rollout_missing, task.retired_session_id, task.quick_actions_disabled, task.regenerate_quick_actions_for, task.branch_name, task.durable_work_dir, task.channel_context_revision, task.comment_thread_id, task.cancelled_by_type, task.cancelled_by_id, task.cancelled_by_name, task.issue_snapshot, task.workflow_step, task.usage_squad_id, task.doc_id, task.doc_thread_id, task.doc_comment_id, task.transcript_purged_at, task.transcript_purged_by, task.first_dispatched_at
 `
 

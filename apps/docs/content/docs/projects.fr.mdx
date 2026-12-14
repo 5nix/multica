@@ -83,6 +83,8 @@ Le responsable peut être un membre ou un agent ; un membre responsable peut aus
 
 L'**Accès** d'un projet est soit **Tout l’espace de travail**, soit **Membres du projet uniquement**. Un projet privé, avec ses tâches, commentaires et pièces jointes, n'est visible que des personnes inscrites sur sa liste de membres. Pour les autres, il n'apparaît ni dans les listes ni dans la recherche, et un lien vers lui s'ouvre comme introuvable.
 
+Si vous quittez la liste des membres d'un projet, si vous la réintégrez ou si la visibilité du projet change, l'application web actualise les projets, les tâches, les cartes du tableau, les résultats de la recherche en cours et les notifications de la boîte de réception. Dès que le serveur confirme la perte d'accès, les pages du projet et de ses tâches déjà ouvertes masquent les détails. Elles les rechargent quand vous retrouvez l'accès. En cas de coupure temporaire, les dernières données chargées peuvent rester visibles.
+
 ### Qui voit un projet privé
 
 - **Les personnes de la liste des membres, et personne d'autre.** Un rôle dans l'espace de travail n'ouvre rien : un `owner` ou un `admin` absent de la liste ne voit pas le projet. Il y est ajouté comme n'importe qui, et peut en être retiré.
@@ -90,7 +92,7 @@ L'**Accès** d'un projet est soit **Tout l’espace de travail**, soit **Membres
 - Un membre qui quitte l'espace de travail quitte aussi tous ses projets privés.
 
 <Callout type="info">
-Si vous êtes `owner` ou `admin` et qu'un projet privé n'apparaît plus, vous n'êtes pas sur sa liste de membres. Demandez au membre qui gère son accès de vous ajouter ; le propriétaire de l'espace de travail peut aussi le rejoindre depuis les paramètres (voir [Reprise par le propriétaire de l'espace de travail](#workspace-owner-recovery)).
+Si vous ne figurez pas sur la liste des membres d'un projet privé, demandez à la personne qui gère les accès de vous ajouter. Le propriétaire de l'espace de travail peut aussi rejoindre le projet depuis les paramètres (voir [Reprise par le propriétaire de l'espace de travail](#workspace-owner-recovery)).
 </Callout>
 
 ### Qui gère la liste des membres

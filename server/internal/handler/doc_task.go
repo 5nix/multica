@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -180,6 +181,22 @@ func (h *Handler) ListDocTaskRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": resp})
 }
 
+// Docs have no project column. Reject mixed task sources and any project
+// context before exposing the discussion to a fallback runtime.
+func ordinaryFallbackDocClaim(task *db.AgentTaskQueue, resp *AgentTaskResponse) bool {
+	var scope struct {
+		ProjectID string `json:"project_id"`
+	}
+	return json.Unmarshal(task.Context, &scope) == nil && scope.ProjectID == "" &&
+		resp.ProjectID == "" && len(resp.Repos) == 0 && len(resp.ProjectResources) == 0 &&
+		task.DocThreadID.Valid && task.DocCommentID.Valid &&
+		!task.IssueID.Valid && !task.TriggerCommentID.Valid && !task.CommentThreadID.Valid &&
+		!task.ChatSessionID.Valid && !task.ChatInputTaskID.Valid && !task.ChannelContextRevision.Valid &&
+		!task.AutopilotRunID.Valid && !task.RuleVersionID.Valid && !task.SquadID.Valid && !task.IsLeaderTask &&
+		!task.RerunOfTaskID.Valid && !task.WorkflowStep.Valid &&
+		len(task.RuntimeMcpOverlay) == 0 && len(task.RuntimeConnectedApps) == 0
+}
+
 // applyDocCommentClaim fills a doc discussion run's claim: the doc, the
 // discussion and its trigger comment, plus the session and workdir this agent
 // last used on the doc. A daemon that cannot run doc discussions gets the task
@@ -203,10 +220,17 @@ func (h *Handler) applyDocCommentClaim(r *http.Request, task *db.AgentTaskQueue,
 	if failure := h.rejectClaimOnWorkspaceMismatch(ctx, task, resp.WorkspaceID, runtimeID, runtimeWorkspaceID, false); failure != nil {
 		return failure
 	}
+	fallback := service.IsTeamFallbackTask(*task)
+	if fallback && (!ordinaryFallbackDocClaim(task, resp) || uuidToString(task.RuntimeID) != runtimeID) {
+		return h.rejectFallbackDelivery(ctx, task)
+	}
 	wsUUID := parseUUID(dc.WorkspaceID)
 	doc, err := h.Queries.GetDoc(ctx, db.GetDocParams{ID: task.DocID, WorkspaceID: wsUUID})
 	if err != nil {
 		return h.rejectClaimSourceLoad(ctx, task, err, "doc", uuidToString(task.DocID))
+	}
+	if fallback && doc.Visibility != docVisibilityWorkspace {
+		return h.rejectFallbackDelivery(ctx, task)
 	}
 	if doc.Visibility == docVisibilityPrivate {
 		if !doc.OwnerID.Valid || task.OriginatorUserID != doc.OwnerID {
@@ -230,13 +254,31 @@ func (h *Handler) applyDocCommentClaim(r *http.Request, task *db.AgentTaskQueue,
 	if err != nil {
 		return h.rejectClaimSourceLoad(ctx, task, err, "doc discussion", uuidToString(task.DocThreadID))
 	}
+	trigger, triggerErr := h.Queries.GetDocComment(ctx, db.GetDocCommentParams{ID: task.DocCommentID, DocID: doc.ID, WorkspaceID: wsUUID})
+	if fallback {
+		if triggerErr != nil {
+			return h.rejectClaimSourceLoad(ctx, task, triggerErr, "doc comment", uuidToString(task.DocCommentID))
+		}
+		if root.ParentID.Valid || (trigger.ID != root.ID && trigger.ParentID != root.ID) {
+			return h.rejectFallbackDelivery(ctx, task)
+		}
+	}
 	resp.DocTitle = doc.Title
 	resp.ThreadName = doc.Title
 	resp.DocThreadQuote = root.AnchorQuote
 	// A trigger reply deleted before the claim leaves the discussion to read.
-	if trigger, err := h.Queries.GetDocComment(ctx, db.GetDocCommentParams{ID: task.DocCommentID, DocID: doc.ID, WorkspaceID: wsUUID}); err == nil {
+	if triggerErr == nil {
 		resp.DocCommentContent = trigger.Content
 		resp.DocCommentAuthorName = h.actorDisplayName(ctx, wsUUID, trigger.AuthorType, trigger.AuthorID)
+	}
+
+	if fallback {
+		// Doc history can skip a newer turn without a session. Always start
+		// from the native discussion, including on a retry or a return to primary.
+		resp.PriorSessionID, resp.PriorWorkDir = "", ""
+		resp.WorkDir, resp.RelativeWorkDir = "", ""
+		resp.DurableWorkDir, resp.RelativeDurableWorkDir = "", ""
+		return nil
 	}
 
 	switch {

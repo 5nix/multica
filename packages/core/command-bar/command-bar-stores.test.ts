@@ -56,41 +56,64 @@ describe("useCommandBarContextStore", () => {
 
 describe("useRecentVisitsStore", () => {
   beforeEach(() => {
-    useRecentVisitsStore.setState({ byWorkspace: {} });
+    useRecentVisitsStore.setState({ ownerId: null, byWorkspace: {} });
+  });
+
+  it("never resolves another account's recent entries in a shared workspace", () => {
+    const { recordVisit } = useRecentVisitsStore.getState();
+    recordVisit("a", "shared", { type: "chat", id: "first" });
+    recordVisit("a", "other", { type: "chat", id: "first" });
+    const state = useRecentVisitsStore.getState();
+    const hidden = selectRecentVisits("b", "shared")(state);
+    expect(hidden).toEqual([]);
+    expect(selectRecentVisits(undefined, "shared")(state)).toBe(hidden);
+    recordVisit("b", "shared", { type: "agent", id: "second" });
+    const current = useRecentVisitsStore.getState();
+    expect(selectRecentVisits("a", "shared")(current)).toBe(hidden);
+    expect(selectRecentVisits("b", "other")(current)).toBe(hidden);
+    expect(selectRecentVisits("b", "shared")(current).map((entry) => entry.id)).toEqual(["second"]);
+  });
+
+  it("discards persisted history with no known owner", () => {
+    const legacy = { byWorkspace: { shared: [{ id: "first", visitedAt: 1 }] } };
+    expect(useRecentVisitsStore.persist.getOptions().migrate?.(legacy, 1)).toEqual({
+      ownerId: null,
+      byWorkspace: {},
+    });
   });
 
   it("keeps visits per workspace, newest first, without duplicates", () => {
     const { recordVisit } = useRecentVisitsStore.getState();
-    recordVisit("ws-a", { type: "project", id: "p1" });
-    recordVisit("ws-a", { type: "agent", id: "a1" });
-    recordVisit("ws-a", { type: "project", id: "p1" });
-    recordVisit("ws-b", { type: "autopilot", id: "ap1" });
+    recordVisit("a", "ws-a", { type: "project", id: "p1" });
+    recordVisit("a", "ws-a", { type: "agent", id: "a1" });
+    recordVisit("a", "ws-a", { type: "project", id: "p1" });
+    recordVisit("a", "ws-b", { type: "autopilot", id: "ap1" });
 
     const state = useRecentVisitsStore.getState();
-    expect(selectRecentVisits("ws-a")(state).map((e) => `${e.type}:${e.id}`)).toEqual([
+    expect(selectRecentVisits("a", "ws-a")(state).map((e) => `${e.type}:${e.id}`)).toEqual([
       "project:p1",
       "agent:a1",
     ]);
-    expect(selectRecentVisits("ws-b")(state)).toHaveLength(1);
-    expect(selectRecentVisits(null)(state)).toEqual([]);
+    expect(selectRecentVisits("a", "ws-b")(state)).toHaveLength(1);
+    expect(selectRecentVisits("a", null)(state)).toEqual([]);
   });
 
   it("treats the same id under another type as a different visit", () => {
     const { recordVisit } = useRecentVisitsStore.getState();
-    recordVisit("ws-a", { type: "project", id: "x" });
-    recordVisit("ws-a", { type: "agent", id: "x" });
+    recordVisit("a", "ws-a", { type: "project", id: "x" });
+    recordVisit("a", "ws-a", { type: "agent", id: "x" });
 
     expect(useRecentVisitsStore.getState().byWorkspace["ws-a"]).toHaveLength(2);
   });
 
   it("records doc, chat, and view visits alongside existing entity types", () => {
     const { recordVisit } = useRecentVisitsStore.getState();
-    recordVisit("ws-a", { type: "doc", id: "doc-1" });
-    recordVisit("ws-a", { type: "chat", id: "chat-1" });
-    recordVisit("ws-a", { type: "view", id: "view-1" });
+    recordVisit("a", "ws-a", { type: "doc", id: "doc-1" });
+    recordVisit("a", "ws-a", { type: "chat", id: "chat-1" });
+    recordVisit("a", "ws-a", { type: "view", id: "view-1" });
 
     const state = useRecentVisitsStore.getState();
-    expect(selectRecentVisits("ws-a")(state).map((e) => `${e.type}:${e.id}`)).toEqual([
+    expect(selectRecentVisits("a", "ws-a")(state).map((e) => `${e.type}:${e.id}`)).toEqual([
       "view:view-1",
       "chat:chat-1",
       "doc:doc-1",
@@ -99,8 +122,8 @@ describe("useRecentVisitsStore", () => {
 
   it("prunes workspaces the user no longer belongs to", () => {
     const { recordVisit, pruneWorkspaces } = useRecentVisitsStore.getState();
-    recordVisit("ws-a", { type: "project", id: "p1" });
-    recordVisit("ws-gone", { type: "project", id: "p2" });
+    recordVisit("a", "ws-a", { type: "project", id: "p1" });
+    recordVisit("a", "ws-gone", { type: "project", id: "p2" });
     pruneWorkspaces(["ws-a"]);
 
     expect(Object.keys(useRecentVisitsStore.getState().byWorkspace)).toEqual(["ws-a"]);

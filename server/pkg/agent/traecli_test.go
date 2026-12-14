@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"log/slog"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // fakeTraecliACPScript impersonates the official `traecli acp serve` for unit
@@ -38,6 +41,10 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses_new","models":{"availableModels":[{"modelId":"Doubao-Seed-2.1-Pro","name":"Doubao-Seed-2.1-Pro","description":""},{"modelId":"GLM-5.2","name":"GLM-5.2","description":""}]}}}\n' "$id"
       ;;
     *'"method":"session/load"'*)
+      if [ -n "$TRAE_TEST_CHANGED_SESSION" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses_new"}}\n' "$id"
+        continue
+      fi
       [ -z "$TRAE_TEST_HISTORY" ] || printf '%s\n' "$TRAE_TEST_HISTORY"
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_loaded","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"history replay ignored"}}}}\n'
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
@@ -59,6 +66,10 @@ while IFS= read -r line; do
         printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$TRAE_TEST_ERROR"
         [ -z "$TRAE_TEST_TRAILING" ] || printf '%s\n' "$TRAE_TEST_TRAILING"
         [ -z "$TRAE_TEST_HOLD_OPEN" ] || sleep 4
+        if [ -n "$TRAE_TEST_CHILD" ]; then
+          sleep 5 </dev/null >/dev/null 2>&1 &
+          printf '%s' "$!" > "$TRAE_TEST_CHILD"
+        fi
         exit "${TRAE_TEST_EXIT:-0}"
       fi
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking about it"}}}}\n'
@@ -423,16 +434,29 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 		return `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":` + body + `}}`
 	}
 	usage := update(`{"sessionUpdate":"usage_update","used":1,"size":32}`)
+	plan := update(`{"sessionUpdate":"plan","entries":[{"content":"Verify edits","status":"pending","priority":"high"}]}`)
 	start := update(`{"sessionUpdate":"tool_call","toolCallId":"a","status":"in_progress","title":"Bash"}`)
 	done := update(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}`)
 	fake := filepath.Join(t.TempDir(), "traecli")
 	writeTestExecutable(t, fake, []byte(fakeTraecliACPScript()))
 	for _, tc := range []struct {
-		name, updates, trailing       string
-		resume, holdOpen, crash, want bool
+		name, updates, trailing                   string
+		resume, holdOpen, crash, want             bool
+		child, retry, changedSession, wantStopped bool
 	}{
-		{name: "verified clean turn", updates: usage, want: true},
-		{name: "previous turn tool replay", updates: usage, resume: true, want: true},
+		{name: "project plan", updates: usage + "\n" + plan, want: true, wantStopped: true},
+		{name: "plan without negotiation", updates: usage + "\n" + plan},
+		{name: "project plan and tool", updates: usage + "\n" + plan + "\n" + start},
+		{name: "project plan after response", updates: usage, trailing: plan},
+		{name: "project plan unknown data", updates: usage + "\n" + strings.Replace(plan, `"entries"`, `"toolCallId":"1","entries"`, 1)},
+		{name: "project plan invalid status", updates: usage + "\n" + strings.Replace(plan, "pending", "unknown", 1)},
+		{name: "project plan no turn", updates: plan},
+		{name: "verified clean turn", updates: usage, want: true, wantStopped: true},
+		{name: "leader exited with live child", updates: usage, child: true, want: true},
+		{name: "multiple stream attempts", updates: usage, retry: true, want: true},
+		{name: "extra response", updates: usage, trailing: `{"jsonrpc":"2.0","id":99,"result":{}}`, want: true},
+		{name: "previous turn tool replay", updates: usage, resume: true, want: true, wantStopped: true},
+		{name: "resume returned another session", updates: usage, changedSession: true, want: true},
 		{name: "unfinished tool", updates: usage + "\n" + start},
 		{name: "completed tool", updates: start + "\n" + done + "\n" + usage},
 		{name: "orphan tool result", updates: usage + "\n" + done},
@@ -451,10 +475,28 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 			t.Parallel()
 			env := map[string]string{"TRAE_TEST_ERROR": failure, "TRAE_TEST_UPDATES": tc.updates, "TRAE_TEST_TRAILING": tc.trailing}
 			opts := ExecOptions{}
+			recorded := make(chan protocol.ProjectPlan, 1)
+			if strings.HasPrefix(tc.name, "project plan") {
+				opts.RecordProjectPlan = func(p protocol.ProjectPlan) bool {
+					recorded <- p
+					return true
+				}
+			}
 			if tc.resume {
 				opts.ResumeSessionID = "ses_loaded"
 				env["TRAE_TEST_HISTORY"] = strings.Replace(start, "ses_new", "ses_loaded", 1)
 				env["TRAE_TEST_UPDATES"] = strings.Replace(tc.updates, "ses_new", "ses_loaded", 1)
+			}
+			if tc.changedSession {
+				opts.ResumeSessionID = "ses_loaded"
+				env["TRAE_TEST_CHANGED_SESSION"] = "1"
+			}
+			if tc.child {
+				env["TRAE_TEST_CHILD"] = filepath.Join(t.TempDir(), "child.pid")
+			}
+			if tc.retry {
+				const stream = `{"trae_error_info":{"response_stream_disconnected":{"http_status_code":null}}}`
+				env["TRAE_TEST_ERROR"] = strings.Replace(failure, stream, stream+","+stream, 1)
 			}
 			if tc.crash {
 				env["TRAE_TEST_EXIT"] = "1"
@@ -473,8 +515,91 @@ func TestTraecliDisconnectToolHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := <-session.Result
+			if tc.child {
+				raw, err := os.ReadFile(env["TRAE_TEST_CHILD"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				pid, err := strconv.Atoi(string(raw))
+				if err != nil || pid <= 0 {
+					t.Fatalf("invalid child pid %q", raw)
+				}
+				child, err := os.FindProcess(pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := child.Kill(); err != nil {
+					t.Fatalf("expected live child: %v", err)
+				}
+			}
+			if tc.name == "project plan" {
+				select {
+				case p := <-recorded:
+					if len(p) != 1 || p[0].Content != "Verify edits" {
+						t.Fatal("unexpected plan")
+					}
+				default:
+					t.Fatal("explicit project plan was not captured")
+				}
+			}
+			if result.ProcessTreeStopped != tc.wantStopped {
+				t.Fatalf("ProcessTreeStopped=%t, want %t, error=%q", result.ProcessTreeStopped, tc.wantStopped, result.Error)
+			}
 			if result.Status != "failed" || !strings.Contains(result.Error, "llm response empty stream") || result.NoToolCallsStarted != tc.want {
 				t.Fatalf("status=%q, no tool calls started=%t (want %t), error=%q", result.Status, result.NoToolCallsStarted, tc.want, result.Error)
+			}
+		})
+	}
+}
+
+func TestTraecliProjectRead(t *testing.T) {
+	const content = "one\r\n二\nlast"
+	for _, tc := range []struct {
+		name, params, want string
+		late, denied, read bool
+	}{
+		{"full", "", content, false, false, true},
+		{"first line", `,"limit":1`, "one\r\n", false, false, true},
+		{"middle", `,"line":2,"limit":1`, "二\n", false, false, true},
+		{"tail", `,"line":3`, "last", false, false, true},
+		{"past end", `,"line":2147483647`, "", false, false, true},
+		{"invalid start", `,"line":0`, "", false, true, false},
+		{"invalid limit", `,"limit":-1`, "", false, true, false},
+		{"wrong session", "", "", false, true, false},
+		{"unknown file", "", "", false, true, true},
+		{"late", "", "", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			history := traePromptHistory{sawResponse: tc.late}
+			session := "current"
+			if tc.name == "wrong session" {
+				session = "another"
+			}
+			called := false
+			opts := ExecOptions{ReadProjectText: func(_ context.Context, path string) ([]byte, error) {
+				called = true
+				if path != "/project/test.txt" {
+					t.Fatal("wrong project path")
+				}
+				if tc.name == "unknown file" {
+					return nil, os.ErrNotExist
+				}
+				return []byte(content), nil
+			}}
+			frame := map[string]json.RawMessage{
+				"id": json.RawMessage(`1`), "method": json.RawMessage(`"fs/read_text_file"`),
+				"params": json.RawMessage(`{"sessionId":"current","path":"/project/test.txt"` + tc.params + `}`),
+			}
+			reply, method := history.projectRequest(t.Context(), &opts, session, frame)
+			if method != "fs/read_text_file" || called != tc.read || history.uncertain != tc.denied {
+				t.Fatalf("request method=%s read=%v uncertain=%v", method, called, history.uncertain)
+			}
+			if tc.denied {
+				if reply["error"] == nil || reply["result"] != nil {
+					t.Fatal("denial must not return project data")
+				}
+			} else if result, ok := reply["result"].(map[string]string); !ok || result["content"] != tc.want {
+				t.Fatalf("wrong read response: %v", reply)
 			}
 		})
 	}

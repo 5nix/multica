@@ -781,6 +781,11 @@ export interface AgentSkillSummary {
 }
 
 export interface CreateAgentRequest {
+  fallback_rows?: {
+    runtime_id: string;
+    model: string;
+    thinking_level: string;
+  }[];
   name: string;
   description?: string;
   instructions?: string;

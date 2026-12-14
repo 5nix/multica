@@ -165,6 +165,10 @@ Event and action inference order:
 
 Run history shows the trigger source, time, status, the linked issue or run, and the reason for a failure or skip. Webhook triggers additionally keep separate delivery records, including the parsed event, the response, deduplication info, and the failure reason.
 
+When a member stops a **Run only** execution, the latest run indicator, run history, and execution log show **Cancelled**. The API still reports `failed` with reason code `member_cancelled`, and the run counts toward the failure rate for automatic pausing.
+
+When cancelling a linked issue or moving it to a custom status in the `closed` category ends a run, the overview, sidebar, and history show **Cancelled**. The history row opens the issue and has no log button. Changing the issue status does not itself stop the agent. The API reports `failed` with reason code `issue_cancelled`, which counts toward automatic pausing.
+
 A fully processed webhook delivery can be replayed from its detail view. A replay creates a new delivery and run without rewriting the original record; deliveries that failed signature verification or are still queued can't be replayed, and replays don't participate in deduplication.
 
 ## Failures, pausing, and deletion
@@ -182,6 +186,8 @@ Pausing manually stops schedules, webhooks, and **Run now**. Deletion is actuall
 - the creator and owners/admins can add collaborators to management access;
 - collaborators can edit, run, and manage triggers, but can't grant access to others;
 - being able to manage an autopilot doesn't guarantee being able to run its agent — agent Access still applies.
+
+An autopilot linked to a private project is visible only to project members. If you lose access, the autopilot disappears from the list and its open page shows that it can't be found. Older desktop versions may keep showing previously loaded details. Close that tab to clear the view.
 
 ## Use the CLI
 

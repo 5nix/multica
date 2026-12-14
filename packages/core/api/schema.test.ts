@@ -693,6 +693,20 @@ describe("ApiClient schema fallback", () => {
       expect(res.autopilots[0]?.assignee_type).toBe("agent");
       expect(res.autopilots[0]?.trigger_kinds).toBeUndefined();
       expect(res.autopilots[0]?.last_run_status).toBeUndefined();
+      expect(res.autopilots[0]?.last_run_reason_code).toBeUndefined();
+    });
+
+    it("keeps list rows when a run reason is missing or malformed", async () => {
+      stubFetchJson({
+        autopilots: [
+          { ...baseAutopilot, last_run_status: "failed", last_run_reason_code: "member_cancelled" },
+          { ...baseAutopilot, id: "another", last_run_status: "failed", last_run_reason_code: ["member_cancelled"] },
+        ],
+        total: 2,
+      });
+      const client = new ApiClient("https://api.example.test");
+      const res = await client.listAutopilots();
+      expect(res.autopilots.map((row) => row.last_run_reason_code)).toEqual(["member_cancelled", undefined]);
     });
 
     it("passes derived fields through and tolerates enum drift", async () => {

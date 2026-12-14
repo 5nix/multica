@@ -1,4 +1,11 @@
 {
+  "web": {
+    "personal_repo": {
+      "choose": "Meus repositórios do GitHub · {{account}}",
+      "confirm": "Vincular ao projeto",
+      "scope": "Os membros e as tarefas do projeto verão apenas a URL do repositório e a branch opcional. Cada Worker precisa de acesso próprio. Sua conta e suas credenciais do GitHub continuam privadas. Você pode remover o vínculo nos recursos do projeto."
+    }
+  },
   "page": {
     "title": "Projetos",
     "new_project": "Novo projeto",

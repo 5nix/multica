@@ -1659,17 +1659,11 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   const recordVisit = useRecentIssuesStore((s) => s.recordVisit);
   const recordRecentContext = useRecentContextStore((s) => s.recordVisit);
   useEffect(() => {
-    if (issue) {
-      recordVisit(wsId, issue.id);
-      recordRecentContext(wsId, {
-        type: "issue",
-        id: issue.id,
-        label: issue.identifier,
-        subtitle: issue.title,
-        status: issue.status,
-      });
+    if (issue && user?.id) {
+      recordVisit(user.id, wsId, issue.id);
+      recordRecentContext(user.id, wsId, { type: "issue", id: issue.id });
     }
-  }, [issue?.id, wsId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [issue?.id, user?.id, wsId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const deletedFallbackPath = onDelete ? undefined : paths.issues();
   useRegisterCommandBarContext(
@@ -1704,6 +1698,17 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     }
   }, [issue, issueLoading, onDelete]);
 
+  // A notification may point to a run with no comment. Wait for the run
+  // list before looking up a missing anchor as a historical discussion.
+  const { data: fetchedTasks, isLoading: commentTasksLoading } = useQuery({ ...issueTasksOptions(id), enabled: !guest });
+  // A disabled observer can still return earlier member data from Query.
+  const commentTasks = guest ? undefined : fetchedTasks;
+  const focusedCommentId = activeDeliverableJump?.commentId ?? (
+    linkedCommentId && !commentTasksLoading && !commentTasks?.some((task) => task.id === linkedCommentId)
+      ? linkedCommentId
+      : undefined
+  );
+
   // Custom hooks — encapsulate timeline, reactions, subscribers
   const {
     timeline, loading: timelineLoading, dataUpdatedAt: timelineUpdatedAt,
@@ -1711,11 +1716,8 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     submitComment, submitReply,
     retryPendingComment, editPendingComment, discardPendingComment,
     editComment, deleteComment, toggleResolveComment, togglePinComment, toggleReaction: handleToggleReaction,
-  } = useIssueTimeline(id, user?.id, activeDeliverableJump?.commentId);
+  } = useIssueTimeline(id, user?.id, focusedCommentId);
 
-  const { data: fetchedTasks, isLoading: commentTasksLoading } = useQuery({ ...issueTasksOptions(id), enabled: !guest });
-  // A disabled observer can still return earlier member data from Query.
-  const commentTasks = guest ? undefined : fetchedTasks;
   const handoffRound = useMemo(() => latestSquadHandoffRound(timeline), [timeline]);
   // Web needs the controls while the timeline loads. Desktop already has
   // them, so a pending request shouldn't expose the top before a deep jump.

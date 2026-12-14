@@ -3,11 +3,13 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -652,6 +654,8 @@ func (s *AutopilotService) dispatchAutopilot(
 	return s.dispatchAutopilotRun(ctx, autopilot, triggerID, source, &run, actorUserID)
 }
 
+var errScheduleReplaced = errors.New("autopilot schedule already recovered")
+
 // dispatchAutopilotRun performs the downstream side effect for an already
 // persisted run. Keeping creation separate lets the webhook worker resume the
 // same idempotency-anchored run after a crash between run creation and issue
@@ -684,6 +688,9 @@ func (s *AutopilotService) dispatchAutopilotRun(
 		if err != nil && healIssueCounterAfterCollision(ctx, s.Queries, autopilot.WorkspaceID, err) {
 			err = s.dispatchCreateIssue(ctx, autopilot, run, triggerTimezone, actorUserID)
 		}
+		if errors.Is(err, errScheduleReplaced) {
+			return nil, dispatch.ReasonAlreadyActive, err
+		}
 		if errors.Is(err, errWebhookRunAlreadyDispatched) {
 			return run, "", s.ensureWebhookCreateIssueTask(ctx, autopilot, *run)
 		}
@@ -700,6 +707,12 @@ func (s *AutopilotService) dispatchAutopilotRun(
 		}
 	case "run_only":
 		if err := s.dispatchRunOnly(ctx, autopilot, run, actorUserID); err != nil {
+			if errors.Is(err, errWebhookRunAlreadyDispatched) {
+				return run, "", nil
+			}
+			if errors.Is(err, errScheduleReplaced) {
+				return nil, dispatch.ReasonAlreadyActive, err
+			}
 			if skipped, code := s.handleDispatchSkip(ctx, autopilot, run, err); skipped != nil {
 				return skipped, code, nil
 			}
@@ -797,6 +810,25 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 	if err != nil {
 		return fmt.Errorf("resolve leader: %w", err)
 	}
+	issueID := dbid.NewV7()
+	var params db.CreateAgentTaskParams
+	var attr attribution.Result
+	// For automatic project dispatch, the issue is the scheduler's durable
+	// completion marker. Prepare the overlay before locking the agent, then
+	// commit the issue, task, route and wait notice as one unit.
+	atomicDispatch := ap.ProjectID.Valid && ap.AssigneeType == "agent" && !actorUserID.Valid &&
+		(run.PlannedAt.Valid || run.WebhookDeliveryID.Valid) && s.TaskSvc.fallbackEnabled(ctx)
+	if atomicDispatch {
+		attr = triggerOwnerAttribution(ctx, s.Queries, run.TriggerID, ap.WorkspaceID, ap.ID, attribution.EvidenceIssueAssignment, issueID)
+		attr, err = s.TaskSvc.applyAttributionFallback(ctx, attr, leader)
+		if err != nil {
+			return err
+		}
+		params, err = s.TaskSvc.issueTaskParams(ctx, leader, issueID, "none", attr)
+		if err != nil {
+			return err
+		}
+	}
 	tx, err := s.TxStarter.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -823,18 +855,8 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 	projectID := currentAutopilot.ProjectID
 
 	if run.WebhookDeliveryID.Valid {
-		// A reclaimed delivery can overlap its previous worker. Serialize on
-		// the run so both workers observe the same committed issue link.
-		if err := qtx.LockIssueDuplicateKey(ctx, util.UUIDToString(run.ID)); err != nil {
-			return fmt.Errorf("lock webhook run: %w", err)
-		}
-		current, err := qtx.GetAutopilotRun(ctx, run.ID)
-		if err != nil {
-			return fmt.Errorf("reload webhook run: %w", err)
-		}
-		if isAutopilotRunComplete(current) {
-			*run = current
-			return errWebhookRunAlreadyDispatched
+		if err := lockWebhookDispatch(ctx, qtx, run); err != nil {
+			return err
 		}
 	} else if duplicate, found, err := issueguard.LockAndFindRecentAutopilotDuplicate(
 		ctx, qtx, ap.WorkspaceID, ap.ID, projectID, title, autopilotRecentDuplicateWindow,
@@ -842,6 +864,22 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 		return fmt.Errorf("recent duplicate guard: %w", err)
 	} else if found {
 		return &errDispatchSkipped{reason: "recent duplicate autopilot issue: " + util.UUIDToString(duplicate.ID), code: dispatch.ReasonAlreadyActive}
+	}
+
+	if atomicDispatch {
+		current, err := qtx.GetAgentForClaimUpdate(ctx, leader.ID)
+		if err != nil {
+			return err
+		}
+		if current.ArchivedAt.Valid || !current.RuntimeID.Valid || current.RuntimeID != leader.RuntimeID ||
+			current.OwnerID != leader.OwnerID || current.WorkspaceID != ap.WorkspaceID ||
+			projectID != ap.ProjectID || currentAutopilot.AssigneeType != ap.AssigneeType || currentAutopilot.AssigneeID != leader.ID {
+			return &errDispatchSkipped{reason: "autopilot target changed", code: dispatch.ReasonTargetUnavailable}
+		}
+		access := TaskService{Queries: qtx}
+		if err := access.guardRunProjectsAccess(ctx, ap.WorkspaceID, current, attr.UserID, attr.AccountableUserID, projectID); err != nil {
+			return err
+		}
 	}
 
 	issueNumber, err := qtx.IncrementIssueCounter(ctx, ap.WorkspaceID)
@@ -855,7 +893,7 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 	}
 
 	issue, err := qtx.CreateIssueWithOrigin(ctx, db.CreateIssueWithOriginParams{
-		ID:           dbid.NewV7(),
+		ID:           issueID,
 		WorkspaceID:  ap.WorkspaceID,
 		Title:        title,
 		Description:  description,
@@ -913,14 +951,38 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 	if err != nil {
 		return fmt.Errorf("link run to issue: %w", err)
 	}
-	*run = updatedRun
-	if _, err := settleAutopilotQuota(ctx, qtx, run.QuotaReservationID, true); err != nil {
+	var notices inbox.Deferred
+	var dispatchTask db.AgentTaskQueue
+	if atomicDispatch {
+		// Recovery clears planned_at on the old row. The UPDATE above
+		// serializes with that recovery, including a delayed original runner.
+		if run.PlannedAt.Valid && !updatedRun.PlannedAt.Valid {
+			return errScheduleReplaced
+		}
+		dispatchTask, err = qtx.CreateAgentTask(ctx, params)
+		if err != nil {
+			return fmt.Errorf("enqueue autopilot issue task: %w", err)
+		}
+		dispatchTask, err = s.TaskSvc.routeNewIssue(ctx, qtx, dispatchTask, &notices)
+		if err != nil {
+			return fmt.Errorf("route autopilot issue task: %w", err)
+		}
+		n, err := qtx.SetAutopilotRunDispatchTask(ctx, db.SetAutopilotRunDispatchTaskParams{ID: run.ID, TaskID: dispatchTask.ID})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("autopilot issue already linked to a task")
+		}
+		updatedRun.TaskID = dispatchTask.ID
+	}
+	if _, err := settleAutopilotQuota(ctx, qtx, updatedRun.QuotaReservationID, true); err != nil {
 		return fmt.Errorf("consume quota reservation: %w", err)
 	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
 	}
+	*run = updatedRun
 
 	// Publish issue:created so the existing event chain fires
 	// (subscriber listeners, activity listeners, notification listeners). For
@@ -949,7 +1011,8 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 	// roll back the issue itself.
 	s.notifyAutopilotSubscribersOnCreate(ctx, ap, issue, leader.ID, templateSubs)
 
-	// Enqueue agent task via the existing flow. Squad-assigned autopilots
+	// An atomic project dispatch only needs post-commit notifications.
+	// Other triggers use the existing enqueue flow. Squad-assigned autopilots
 	// route to the resolved leader as the executing agent (Path A from
 	// MUL-2429); agent-assigned autopilots go through the standard issue
 	// path. Both code paths land in agent_task_queue with agent_id = leader.
@@ -959,8 +1022,12 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 	// webhook dispatch has no actor and takes the plain entry points, where the
 	// autopilot-origin issue resolves to the trigger's created_by principal
 	// (MUL-6951). The *ByActor variants are the actor-carrying enqueue methods.
-	var dispatchTask db.AgentTaskQueue
-	if ap.AssigneeType == "squad" {
+	if atomicDispatch {
+		notices.Flush(s.TaskSvc.Bus)
+		s.TaskSvc.RecordHumanDelegation(ctx, attr)
+		s.TaskSvc.broadcastTaskEvent(ctx, protocol.EventTaskQueued, dispatchTask)
+		s.TaskSvc.NotifyTaskEnqueued(ctx, dispatchTask)
+	} else if ap.AssigneeType == "squad" {
 		// Fail-closed invocation gate: verify the admission principal (manual
 		// clicker, else the trigger's created_by — see autopilotAdmitInvoke) may
 		// still invoke the leader. Catches configs that predate the save-time
@@ -982,7 +1049,9 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 	} else if dispatchTask, err = s.TaskSvc.EnqueueTaskForIssue(ctx, issue); err != nil {
 		return fmt.Errorf("enqueue task for issue: %w", err)
 	}
-	s.linkDispatchTask(ctx, run, dispatchTask)
+	if !atomicDispatch {
+		s.linkDispatchTask(ctx, run, dispatchTask)
+	}
 
 	slog.Info("autopilot dispatched (create_issue)",
 		"autopilot_id", util.UUIDToString(ap.ID),
@@ -1050,6 +1119,23 @@ func (s *AutopilotService) notifyAutopilotSubscribersOnCreate(
 
 var errWebhookRunAlreadyDispatched = errors.New("webhook run already dispatched")
 
+func lockWebhookDispatch(ctx context.Context, q *db.Queries, run *db.AutopilotRun) error {
+	// A reclaimed delivery can overlap its previous worker. Serialize on
+	// the run so both workers observe the same committed dispatch.
+	if err := q.LockIssueDuplicateKey(ctx, util.UUIDToString(run.ID)); err != nil {
+		return fmt.Errorf("lock webhook run: %w", err)
+	}
+	current, err := q.GetAutopilotRun(ctx, run.ID)
+	if err != nil {
+		return fmt.Errorf("reload webhook run: %w", err)
+	}
+	if isAutopilotRunComplete(current) {
+		*run = current
+		return errWebhookRunAlreadyDispatched
+	}
+	return nil
+}
+
 // errDispatchSkipped wraps a readiness failure encountered after the
 // admission gate has already passed. dispatchRunOnly returns this when a
 // resolved leader has gone offline / been archived between admission and
@@ -1070,14 +1156,14 @@ type errDispatchSkipped struct {
 
 func (e *errDispatchSkipped) Error() string { return e.reason }
 
+func (s *AutopilotService) canQueueOfflineRun(ctx context.Context, ap db.Autopilot, agent db.Agent, verdict AgentVerdict) bool {
+	return ap.AssigneeType == "agent" && ap.ExecutionMode == "run_only" && s.TaskSvc.CanQueueOffline(ctx, agent, verdict)
+}
+
 // dispatchRunOnly enqueues a direct agent task without creating an issue.
 //
-// For squad autopilots, the executing agent is the squad leader resolved at
-// trigger time (Path A from MUL-2429). The same archived / runtime-bound /
-// runtime-online gates that the upstream admission check (shouldSkipDispatch)
-// applies also run here as belt-and-braces: if the leader changed between
-// admission and dispatch, or the runtime went offline in the gap, we still
-// fail closed instead of enqueueing a doomed task.
+// Recheck the leader at dispatch. Only directly assigned agents with an
+// ordered route can queue work while the primary is offline.
 func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot, run *db.AutopilotRun, actorUserID pgtype.UUID) error {
 	agent, _, err := s.resolveAutopilotLeader(ctx, ap)
 	if err != nil {
@@ -1093,7 +1179,7 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 	if err != nil {
 		return fmt.Errorf("check agent readiness: %w", err)
 	}
-	if !verdict.Ready() {
+	if !verdict.Ready() && !s.canQueueOfflineRun(ctx, ap, agent, verdict) {
 		return &errDispatchSkipped{reason: formatAdmissionReason(ap, verdict.Detail), code: verdict.Reason}
 	}
 
@@ -1131,7 +1217,7 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 		return &errDispatchSkipped{reason: formatAdmissionReason(ap, "workspace fail-closed: no accountable human for autopilot run"), code: dispatch.ReasonAttributionBlocked}
 	}
 	apSource, _, apEvidenceKind, apEvidenceRef := attributionCreateParams(autopilotAttr)
-	task, err := s.Queries.CreateAutopilotTask(ctx, db.CreateAutopilotTaskParams{
+	params := db.CreateAutopilotTaskParams{
 		ID:             dbid.NewV7(),
 		AgentID:        agent.ID,
 		RuntimeID:      agent.RuntimeID,
@@ -1150,22 +1236,74 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 		OriginatorSource:     apSource,
 		TriggerEvidenceKind:  apEvidenceKind,
 		TriggerEvidenceRefID: apEvidenceRef,
-	})
+	}
+	var task db.AgentTaskQueue
+	var linked db.AutopilotRun
+	var notices inbox.Deferred
+	if ap.AssigneeType == "agent" && s.TaskSvc.fallbackEnabled(ctx) {
+		params.Context, err = json.Marshal(map[string]string{
+			"autopilot_project_id": util.UUIDToString(ap.ProjectID),
+			"autopilot_goal":       autopilotGoal(util.UUIDToString(ap.ID), ap.Title, ap.Description.String),
+		})
+		if err != nil {
+			return err
+		}
+		err = s.TaskSvc.runInTx(ctx, func(q *db.Queries) error {
+			if run.WebhookDeliveryID.Valid {
+				if err := lockWebhookDispatch(ctx, q, run); err != nil {
+					return err
+				}
+			}
+			current, err := q.GetAgentForClaimUpdate(ctx, agent.ID)
+			if err != nil {
+				return err
+			}
+			if current.ArchivedAt.Valid || current.WorkspaceID != ap.WorkspaceID || current.OwnerID != agent.OwnerID || current.RuntimeID != agent.RuntimeID {
+				return errFallbackDenied
+			}
+			task, err = q.CreateAutopilotTask(ctx, params)
+			if err != nil {
+				return err
+			}
+			task, err = s.TaskSvc.routeNewFallback(ctx, q, task, current, &notices)
+			if err != nil {
+				return err
+			}
+			if !verdict.Ready() && !IsTeamFallbackTask(task) {
+				return errFallbackDenied
+			}
+			linked, err = q.UpdateAutopilotRunRunning(ctx, db.UpdateAutopilotRunRunningParams{ID: run.ID, TaskID: task.ID})
+			if err == nil && run.PlannedAt.Valid && !linked.PlannedAt.Valid {
+				return errScheduleReplaced
+			}
+			return err
+		})
+	} else {
+		task, err = s.Queries.CreateAutopilotTask(ctx, params)
+	}
+	if errors.Is(err, errFallbackDenied) || errors.Is(err, pgx.ErrNoRows) {
+		return &errDispatchSkipped{reason: formatAdmissionReason(ap, "assignee no longer available"), code: dispatch.ReasonTargetUnavailable}
+	}
 	if err != nil {
 		return fmt.Errorf("create autopilot task: %w", err)
 	}
+	notices.Flush(s.TaskSvc.Bus)
 	// Only a manual "run now" carries HumanAction; schedule/webhook fires do not.
 	s.TaskSvc.RecordHumanDelegation(ctx, autopilotAttr)
 
-	// Update run with task reference.
-	updatedRun, err := s.Queries.UpdateAutopilotRunRunning(ctx, db.UpdateAutopilotRunRunningParams{
-		ID:     run.ID,
-		TaskID: task.ID,
-	})
-	if err != nil {
-		slog.Warn("failed to update run with task_id", "run_id", util.UUIDToString(run.ID), "error", err)
+	if linked.ID.Valid {
+		*run = linked
 	} else {
-		*run = updatedRun
+		// Update run with task reference.
+		updatedRun, err := s.Queries.UpdateAutopilotRunRunning(ctx, db.UpdateAutopilotRunRunningParams{
+			ID:     run.ID,
+			TaskID: task.ID,
+		})
+		if err != nil {
+			slog.Warn("failed to update run with task_id", "run_id", util.UUIDToString(run.ID), "error", err)
+		} else {
+			*run = updatedRun
+		}
 	}
 
 	// Drop the empty-claim cache and wake the daemon. dispatchRunOnly
@@ -1212,12 +1350,13 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 	if err != nil {
 		return // no active run linked to this issue
 	}
-	autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
-	if err != nil {
+	if run.IssueCancellation != nil {
+		chain, err := s.loadDispatchChain(ctx, run)
+		if err == nil {
+			s.settleRecordedCancellation(ctx, run, chain)
+		}
 		return
 	}
-
-	wsID := util.UUIDToString(issue.WorkspaceID)
 
 	// Custom statuses only finalize terminal lifecycle (done/closed). Review
 	// completion remains exclusive to the fixed built-in key.
@@ -1256,9 +1395,19 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 			// settles the run; do not treat "not yet dispatched" as success.
 			return
 		}
+		autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
+		if err != nil {
+			return
+		}
+
+		wsID := util.UUIDToString(issue.WorkspaceID)
+
 		updatedRun, err := s.completeAutopilotRun(ctx, autopilotRunCompletion{
 			ID: run.ID,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
 		if err != nil {
 			slog.Warn("failed to complete autopilot run", "run_id", util.UUIDToString(run.ID), "error", err)
 			return
@@ -1266,18 +1415,40 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 		s.captureAutopilotRunCompleted(autopilot, updatedRun)
 		s.publishRunDone(wsID, updatedRun, "completed")
 	case "cancelled":
-		reason := "issue " + issue.Status
-		updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
-			ID:            run.ID,
-			FailureReason: pgtype.Text{String: reason, Valid: true},
-		})
-		if err != nil {
-			slog.Warn("failed to fail autopilot run", "run_id", util.UUIDToString(run.ID), "error", err)
-			return
-		}
-		s.captureAutopilotRunFailed(autopilot, updatedRun, updatedRun.Source, reason)
-		s.publishRunDone(wsID, updatedRun, "failed")
+		s.failLinkedRun(ctx, run, "issue "+issue.Status, dispatch.ReasonIssueCancelled)
 	}
+}
+
+// The issue transaction records the first cancellation and the tasks that
+// had finished at that point. Only the final dispatch attempt counts, even
+// if a mention or the parent of a pending retry had already completed.
+func (s *AutopilotService) settleRecordedCancellation(ctx context.Context, run db.AutopilotRun, chain autopilotDispatchChain) {
+	var record struct {
+		Status   string        `json:"status"`
+		Finished []pgtype.UUID `json:"finished"`
+	}
+	if json.Unmarshal(run.IssueCancellation, &record) != nil || record.Status == "" {
+		slog.Warn("invalid automation cancellation record", "run_id", run.ID)
+		return
+	}
+	if last, ok := chain.last(); ok && !chain.active() && slices.Contains(record.Finished, last.ID) {
+		s.settleRunFromDispatchTask(ctx, run, last)
+		return
+	}
+	s.failLinkedRun(ctx, run, "issue "+record.Status, dispatch.ReasonIssueCancelled)
+}
+
+// Pin the instructions without copying automation text into queue metadata.
+func autopilotGoal(id, title, description string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(id+"\x00"+title+"\x00"+description)))
+}
+
+// MatchesAutopilotGoal guards file handoff across edits to a run-only automation.
+func MatchesAutopilotGoal(t db.AgentTaskQueue, id, title, description string) bool {
+	var input struct {
+		Goal string `json:"autopilot_goal"`
+	}
+	return json.Unmarshal(t.Context, &input) == nil && input.Goal == autopilotGoal(id, title, description)
 }
 
 // SyncRunFromTask updates the autopilot run when a run_only task completes or fails.
@@ -1286,9 +1457,18 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 		return
 	}
 
+	// Failure events can arrive after the successor started or completed.
+	// Only the run's current attempt may settle its result and reservation.
 	run, err := s.Queries.GetAutopilotRun(ctx, task.AutopilotRunID)
 	if err != nil {
 		return
+	}
+	var expectedTaskID pgtype.UUID
+	if IsTeamFallbackTask(task) {
+		if run.TaskID != task.ID || run.Status != "running" {
+			return
+		}
+		expectedTaskID = task.ID
 	}
 
 	autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
@@ -1300,9 +1480,13 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 	switch task.Status {
 	case "completed":
 		updatedRun, err := s.completeAutopilotRun(ctx, autopilotRunCompletion{
-			ID:     run.ID,
-			Result: task.Result,
+			ExpectedTaskID: expectedTaskID,
+			ID:             run.ID,
+			Result:         task.Result,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
 		if err != nil {
 			slog.Warn("failed to complete autopilot run from task", "run_id", util.UUIDToString(run.ID), "error", err)
 			return
@@ -1311,10 +1495,19 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 		s.publishRunDone(wsID, updatedRun, "completed")
 	case "failed", "cancelled":
 		reason := taskFailureReasonForAutopilotRun(task)
+		var code pgtype.Text
+		if task.Status == "cancelled" && task.CancelledByType.Valid && task.CancelledByType.String == "member" && task.CancelledByID.Valid {
+			code = pgtype.Text{String: string(dispatch.ReasonMemberCancelled), Valid: true}
+		}
 		updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
-			ID:            run.ID,
-			FailureReason: pgtype.Text{String: reason, Valid: reason != ""},
+			ExpectedTaskID: expectedTaskID,
+			ID:             run.ID,
+			ReasonCode:     code,
+			FailureReason:  pgtype.Text{String: reason, Valid: reason != ""},
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
 		if err != nil {
 			slog.Warn("failed to fail autopilot run from task", "run_id", util.UUIDToString(run.ID), "error", err)
 			return
@@ -1341,7 +1534,7 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 // auto-pause monitor excludes issue_created/running runs, a consistently
 // failing autopilot would never trip the auto-pause either.
 //
-// "Terminal" means no task is still active for the issue. FailTask enqueues an
+// "Terminal" means no attempt in the dispatch chain is active. FailTask enqueues an
 // auto-retry for infra-shaped failures (timeout, runtime offline/recovery,
 // codex no-progress) BEFORE it broadcasts the failure event, so an active task
 // here means another attempt is already in flight — we wait for it instead of
@@ -1362,7 +1555,7 @@ func (s *AutopilotService) SyncRunFromLinkedIssueTask(ctx context.Context, task 
 	if err != nil {
 		return // no active run linked to this issue
 	}
-	// Only the autopilot's own dispatch (and its auto-retries) settles the
+	// Only the autopilot's own dispatch, transfers and retries settle the
 	// run. Other tasks on the issue — an @mention, a comment reply — say
 	// nothing about whether the autopilot's execution succeeded.
 	chain, err := s.loadDispatchChain(ctx, run)
@@ -1374,15 +1567,17 @@ func (s *AutopilotService) SyncRunFromLinkedIssueTask(ctx context.Context, task 
 		)
 		return
 	}
-	if !chain.contains(task.ID) {
+	// A late failure must not settle a replacement, including a stopped
+	// retry whose outcome now depends on delivery of the issue itself.
+	latest, ok := chain.last()
+	if !ok || latest.ID != task.ID || latest.Status != task.Status || chain.active() {
 		return
 	}
-	if task.Status == "failed" && chain.active() {
-		// A still-active attempt — typically the auto-retry FailTask just
-		// enqueued — means the dispatch isn't terminal yet; wait for it.
+	if run.IssueCancellation != nil {
+		s.settleRecordedCancellation(ctx, run, chain)
 		return
 	}
-	s.settleRunFromDispatchTask(ctx, run, task)
+	s.settleRunFromDispatchTask(ctx, run, latest)
 }
 
 // settleRunFromDispatchTask completes or fails an active create_issue run from
@@ -1395,21 +1590,28 @@ func (s *AutopilotService) settleRunFromDispatchTask(ctx context.Context, run db
 	if task.Status != "failed" {
 		return
 	}
+	s.failLinkedRun(ctx, run, taskFailureReasonForAutopilotRun(task), "")
+}
+
+func (s *AutopilotService) failLinkedRun(ctx context.Context, run db.AutopilotRun, reason string, code dispatch.ReasonCode) {
 	autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
 	if err != nil {
 		return
 	}
 
-	reason := taskFailureReasonForAutopilotRun(task)
 	updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
-		ID:            run.ID,
-		FailureReason: pgtype.Text{String: reason, Valid: reason != ""},
+		ReasonCode:           pgtype.Text{String: string(code), Valid: code != ""},
+		ObservedCancellation: run.IssueCancellation != nil,
+		ID:                   run.ID,
+		FailureReason:        pgtype.Text{String: reason, Valid: reason != ""},
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
 	if err != nil {
-		slog.Warn("failed to fail autopilot run from linked issue task",
+		slog.Warn("could not record linked automation failure",
 			"run_id", util.UUIDToString(run.ID),
-			"issue_id", util.UUIDToString(task.IssueID),
-			"task_id", util.UUIDToString(task.ID),
+			"issue_id", util.UUIDToString(run.IssueID),
 			"error", err,
 		)
 		return
@@ -1427,8 +1629,12 @@ func (s *AutopilotService) completeRunFromLinkedIssueTask(ctx context.Context, r
 		return
 	}
 	updatedRun, err := s.completeAutopilotRun(ctx, autopilotRunCompletion{
-		ID: run.ID,
+		ObservedCancellation: run.IssueCancellation != nil,
+		ID:                   run.ID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
 	if err != nil {
 		slog.Warn("failed to complete autopilot run from linked issue task",
 			"run_id", util.UUIDToString(run.ID),
@@ -1443,19 +1649,10 @@ func (s *AutopilotService) completeRunFromLinkedIssueTask(ctx context.Context, r
 }
 
 // autopilotDispatchChain is the create_issue run's own dispatch: the task
-// recorded in autopilot_run.task_id at dispatch time plus its auto-retry
-// descendants (retry_of_task_id lineage), oldest first.
+// recorded in autopilot_run.task_id followed by retries and explicit
+// queued-task transfers, in dispatch order.
 type autopilotDispatchChain struct {
 	tasks []db.AgentTaskQueue
-}
-
-func (c autopilotDispatchChain) contains(id pgtype.UUID) bool {
-	for _, t := range c.tasks {
-		if t.ID == id {
-			return true
-		}
-	}
-	return false
 }
 
 // active reports whether any attempt in the chain is not yet terminal.
@@ -1520,18 +1717,52 @@ func (s *AutopilotService) loadDispatchChain(ctx context.Context, run db.Autopil
 			)
 		}
 	}
-	// Walk oldest first so each retry's parent is seen before the retry.
-	inChain := map[pgtype.UUID]bool{}
-	var chain autopilotDispatchChain
+	return dispatchChainFromTasks(rootID, tasks), nil
+}
+
+// An explicit transfer can merge into an older queued task. Follow the
+// recorded edges instead of assuming the replacement has a later timestamp.
+// ListTasksByIssue limits both ends of every edge to this issue.
+func dispatchChainFromTasks(rootID pgtype.UUID, tasks []db.AgentTaskQueue) autopilotDispatchChain {
+	byID := make(map[pgtype.UUID]int, len(tasks))
+	retries := make(map[pgtype.UUID][]pgtype.UUID)
 	for i := len(tasks) - 1; i >= 0; i-- {
-		t := tasks[i]
-		if t.ID != rootID && !(t.RetryOfTaskID.Valid && inChain[t.RetryOfTaskID]) {
+		task := &tasks[i]
+		byID[task.ID] = i
+		if parent := task.RetryOfTaskID; parent.Valid {
+			retries[parent] = append(retries[parent], task.ID)
+		}
+	}
+	var chain autopilotDispatchChain
+	for pending := []pgtype.UUID{rootID}; len(pending) > 0; {
+		id := pending[0]
+		pending = pending[1:]
+		i, ok := byID[id]
+		if !ok {
 			continue
 		}
-		inChain[t.ID] = true
-		chain.tasks = append(chain.tasks, t)
+		delete(byID, id)
+		task := &tasks[i]
+		chain.tasks = append(chain.tasks, *task)
+		pending = append(pending, retries[id]...)
+		if task.Status != "cancelled" {
+			continue
+		}
+		var transfer struct {
+			Source string `json:"reassigned_cancelled_task_id"`
+			Target string `json:"reassigned_to_task_id"`
+			Agent  string `json:"reassigned_to_agent_id"`
+		}
+		// A copied context on a retry or rerun is not a new transfer.
+		if json.Unmarshal(task.Context, &transfer) != nil || transfer.Source != util.UUIDToString(id) {
+			continue
+		}
+		target, err := util.ParseUUID(transfer.Target)
+		if j, exists := byID[target]; err == nil && exists && transfer.Agent == util.UUIDToString(tasks[j].AgentID) {
+			pending = append(pending, target)
+		}
 	}
-	return chain, nil
+	return chain
 }
 
 // issueAwaitsAgentDispatch reports whether the linked issue is still assigned
@@ -1568,6 +1799,9 @@ func taskFailureReasonForAutopilotRun(task db.AgentTaskQueue) string {
 	}
 	if task.FailureReason.Valid && strings.TrimSpace(task.FailureReason.String) != "" {
 		return task.FailureReason.String
+	}
+	if task.Status == "cancelled" {
+		return "task cancelled"
 	}
 	return "task failed"
 }
@@ -1627,8 +1861,7 @@ func (s *AutopilotService) failRun(ctx context.Context, runID pgtype.UUID, reaso
 // shouldSkipDispatch is the pre-flight admission check from MUL-1899.
 // Returns (reason, true) when dispatching now would only enqueue a doomed
 // task — i.e. the assignee (or, for squad autopilots, the squad leader) is
-// gone, archived, has no runtime bound, or its runtime is not currently
-// online. Returns ("", false) on the happy path.
+// gone, archived, unbound, or offline without a supported waiting route.
 //
 // Errors are split into two classes:
 //   - pgx.ErrNoRows / errSquadArchived (the row truly doesn't exist or is
@@ -1686,7 +1919,7 @@ func (s *AutopilotService) shouldSkipDispatch(ctx context.Context, ap db.Autopil
 		)
 		return "", "", false
 	}
-	if !verdict.Ready() {
+	if !verdict.Ready() && !s.canQueueOfflineRun(ctx, ap, agent, verdict) {
 		// A merely-offline machine still gets create_issue work: the issue is
 		// written server-side and the run waits for the laptop to come back. An
 		// unusable runtime does not qualify — nothing there can run until a

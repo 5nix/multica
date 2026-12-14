@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
@@ -214,7 +216,7 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		},
 	}
 
-	var history traePromptHistory
+	history := traePromptHistory{recordPlan: opts.RecordProjectPlan}
 	var readerErr error
 	readerDone := make(chan struct{})
 	go func() {
@@ -233,6 +235,10 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 				continue
 			}
 			if streamingCurrentTurn.Load() {
+				if reply, method := history.projectRequest(runCtx, &opts, c.sessionID, frame); reply != nil {
+					c.writeAgentRequestResponse(method, reply)
+					continue
+				}
 				history.observe(c.sessionID, frame)
 			}
 			c.handleEnvelope(frame)
@@ -265,13 +271,17 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		var resumeRejected bool
 		effectiveModel := strings.TrimSpace(opts.Model)
 
+		capabilities := map[string]any{}
+		if opts.WriteProjectText != nil || opts.ReadProjectText != nil {
+			capabilities["fs"] = map[string]bool{"writeTextFile": opts.WriteProjectText != nil, "readTextFile": opts.ReadProjectText != nil}
+		}
 		initResult, err := c.request(runCtx, "initialize", map[string]any{
 			"protocolVersion": 1,
 			"clientInfo": map[string]any{
 				"name":    "multica-agent-sdk",
 				"version": "0.2.0",
 			},
-			"clientCapabilities": map[string]any{},
+			"clientCapabilities": capabilities,
 		})
 		if err != nil {
 			finalStatus = "failed"
@@ -438,7 +448,7 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		// the provider-error promotion below see a terminal marker.
 		drainCtx, drainCancel := context.WithTimeout(context.Background(), traecliReaderDrainGrace)
 		stopDrain := context.AfterFunc(drainCtx, cancel)
-		var noToolCallsStarted bool
+		var noToolCallsStarted, processTreeStopped bool
 		select {
 		case <-readerDone:
 			// Closing stdin lets Trae flush late notifications. A forced stop or
@@ -450,6 +460,11 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		case <-stderrDone:
 			if noToolCallsStarted {
 				noToolCallsStarted = wait() == nil && runCtx.Err() == nil && drainCtx.Err() == nil
+				// A reaped leader can leave descendants behind with all pipes closed.
+				// Check ownership before the deferred release and before cancellation.
+				processTreeStopped = noToolCallsStarted && history.singleAttempt && !resumeRejected &&
+					(opts.ResumeSessionID == "" || sessionID == opts.ResumeSessionID) &&
+					waitProcessGroupGone(cmd, 0) && runCtx.Err() == nil && drainCtx.Err() == nil
 			}
 		case <-drainCtx.Done():
 			noToolCallsStarted = false
@@ -487,6 +502,7 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		resCh <- Result{
 			Status:             finalStatus,
 			NoToolCallsStarted: noToolCallsStarted,
+			ProcessTreeStopped: processTreeStopped,
 			Output:             finalOutput,
 			Error:              finalError,
 			DurationMs:         duration.Milliseconds(),
@@ -502,8 +518,70 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 // The ACP reader owns this state. Observe frames before the lossy display stream,
 // from session/prompt through EOF, so an orphan update or a late tool start counts.
 type traePromptHistory struct {
-	sawTurn   bool
-	uncertain bool
+	recordPlan    func(protocol.ProjectPlan) bool
+	sawTurn       bool
+	sawResponse   bool
+	singleAttempt bool
+	uncertain     bool
+}
+
+func (h *traePromptHistory) projectRequest(ctx context.Context, opts *ExecOptions, session string, frame map[string]json.RawMessage) (map[string]any, string) {
+	if frame["id"] == nil || (opts.ReadProjectText == nil && opts.WriteProjectText == nil) {
+		return nil, ""
+	}
+	var method string
+	if json.Unmarshal(frame["method"], &method) != nil {
+		return nil, ""
+	}
+	read := method == "fs/read_text_file" && opts.ReadProjectText != nil
+	write := method == "fs/write_text_file" && opts.WriteProjectText != nil
+	if !read && !write {
+		return nil, ""
+	}
+	var req struct {
+		Session string  `json:"sessionId"`
+		Path    string  `json:"path"`
+		Content *string `json:"content"`
+		Line    *int    `json:"line"`
+		Limit   *int    `json:"limit"`
+	}
+	reply := map[string]any{"jsonrpc": "2.0", "id": frame["id"]}
+	if !h.sawResponse && string(frame["id"]) != "null" && frame["result"] == nil && frame["error"] == nil &&
+		json.Unmarshal(frame["params"], &req) == nil && session != "" && req.Session == session {
+		if write {
+			if req.Content != nil && opts.WriteProjectText(ctx, req.Path, []byte(*req.Content)) == nil {
+				reply["result"] = struct{}{}
+				return reply, method
+			}
+		} else if (req.Line == nil || *req.Line > 0) && (req.Limit == nil || *req.Limit > 0) {
+			if data, err := opts.ReadProjectText(ctx, req.Path); err == nil {
+				reply["result"] = map[string]string{"content": projectTextRange(string(data), req.Line, req.Limit)}
+				return reply, method
+			} else if err == protocol.ErrProjectFileAbsent {
+				reply["error"] = map[string]any{"code": -32002, "message": "Project file not found"}
+				return reply, method
+			}
+		}
+	}
+	h.uncertain = true
+	reply["error"] = map[string]any{"code": -32602, "message": "Project file access denied"}
+	return reply, method
+}
+
+func projectTextRange(text string, line, limit *int) string {
+	if line != nil {
+		for n := 1; n < *line && text != ""; n++ {
+			_, text, _ = strings.Cut(text, "\n")
+		}
+	}
+	if limit != nil {
+		rest := text
+		for n := 0; n < *limit && rest != ""; n++ {
+			_, rest, _ = strings.Cut(rest, "\n")
+		}
+		return text[:len(text)-len(rest)]
+	}
+	return text
 }
 
 func (h *traePromptHistory) observe(sessionID string, frame map[string]json.RawMessage) {
@@ -516,6 +594,15 @@ func (h *traePromptHistory) observe(sessionID string, frame map[string]json.RawM
 		if frame["method"] != nil || (frame["result"] == nil && frame["error"] == nil) {
 			h.uncertain = true
 		}
+		// Only one prompt response is expected while the turn gate is open.
+		var failure struct {
+			Data struct {
+				Streams []json.RawMessage `json:"trae_stream_errors"`
+			} `json:"data"`
+		}
+		h.singleAttempt = !h.sawResponse && frame["result"] == nil &&
+			json.Unmarshal(frame["error"], &failure) == nil && len(failure.Data.Streams) == 1
+		h.sawResponse = true
 		return
 	}
 	var method string
@@ -542,6 +629,19 @@ func (h *traePromptHistory) observe(sessionID string, frame map[string]json.RawM
 			Kind string `json:"sessionUpdate"`
 		}
 		_ = json.Unmarshal(params.Update, &meta)
+		if meta.Kind == "plan" && method == "session/update" && !h.sawResponse && h.recordPlan != nil {
+			// A complete plan replaces the previous one. A plan alone never
+			// establishes a clean turn or clears earlier tool activity.
+			var plan struct {
+				Kind    string               `json:"sessionUpdate"`
+				Entries protocol.ProjectPlan `json:"entries"`
+			}
+			decoder := json.NewDecoder(bytes.NewReader(params.Update))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&plan) == nil && plan.Entries != nil && plan.Entries.Valid() && h.recordPlan(plan.Entries) {
+				return
+			}
+		}
 		if meta.Kind == "available_commands_update" || meta.Kind == "session_info_update" {
 			return
 		}

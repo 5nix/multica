@@ -34,12 +34,10 @@ func requireSessionExcluded(t *testing.T, sessionID pgtype.Text, err error) {
 	}
 }
 
-// setupRerunTestFixture creates an issue assigned to the integration test
-// agent and returns (issueID, agentID, runtimeID).
-func setupRerunTestFixture(t *testing.T) (string, string, string) {
+// Chat-only tests share the runtime but do not need a numbered issue.
+func rerunTestAgent(t *testing.T) (string, string) {
 	t.Helper()
 	ctx := context.Background()
-
 	var agentID, runtimeID string
 	if err := testPool.QueryRow(ctx, `
 		SELECT a.id, a.runtime_id FROM agent a
@@ -52,6 +50,16 @@ func setupRerunTestFixture(t *testing.T) (string, string, string) {
 		t.Fatalf("failed to find test agent: %v", err)
 	}
 
+	return agentID, runtimeID
+}
+
+// setupRerunTestFixture creates an issue assigned to the integration test
+// agent and returns (issueID, agentID, runtimeID).
+func setupRerunTestFixture(t *testing.T) (string, string, string) {
+	t.Helper()
+	ctx := context.Background()
+
+	agentID, runtimeID := rerunTestAgent(t)
 	var issueID string
 	// Pick the next per-workspace number to avoid colliding with the
 	// uq_issue_workspace_number unique constraint when multiple fixtures

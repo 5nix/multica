@@ -6,8 +6,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import {
   agentBuilderSessionKeys,
+  MAX_AGENT_FALLBACK_ROWS,
   toStoredAgentDraft,
 } from "@multica/core/agents";
+import { useFeatureEnabled } from "@multica/core/config";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { usePaidFeatureAccess } from "@multica/core/billing";
 import { useWorkspacePaths } from "@multica/core/paths";
@@ -20,6 +22,8 @@ import { useBackOrReplace, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
 import { ProviderLogo } from "../../runtimes/components/provider-logo";
 import { splitRuntimeName } from "../../runtimes/components/runtime-machines";
+import { isDesktopShell } from "../../platform/local-directory";
+import { FallbackEditor, type FallbackRow } from "../components/inspector/fallback-editor";
 import { AgentConfigurationPanel } from "./agent-configuration-panel";
 import { CreateAgentFooter } from "./create-agent-footer";
 import { AgentCreateChip, AgentCreateShell } from "./create-shell";
@@ -115,7 +119,23 @@ export function ManualCreateAgentPage() {
     runtimeId: runtimeParam,
   });
 
+  const runtime = form.selectedRuntime;
+  const fallbackEnabled = useFeatureEnabled("team_fallback", false);
+  const fallbackScope =
+    fallbackEnabled && !isDesktopShell() && wsId && form.currentUserId &&
+    runtime && runtime.provider !== "qoder_cloud" && (!duplicateId || duplicateSeeded)
+      ? JSON.stringify([wsId, form.currentUserId, duplicateId, squadId, runtimeParam, runtime.id])
+      : null;
+  // Keep only the extra rows. Native model and thinking edits remain authoritative.
+  const [fallback, setFallback] = useState<{
+    scope: string;
+    rows: FallbackRow[];
+  } | null>(null);
+  if (fallback && fallback.scope !== fallbackScope) setFallback(null);
+  const alternates = fallback?.scope === fallbackScope ? fallback.rows : [];
+
   const submit = useCreateAgentSubmit({
+    fallbackAlternates: alternates.length ? alternates : undefined,
     draft: form.draft,
     runtimeId: form.selectedRuntime?.id ?? null,
     runtimeProvider: form.selectedRuntime?.provider,
@@ -146,7 +166,6 @@ export function ManualCreateAgentPage() {
   // Hands the current draft to a builder conversation on the same runtime.
   const [startingAi, setStartingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const runtime = form.selectedRuntime;
   const canAskAi =
     !!runtime && runtime.runtime_mode !== "cloud" && runtime.status === "online";
   const askAi = async () => {
@@ -183,7 +202,8 @@ export function ManualCreateAgentPage() {
   };
 
   const canCreate =
-    form.draft.name.trim().length > 0 && form.draftReady && !submit.creating;
+    form.draft.name.trim().length > 0 && form.draftReady && !submit.creating &&
+    alternates.every((row) => !!row.runtime_id);
 
   if (needsRuntime) return null;
 
@@ -230,7 +250,7 @@ export function ManualCreateAgentPage() {
                 <div className="flex flex-col items-end gap-1">
                   <Button
                     variant="outline"
-                    disabled={startingAi}
+                    disabled={startingAi || alternates.length > 0}
                     onClick={() => void askAi()}
                   >
                     {startingAi ? (
@@ -261,6 +281,28 @@ export function ManualCreateAgentPage() {
               submit.clearNameError();
               form.setDraft((current) => ({ ...current, name }));
             }}
+            fallbackEditor={fallbackScope && runtime ? (
+              <div className="px-4 pb-4">
+                <FallbackEditor
+                  key={fallbackScope}
+                  hidePrimary
+                  maxRows={MAX_AGENT_FALLBACK_ROWS}
+                  value={[
+                    {
+                      runtime_id: runtime.id,
+                      model: form.draft.model,
+                      thinking_level: form.draft.thinkingLevel,
+                    },
+                    ...alternates,
+                  ]}
+                  runtimes={form.runtimes}
+                  members={form.members}
+                  currentUserId={form.currentUserId}
+                  canEdit={!submit.creating && !startingAi}
+                  onChange={(rows) => setFallback({ scope: fallbackScope, rows: rows.slice(1) })}
+                />
+              </div>
+            ) : null}
             runtimeSummary={
               duplicateId ? undefined : (
                 <RuntimeSummaryCard

@@ -23,6 +23,7 @@ import { useWorkspacePaths } from "@multica/core/paths";
 import { useActorName } from "@multica/core/workspace/hooks";
 import type { Autopilot } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
+import { runCancellationReason } from "./run-status";
 import { WorkspaceWakeups } from "./workspace-wakeups";
 import { useNavigation } from "../../navigation";
 import { ActorAvatar } from "../../common/actor-avatar";
@@ -153,9 +154,11 @@ function runStatusDotClass(status: string | null | undefined): string {
 
 function LastRunCell({ autopilot }: { autopilot: Autopilot }) {
   const { t } = useT("autopilots");
+  const { t: tAgents } = useT("agents");
   const timeAgo = useTimeAgo();
   if (!autopilot.last_run_at) return <CollectionEmptyValue />;
   const status = autopilot.last_run_status;
+  const cancelled = runCancellationReason(status, autopilot.last_run_reason_code) !== null;
   const knownStatus =
     status === "issue_created" ||
     status === "running" ||
@@ -168,11 +171,13 @@ function LastRunCell({ autopilot }: { autopilot: Autopilot }) {
     <>
       <span
         title={
-          knownStatus
-            ? t(($) => $.run_status[knownStatus])
-            : (status ?? undefined)
+          cancelled
+            ? tAgents(($) => $.transcript.status_cancelled)
+            : knownStatus
+              ? t(($) => $.run_status[knownStatus])
+              : (status ?? undefined)
         }
-        className={`size-1.5 shrink-0 rounded-full ${runStatusDotClass(status)}`}
+        className={`size-1.5 shrink-0 rounded-full ${runStatusDotClass(cancelled ? "cancelled" : status)}`}
       />
       <span className="tabular-nums">{timeAgo(autopilot.last_run_at)}</span>
     </>

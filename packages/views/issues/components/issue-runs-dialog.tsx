@@ -789,7 +789,7 @@ const COL = {
   status: "w-20 shrink-0",
   tokens: "w-14 shrink-0 text-right",
   cost: "shrink-0 break-words whitespace-normal text-right",
-  actions: "w-14 shrink-0",
+  actions: "w-14 shrink-0 group-has-[[data-fresh-rerun]]/runs:w-20",
   toggle: "w-6 shrink-0",
 } as const;
 
@@ -814,7 +814,7 @@ function RunDayList({ timeline, issueId, showIssue }: { timeline: RunTimeline; i
   }, [locale, t]);
 
   return (
-    <div>
+    <div className="group/runs">
       <div
         aria-hidden
         className="sticky top-0 z-10 flex h-8 items-center gap-2 border-b bg-popover text-micro font-medium text-muted-foreground"
