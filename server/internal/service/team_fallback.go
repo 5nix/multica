@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/inbox"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/teamfallback"
 	"github.com/multica-ai/multica/server/internal/teamquota"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -51,7 +52,7 @@ func IsTeamFallbackTask(t db.AgentTaskQueue) bool {
 	return len(t.Context) > 0 && json.Unmarshal(t.Context, &fields) == nil && fields["team_fallback"] != nil
 }
 
-func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t db.AgentTaskQueue) error {
+func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, f db.TeamTaskFallback) error {
 	if !IsTeamFallbackTask(t) {
 		return nil
 	}
@@ -65,6 +66,11 @@ func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t d
 	if !ok {
 		return errFallbackDenied
 	}
+	return checkFallbackSource(ctx, q, t, f.WorkspaceID, f.OwnerID)
+}
+
+func checkFallbackSource(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, workspace, owner pgtype.UUID) error {
+	var projects []pgtype.UUID
 	if t.ChatSessionID.Valid {
 		// A user can attach a project after sending the message. Repeat the
 		// check at assembly, token issuance and start without reversing locks.
@@ -72,7 +78,41 @@ func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t d
 		if err != nil {
 			return err
 		}
-		if !eligibleFallbackChat(t, session) {
+		if session.WorkspaceID != workspace || !eligibleFallbackChat(t, session) {
+			return errFallbackDenied
+		}
+		if session.ProjectID.Valid {
+			projects = append(projects, session.ProjectID)
+		}
+	} else if t.AutopilotRunID.Valid {
+		run, err := q.GetAutopilotRun(ctx, t.AutopilotRunID)
+		if err != nil {
+			return err
+		}
+		ap, err := q.GetAutopilot(ctx, run.AutopilotID)
+		if err != nil {
+			return err
+		}
+		if ap.WorkspaceID != workspace || ap.AssigneeType != "agent" || ap.AssigneeID != t.AgentID ||
+			ap.ExecutionMode != "run_only" || (run.TaskID.Valid && run.TaskID != t.ID) {
+			return errFallbackDenied
+		}
+		if ap.ProjectID.Valid {
+			projects = append(projects, ap.ProjectID)
+		}
+	} else if t.IssueID.Valid {
+		var err error
+		projects, err = projectaccess.TaskProjects(ctx, q, t)
+		if err != nil {
+			return err
+		}
+	}
+	if len(projects) > 0 {
+		hidden, err := projectaccess.ForPrincipals(ctx, q, workspace, projectaccess.RunPrincipals(t, owner)...)
+		if err != nil {
+			return err
+		}
+		if !hidden.CanSeeProjects(projects) || slices.Contains(projects, projectaccess.Unresolved) {
 			return errFallbackDenied
 		}
 	}
@@ -122,11 +162,11 @@ func (s *TaskService) ResolveTeamFallback(ctx context.Context, q *db.Queries, t 
 	if !IsTeamFallbackTask(t) || a.ID != t.AgentID {
 		return db.Agent{}, errFallbackDenied
 	}
-	if err := s.checkFallbackStart(ctx, q, t); err != nil {
-		return db.Agent{}, err
-	}
 	f, targets, err := loadFallback(ctx, q, t)
 	if err != nil {
+		return db.Agent{}, err
+	}
+	if err := s.checkFallbackStart(ctx, q, t, f); err != nil {
 		return db.Agent{}, err
 	}
 	if f.OwnerID != a.OwnerID || f.WorkspaceID != a.WorkspaceID || f.Waiting {
@@ -323,11 +363,16 @@ func (s *TaskService) routeNewIssue(ctx context.Context, q *db.Queries, t db.Age
 	return s.routeNewFallback(ctx, q, t, a, notices)
 }
 
-// A direct turn has its own input batch. Do not move project resources or
-// per-run connections to another runtime without a separate execution grant.
+// A queued turn cannot gain or switch project access through a session edit.
 func eligibleFallbackChat(t db.AgentTaskQueue, session db.ChatSession) bool {
-	return t.InitiatorUserID.Valid && t.InitiatorUserID == session.CreatorID && session.AgentID == t.AgentID &&
-		session.Status == "active" && !session.ProjectID.Valid && !session.IsAgentIntro &&
+	var input struct {
+		ProjectID string `json:"chat_project_id"`
+	}
+	if len(t.Context) != 0 && json.Unmarshal(t.Context, &input) != nil {
+		return false
+	}
+	return input.ProjectID == util.UUIDToString(session.ProjectID) && t.InitiatorUserID.Valid && t.InitiatorUserID == session.CreatorID && session.AgentID == t.AgentID &&
+		session.Status == "active" && !session.IsAgentIntro &&
 		t.ChatSessionID == session.ID && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid &&
 		len(t.RuntimeMcpOverlay) == 0 && len(t.RuntimeConnectedApps) == 0
 }
@@ -717,7 +762,7 @@ func (s *TaskService) fallbackLaunchBlock(ctx context.Context, q *db.Queries, t 
 	if rt.Status == "offline" {
 		return taskfailure.ReasonRuntimeOffline, nil
 	}
-	if err := s.checkFallbackStart(ctx, q, t); err != nil {
+	if err := s.checkFallbackStart(ctx, q, t, f); err != nil {
 		return "", err
 	}
 	expired, err := s.loginExpired(ctx, q, rt)

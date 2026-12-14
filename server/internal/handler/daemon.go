@@ -4311,7 +4311,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		directFallback := fallback && !task.ChannelContextRevision.Valid && errors.Is(deliveryErr, pgx.ErrNoRows) &&
 			!task.RegenerateQuickActionsFor.Valid && resp.WakeupID == "" &&
 			runtime.Provider != "qoder_cloud" && !isQoderManagedDaemonID(runtime.DaemonID.String)
-		if fallback && (!directFallback || cs.AgentID != task.AgentID || cs.ProjectID.Valid || cs.CreatorID != task.InitiatorUserID) {
+		if fallback && (!directFallback || cs.AgentID != task.AgentID || cs.ProjectID != chatProjectID || cs.CreatorID != task.InitiatorUserID) {
 			return resp, nil, nil, 0, 0, h.rejectFallbackDelivery(r.Context(), task)
 		}
 		guardResume := directFallback || (chat.RoutedHistory && !task.ChannelContextRevision.Valid)

@@ -21,6 +21,9 @@ func WithInteractiveChat(ctx context.Context, user, session pgtype.UUID) context
 
 func directChatContext(ctx context.Context, session db.ChatSession, initiator, uploader, task pgtype.UUID, actor string) []byte {
 	fields := map[string]string{"chat_input_actor_type": actor}
+	if session.ProjectID.Valid {
+		fields["chat_project_id"] = util.UUIDToString(session.ProjectID)
+	}
 	live, ok := ctx.Value(interactiveChatKey{}).(interactiveChat)
 	if ok && actor == "member" && initiator.Valid && initiator == session.CreatorID && initiator == uploader &&
 		live.user == initiator && live.session == session.ID && session.ID.Valid && task.Valid {

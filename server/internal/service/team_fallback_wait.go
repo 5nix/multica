@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/inbox"
-	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -33,42 +32,17 @@ func deliverFallbackWait(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 	if err != nil || !allowed {
 		return err
 	}
-	switch {
-	case t.ChatSessionID.Valid:
-		session, err := q.GetChatSession(ctx, t.ChatSessionID)
+	if t.ChatSessionID.Valid && recipient != t.InitiatorUserID {
+		return nil
+	}
+	if !t.ChatSessionID.Valid && !t.IssueID.Valid && !t.DocID.Valid && !t.AutopilotRunID.Valid {
+		return nil
+	}
+	if err := checkFallbackSource(ctx, q, t, workspace, a.OwnerID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
-		if err != nil {
-			return err
-		}
-		if session.WorkspaceID != workspace || recipient != t.InitiatorUserID || !eligibleFallbackChat(t, session) {
-			return nil
-		}
-	case t.DocID.Valid:
-		if err := checkFallbackDoc(ctx, q, t); err != nil {
-			if errors.Is(err, errFallbackDenied) {
-				return nil
-			}
-			return err
-		}
-	case t.IssueID.Valid:
-		if _, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: t.IssueID, WorkspaceID: workspace}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		hidden, err := projectaccess.ForPrincipals(ctx, q, workspace, recipient)
-		if err != nil {
-			return err
-		}
-		projects, err := projectaccess.TaskProjects(ctx, q, t)
-		if err != nil || !hidden.CanSeeProjects(projects) {
-			return err
-		}
-	default:
-		return nil
+		return err
 	}
 	// Keep the notice standalone. Linking the issue would let inbox readers
 	// enrich it with the issue title and project metadata.

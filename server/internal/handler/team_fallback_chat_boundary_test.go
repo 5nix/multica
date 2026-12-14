@@ -46,21 +46,11 @@ func TestTeamFallbackChatBoundaryProjectSession(t *testing.T) {
 	f := newFallbackChat(t, true)
 	projectID := createChatProjectTestProject(t, testWorkspaceID, "Chat boundary", "")
 	dbfx.Exec(t, "UPDATE chat_session SET project_id=$2 WHERE id=$1", f.session, projectID)
-	task := f.send(t, "project turn", f.primary)
-	if n := dbfx.Count(t, "SELECT count(*) FROM team_task_fallback WHERE task_id=$1", task.id); n != 0 {
-		t.Fatalf("project task has %d fallback rows, want none", n)
-	}
-	claimed, err := testHandler.TaskService.ClaimTaskForRuntime(t.Context(), parseUUID(f.backup.RuntimeID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if claimed != nil {
-		t.Fatalf("backup claimed task %s", uuidToString(claimed.ID))
-	}
+	task := f.send(t, "project turn", f.backup)
 	f.recoverPrimary(t)
-	got := f.deliver(t, task, f.primary, false)
-	if got.ProjectID != projectID {
-		t.Fatalf("primary received project %q, want %q", got.ProjectID, projectID)
+	got := f.deliver(t, task, f.backup, false)
+	if got.ProjectID != projectID || got.PriorWorkDir != "" || got.PriorSessionID != "" {
+		t.Fatal("backup did not receive a fresh project turn")
 	}
 }
 

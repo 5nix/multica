@@ -51,9 +51,8 @@ func TestTeamFallbackChatExitNativeClaim(t *testing.T) {
 				if exit == "project" {
 					projectID = createChatProjectTestProject(t, testWorkspaceID, "Chat exit", "")
 					dbfx.Exec(t, "UPDATE chat_session SET project_id=$2 WHERE id=$1", f.session, projectID)
-				} else {
-					dbfx.Exec(t, "UPDATE team_agent_fallback SET rows=rows-1, version=version+1 WHERE agent_id=$1", f.agent)
 				}
+				dbfx.Exec(t, "UPDATE team_agent_fallback SET rows=rows-1, version=version+1 WHERE agent_id=$1", f.agent)
 				f.recoverPrimary(t)
 				next := f.send(t, "native question", f.primary)
 				if dbfx.Count(t, "SELECT count(*) FROM team_task_fallback WHERE task_id=$1", next.id) != 0 {

@@ -1070,6 +1070,15 @@ type errDispatchSkipped struct {
 
 func (e *errDispatchSkipped) Error() string { return e.reason }
 
+func (s *AutopilotService) canQueueOfflineRun(ctx context.Context, ap db.Autopilot, agent db.Agent, verdict AgentVerdict) bool {
+	if verdict.Availability != AgentWaitable || ap.AssigneeType != "agent" || ap.ExecutionMode != "run_only" ||
+		s.TaskSvc == nil || !s.TaskSvc.fallbackEnabled(ctx) {
+		return false
+	}
+	_, rows, err := fallbackConfig(ctx, s.Queries, agent)
+	return err == nil && len(rows) > 1 && primaryMatches(agent, rows)
+}
+
 // dispatchRunOnly enqueues a direct agent task without creating an issue.
 //
 // For squad autopilots, the executing agent is the squad leader resolved at
@@ -1093,7 +1102,7 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 	if err != nil {
 		return fmt.Errorf("check agent readiness: %w", err)
 	}
-	if !verdict.Ready() {
+	if !verdict.Ready() && !s.canQueueOfflineRun(ctx, ap, agent, verdict) {
 		return &errDispatchSkipped{reason: formatAdmissionReason(ap, verdict.Detail), code: verdict.Reason}
 	}
 
@@ -1131,7 +1140,7 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 		return &errDispatchSkipped{reason: formatAdmissionReason(ap, "workspace fail-closed: no accountable human for autopilot run"), code: dispatch.ReasonAttributionBlocked}
 	}
 	apSource, _, apEvidenceKind, apEvidenceRef := attributionCreateParams(autopilotAttr)
-	task, err := s.Queries.CreateAutopilotTask(ctx, db.CreateAutopilotTaskParams{
+	params := db.CreateAutopilotTaskParams{
 		ID:             dbid.NewV7(),
 		AgentID:        agent.ID,
 		RuntimeID:      agent.RuntimeID,
@@ -1150,10 +1159,35 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 		OriginatorSource:     apSource,
 		TriggerEvidenceKind:  apEvidenceKind,
 		TriggerEvidenceRefID: apEvidenceRef,
-	})
+	}
+	var task db.AgentTaskQueue
+	var notices inbox.Deferred
+	if ap.AssigneeType == "agent" && s.TaskSvc.fallbackEnabled(ctx) {
+		err = s.TaskSvc.runInTx(ctx, func(q *db.Queries) error {
+			current, err := q.GetAgentForClaimUpdate(ctx, agent.ID)
+			if err != nil {
+				return err
+			}
+			if current.WorkspaceID != ap.WorkspaceID || current.OwnerID != agent.OwnerID || current.RuntimeID != agent.RuntimeID {
+				return errFallbackDenied
+			}
+			task, err = q.CreateAutopilotTask(ctx, params)
+			if err != nil {
+				return err
+			}
+			task, err = s.TaskSvc.routeNewFallback(ctx, q, task, current, &notices)
+			if err == nil && !verdict.Ready() && !IsTeamFallbackTask(task) {
+				return errFallbackDenied
+			}
+			return err
+		})
+	} else {
+		task, err = s.Queries.CreateAutopilotTask(ctx, params)
+	}
 	if err != nil {
 		return fmt.Errorf("create autopilot task: %w", err)
 	}
+	notices.Flush(s.TaskSvc.Bus)
 	// Only a manual "run now" carries HumanAction; schedule/webhook fires do not.
 	s.TaskSvc.RecordHumanDelegation(ctx, autopilotAttr)
 
@@ -1686,7 +1720,7 @@ func (s *AutopilotService) shouldSkipDispatch(ctx context.Context, ap db.Autopil
 		)
 		return "", "", false
 	}
-	if !verdict.Ready() {
+	if !verdict.Ready() && !s.canQueueOfflineRun(ctx, ap, agent, verdict) {
 		// A merely-offline machine still gets create_issue work: the issue is
 		// written server-side and the run waits for the laptop to come back. An
 		// unusable runtime does not qualify — nothing there can run until a
