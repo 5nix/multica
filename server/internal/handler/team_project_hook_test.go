@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/google/uuid"
@@ -155,6 +157,102 @@ func TestTeamProjectHook(t *testing.T) {
 				} else {
 					assertWaitNotices(t, id, user, 0)
 				}
+			})
+		}
+	}
+}
+
+// Admit through HTTP, let the first consumer stop after acquiring its lease,
+// then process the same durable event with a fresh worker.
+func recoverProjectHook(t *testing.T, f fallbackChatFixture, project, mode string, revoke bool) db.AutopilotRun {
+	t.Helper()
+	ctx := t.Context()
+	id, trigger := newProjectSchedule(t, f, project, mode)
+	token, err := generateWebhookToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbfx.Exec(t, "UPDATE autopilot_trigger SET kind='webhook',cron_expression=NULL,webhook_token=$2 WHERE id=$1", trigger, token)
+	dbfx.Cleanup(t, "DELETE FROM webhook_delivery WHERE trigger_id=$1", trigger)
+	dbfx.Cleanup(t, "DELETE FROM issue WHERE origin_type='autopilot' AND origin_id=$1", id)
+	body := map[string]string{"event": "review"}
+	headers := map[string]string{"Idempotency-Key": uuid.NewString()}
+	delivery := requireAcceptedWebhookResponse(t, postWebhook(t, token, body, headers))
+	q := testHandler.Queries
+	initial, err := q.GetAutopilotRunByWebhookDelivery(ctx, parseUUID(delivery))
+	if err != nil || initial.TaskID.Valid || initial.IssueID.Valid || initial.TriggerID != parseUUID(trigger) {
+		t.Fatalf("unexpected admission: %v", err)
+	}
+	duplicate := func() {
+		t.Helper()
+		resp := postWebhook(t, token, body, headers)
+		var got map[string]any
+		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &got) != nil || got["status"] != "duplicate" || got["delivery_id"] != delivery || got["run_id"] != uuidToString(initial.ID) {
+			t.Fatalf("duplicate did not reuse the admitted delivery and run: HTTP %d", resp.Code)
+		}
+	}
+	duplicate()
+	// Put only this fixture at the front of the shared test queue.
+	dbfx.Exec(t, "UPDATE webhook_delivery SET available_at='2000-01-01' WHERE id=$1", delivery)
+	first, err := q.ClaimQueuedWebhookDelivery(ctx)
+	if err != nil || first.ID != parseUUID(delivery) || !first.LeaseToken.Valid {
+		t.Fatalf("first claim: %v", err)
+	}
+	if revoke {
+		dbfx.Exec(t, "DELETE FROM project_member WHERE project_id=$1 AND user_id=$2", project, f.member.UserID)
+	}
+	dbfx.Exec(t, "UPDATE webhook_delivery SET lease_expires_at=now()-interval '1 second' WHERE id=$1", delivery)
+	replacement := NewWebhookDeliveryWorker(testHandler)
+	if worked, err := replacement.ProcessNext(ctx); err != nil || !worked {
+		t.Fatalf("replacement: %v", err)
+	}
+	if err := testHandler.WebhookDeliveryWorker.complete(ctx, first, deliveryStatusFailed, pgtype.UUID{}, "late result"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := q.GetWebhookDelivery(ctx, first.ID)
+	if err != nil || saved.AutopilotRunID != initial.ID || saved.Status != deliveryStatusDispatched {
+		t.Fatalf("recovery: %s %v", saved.Status, err)
+	}
+	duplicate()
+	run, err := q.GetAutopilotRun(ctx, initial.ID)
+	if err != nil || dbfx.Count(t, "SELECT count(*) FROM autopilot_run WHERE autopilot_id=$1", id) != 1 {
+		t.Fatalf("recovered run: %v", err)
+	}
+	if revoke {
+		if run.Status != "skipped" || run.ReasonCode.String != "project_access_blocked" || run.TaskID.Valid || run.IssueID.Valid || dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE agent_id=$1", f.agent) != 0 {
+			t.Fatal("revoked delivery created work")
+		}
+		return run
+	}
+	if !run.TaskID.Valid || run.IssueID.Valid != (mode == "create_issue") {
+		t.Fatalf("missing recovered task: %s", run.Status)
+	}
+	return run
+}
+
+func TestTeamProjectHookQueue(t *testing.T) {
+	for _, mode := range []string{"run_only", "create_issue"} {
+		for _, scenario := range []string{"recovered", "revoked"} {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				f := newFallbackChat(t, true)
+				f.capabilities = "task-scoped-repos-v1"
+				waitBackupOffline(t, f.nativeFallbackFixture)
+				user := uuidToString(f.member.UserID)
+				project := dbfx.Project(t, "Delivery recovery", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
+				addProjectMemberRow(t, project, testUserID)
+				addProjectMemberRow(t, project, user)
+				run := recoverProjectHook(t, f, project, mode, scenario == "revoked")
+				if scenario == "revoked" {
+					return
+				}
+				task := nativeFallbackTask{id: uuidToString(run.TaskID), issue: uuidToString(run.IssueID)}
+				assertWaitNotices(t, task.id, user, 1)
+				dbfx.Exec(t, "UPDATE agent_runtime SET status='online',last_seen_at=now() WHERE id=$1", f.backup.RuntimeID)
+				got := f.deliver(t, task, f.backup, true)
+				if got.ProjectID != project || got.InitiatorID != user || dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE agent_id=$1", f.agent) != 1 {
+					t.Fatal("delivery did not keep its project, creator or unique task")
+				}
+				assertWaitNotices(t, task.id, user, 1)
 			})
 		}
 	}
