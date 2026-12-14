@@ -227,6 +227,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityProjectHandoffV2,
 		protocol.DaemonCapabilityProjectBranchV1,
 		protocol.DaemonCapabilityProjectCreateV1,
+		protocol.DaemonCapabilityProjectChatV1,
 		protocol.DaemonCapabilityProjectDirectoriesV1,
 		protocol.DaemonCapabilityProjectSparseV1,
 		protocol.DaemonCapabilityProjectMultiV1,
@@ -546,6 +547,9 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 	var negotiated bool
 	if task.ProjectHandoffDigest != "" {
 		capabilities = append(capabilities, protocol.DaemonCapabilityProjectHandoffV2)
+		if task.ChatSessionID != "" {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectChatV1)
+		}
 		if task.ProjectDirectoriesSupported {
 			capabilities = append(capabilities, protocol.DaemonCapabilityProjectDirectoriesV1)
 		}

@@ -1769,11 +1769,16 @@ WHERE id = (
             )
       )
       -- A later turn may target a different runtime. Apply the same FIFO
-      -- order across runtimes, leaving deferred retries to normal promotion.
+      -- order across runtimes. Keep a released project turn at the head
+      -- during backoff so later input cannot resume its old workdir.
       AND (atq.chat_session_id IS NULL OR NOT EXISTS (
           SELECT 1 FROM agent_task_queue prior
           WHERE prior.chat_session_id = atq.chat_session_id
-            AND prior.agent_id = atq.agent_id AND prior.status = 'queued'
+            AND prior.agent_id = atq.agent_id
+            AND (prior.status = 'queued' OR (
+                 prior.status = 'deferred' AND prior.retry_of_task_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM team_task_fallback h
+                             WHERE h.task_id = prior.id AND h.project_handoff IS NOT NULL)))
             AND (prior.context ? 'team_fallback' OR atq.context ? 'team_fallback')
             AND (prior.priority > atq.priority OR
                  (prior.priority = atq.priority AND (prior.created_at, prior.id) < (atq.created_at, atq.id)))

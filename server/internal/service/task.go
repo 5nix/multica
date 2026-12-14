@@ -5005,6 +5005,7 @@ type TaskStartCapabilities struct {
 	ProjectWork        *protocol.ProjectHandoff
 	ProjectSparse      bool
 	ProjectMulti       bool
+	ProjectChat        bool
 	ProjectDirectories bool
 	Supplement         bool
 	ProcessCleanup     bool
@@ -5084,7 +5085,7 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 			if err := json.Unmarshal(route.ProjectHandoff, &work); err != nil {
 				return nil, err
 			}
-			if (work.NeedsDirectories() && !capabilities[0].ProjectDirectories) ||
+			if (task.ChatSessionID.Valid && !capabilities[0].ProjectChat) || (work.NeedsDirectories() && !capabilities[0].ProjectDirectories) ||
 				(work.Checkout.Sparse() && !capabilities[0].ProjectSparse) || (len(work.Checkout.Repositories) > 0 && !capabilities[0].ProjectMulti) {
 				return nil, errFallbackDenied
 			}

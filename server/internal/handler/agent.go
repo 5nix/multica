@@ -410,6 +410,7 @@ type AgentTaskResponse struct {
 	projectHandoffCapable     bool
 	projectBranchCapable      bool
 	projectCreateCapable      bool
+	projectChatCapable        bool
 	projectDirectoriesCapable bool
 	projectSparseCapable      bool
 	projectMultiCapable       bool

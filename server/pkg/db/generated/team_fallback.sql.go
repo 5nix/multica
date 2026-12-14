@@ -215,12 +215,17 @@ const getContinuousHandoffProject = `-- name: GetContinuousHandoffProject :one
 SELECT p.id
 FROM team_task_fallback route
 JOIN agent_task_queue root ON root.id = route.root_task_id AND root.agent_id = route.agent_id
-JOIN issue i ON i.id = root.issue_id AND i.workspace_id = route.workspace_id
-JOIN project p ON p.id = i.project_id AND p.workspace_id = route.workspace_id
-WHERE route.task_id = $1 AND route.workspace_id = $2
-  AND route.agent_id = $3 AND i.id = $4
+LEFT JOIN issue i ON i.id = root.issue_id AND i.workspace_id = route.workspace_id
+    AND root.chat_session_id IS NULL AND i.id = $1
+LEFT JOIN chat_session c ON c.id = root.chat_session_id AND c.workspace_id = route.workspace_id
+    AND root.issue_id IS NULL AND c.agent_id = root.agent_id AND c.creator_id = root.initiator_user_id
+    AND c.id = $2 AND root.chat_input_task_id = root.id AND root.id = $3
+    AND c.project_id::text = root.context->>'chat_project_id'
+JOIN project p ON p.id = COALESCE(i.project_id, c.project_id) AND p.workspace_id = route.workspace_id
+WHERE route.task_id = $4 AND route.workspace_id = $5
+  AND route.agent_id = $6
   AND NOT EXISTS (
-    SELECT 1 FROM unnest($5::uuid[]) AS actor(user_id)
+    SELECT 1 FROM unnest($7::uuid[]) AS actor(user_id)
     LEFT JOIN member m ON m.workspace_id = p.workspace_id AND m.user_id = actor.user_id
     LEFT JOIN project_member pm ON pm.workspace_id = p.workspace_id
       AND pm.project_id = p.id AND pm.user_id = actor.user_id
@@ -233,21 +238,25 @@ WHERE route.task_id = $1 AND route.workspace_id = $2
 `
 
 type GetContinuousHandoffProjectParams struct {
-	TaskID      pgtype.UUID   `json:"task_id"`
-	WorkspaceID pgtype.UUID   `json:"workspace_id"`
-	AgentID     pgtype.UUID   `json:"agent_id"`
-	IssueID     pgtype.UUID   `json:"issue_id"`
-	Principals  []pgtype.UUID `json:"principals"`
+	IssueID         pgtype.UUID   `json:"issue_id"`
+	ChatSessionID   pgtype.UUID   `json:"chat_session_id"`
+	ChatInputTaskID pgtype.UUID   `json:"chat_input_task_id"`
+	TaskID          pgtype.UUID   `json:"task_id"`
+	WorkspaceID     pgtype.UUID   `json:"workspace_id"`
+	AgentID         pgtype.UUID   `json:"agent_id"`
+	Principals      []pgtype.UUID `json:"principals"`
 }
 
 // Rejoining must not revive a previous execution's file grant. Compare
 // against the original dispatch, even after several retries or a requeue.
 func (q *Queries) GetContinuousHandoffProject(ctx context.Context, arg GetContinuousHandoffProjectParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, getContinuousHandoffProject,
+		arg.IssueID,
+		arg.ChatSessionID,
+		arg.ChatInputTaskID,
 		arg.TaskID,
 		arg.WorkspaceID,
 		arg.AgentID,
-		arg.IssueID,
 		arg.Principals,
 	)
 	var id pgtype.UUID
@@ -393,7 +402,12 @@ func (q *Queries) InsertTeamTaskFallback(ctx context.Context, arg InsertTeamTask
 }
 
 const latestTeamFallbackChatTurn = `-- name: LatestTeamFallbackChatTurn :one
-SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing
+SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing,
+    EXISTS (
+        SELECT 1 FROM agent_task_queue child
+        WHERE child.retry_of_task_id = t.id AND child.chat_session_id = c.id
+          AND child.context ? 'team_fallback' AND child.context ? 'chat_project_id'
+    ) AS superseded
 FROM agent_task_queue t
 JOIN chat_session c ON c.id = t.chat_session_id AND c.agent_id = t.agent_id
 WHERE c.id = $1 AND c.workspace_id = $2 AND c.agent_id = $3
@@ -415,6 +429,7 @@ type LatestTeamFallbackChatTurnRow struct {
 	SessionID             pgtype.Text `json:"session_id"`
 	WorkDir               pgtype.Text `json:"work_dir"`
 	SessionRolloutMissing bool        `json:"session_rollout_missing"`
+	Superseded            bool        `json:"superseded"`
 }
 
 // A sessionless terminal turn must also displace the older resume pointer.
@@ -426,6 +441,7 @@ func (q *Queries) LatestTeamFallbackChatTurn(ctx context.Context, arg LatestTeam
 		&i.SessionID,
 		&i.WorkDir,
 		&i.SessionRolloutMissing,
+		&i.Superseded,
 	)
 	return i, err
 }

@@ -597,7 +597,7 @@ func CanReleaseFallbackRerun(t db.AgentTaskQueue, projectCheckout bool) bool {
 }
 
 func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, report protocol.TaskFailRequest, prelaunch bool) (*fallbackRetry, error) {
-	direct := prelaunch && !t.IssueID.Valid && t.ChatSessionID.Valid && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid
+	direct := !t.IssueID.Valid && t.ChatSessionID.Valid && t.ChatInputTaskID.Valid && !t.ChannelContextRevision.Valid
 	discussion := prelaunch && t.DocID.Valid && !t.IssueID.Valid && !t.ChatSessionID.Valid
 	if !s.fallbackEnabled(ctx) || (!t.IssueID.Valid && !direct && !discussion) || IsTriageTask(t) || t.MaxAttempts <= 1 || t.Attempt >= 32 || t.AutopilotRunID.Valid || t.BranchName.String != "" || t.DurableWorkDir.String != "" {
 		return nil, nil
@@ -652,16 +652,22 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 			report.ExecutionRelease.ScratchTaskID != util.UUIDToString(t.ID) ||
 			rt.Provider != "traecli" || rt.ProfileID.Valid || code != taskfailure.ReasonAgentProviderNetwork.String() ||
 			!taskfailure.IsSingleTraePromptDisconnect(report.Error) || !CanReleaseFallbackRerun(t, len(f.ReleaseProject) > 0) ||
-			t.ChatSessionID.Valid || t.DocID.Valid || t.SquadID.Valid || t.RuleVersionID.Valid ||
+			(t.ChatSessionID.Valid && !direct) || t.DocID.Valid || t.SquadID.Valid || t.RuleVersionID.Valid ||
 			t.ChannelContextRevision.Valid || report.RetiredSessionID != "" || report.SessionRolloutMissing {
 			return nil, nil
 		}
-		issue, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: t.IssueID, WorkspaceID: f.WorkspaceID})
-		if err != nil {
-			return nil, err
+		// A direct chat can continue only with its original project grant.
+		// Scratch retries are reserved for issues without a project.
+		requiresCheckout := direct
+		if !direct {
+			issue, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: t.IssueID, WorkspaceID: f.WorkspaceID})
+			if err != nil {
+				return nil, err
+			}
+			requiresCheckout = issue.ProjectID.Valid
 		}
 		handoff := report.ExecutionRelease.ProjectHandoff
-		if issue.ProjectID.Valid || len(f.ReleaseProject) > 0 || handoff != nil || len(f.ProjectHandoff) > 0 {
+		if requiresCheckout || len(f.ReleaseProject) > 0 || handoff != nil || len(f.ProjectHandoff) > 0 {
 			var grant protocol.ProjectCheckout
 			if !handoff.Valid() || report.ExecutionRelease.ProjectEditDigest != handoff.Digest() || json.Unmarshal(f.ReleaseProject, &grant) != nil || !grant.Accepts(handoff.Checkout) {
 				return nil, nil

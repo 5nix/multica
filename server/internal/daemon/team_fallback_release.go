@@ -30,7 +30,7 @@ func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result Tas
 		return nil
 	}
 	if !task.ExecutionReleaseSupported || !task.StartClaimSupported || task.RuntimeID == "" ||
-		task.IssueID == "" || task.ChatSessionID != "" || task.AutopilotRunID != "" ||
+		!task.supportsProjectWork() || task.AutopilotRunID != "" ||
 		task.DocID != "" || task.SquadID != "" || task.PriorSessionID != "" || task.PriorWorkDir != "" ||
 		len(task.RemoteMCPConnections)+len(task.ConnectedApps)+len(task.PluginHookTools) != 0 ||
 		task.Agent == nil || len(task.Agent.CustomArgs)+len(task.Agent.CustomEnv) != 0 ||

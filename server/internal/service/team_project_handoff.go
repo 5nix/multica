@@ -18,12 +18,16 @@ import (
 // A retry is tied to the original resource, not to whatever repository
 // happens to be attached when the next runtime asks for work.
 func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, f db.TeamTaskFallback, expected protocol.ProjectCheckout) error {
-	if !expected.Grant() || !t.IssueID.Valid {
+	if !expected.Grant() || t.IssueID.Valid == t.ChatSessionID.Valid {
 		return errFallbackDenied
+	}
+	principals := projectaccess.RunPrincipals(t, f.OwnerID)
+	if t.ChatSessionID.Valid {
+		principals = append(principals, t.InitiatorUserID)
 	}
 	project, err := q.GetContinuousHandoffProject(ctx, db.GetContinuousHandoffProjectParams{
 		TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, IssueID: t.IssueID,
-		Principals: projectaccess.RunPrincipals(t, f.OwnerID),
+		ChatSessionID: t.ChatSessionID, ChatInputTaskID: t.ChatInputTaskID, Principals: principals,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errFallbackDenied

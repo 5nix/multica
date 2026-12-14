@@ -95,7 +95,12 @@ WHERE task_id = @task_id AND workspace_id = @workspace_id AND agent_id = @agent_
 
 -- name: LatestTeamFallbackChatTurn :one
 -- A sessionless terminal turn must also displace the older resume pointer.
-SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing
+SELECT t.runtime_id, t.session_id, t.work_dir, t.session_rollout_missing,
+    EXISTS (
+        SELECT 1 FROM agent_task_queue child
+        WHERE child.retry_of_task_id = t.id AND child.chat_session_id = c.id
+          AND child.context ? 'team_fallback' AND child.context ? 'chat_project_id'
+    ) AS superseded
 FROM agent_task_queue t
 JOIN chat_session c ON c.id = t.chat_session_id AND c.agent_id = t.agent_id
 WHERE c.id = @chat_session_id AND c.workspace_id = @workspace_id AND c.agent_id = @agent_id
@@ -178,10 +183,15 @@ WHERE parent.id = @task_id AND parent.status = 'failed'
 SELECT p.id
 FROM team_task_fallback route
 JOIN agent_task_queue root ON root.id = route.root_task_id AND root.agent_id = route.agent_id
-JOIN issue i ON i.id = root.issue_id AND i.workspace_id = route.workspace_id
-JOIN project p ON p.id = i.project_id AND p.workspace_id = route.workspace_id
+LEFT JOIN issue i ON i.id = root.issue_id AND i.workspace_id = route.workspace_id
+    AND root.chat_session_id IS NULL AND i.id = @issue_id
+LEFT JOIN chat_session c ON c.id = root.chat_session_id AND c.workspace_id = route.workspace_id
+    AND root.issue_id IS NULL AND c.agent_id = root.agent_id AND c.creator_id = root.initiator_user_id
+    AND c.id = @chat_session_id AND root.chat_input_task_id = root.id AND root.id = @chat_input_task_id
+    AND c.project_id::text = root.context->>'chat_project_id'
+JOIN project p ON p.id = COALESCE(i.project_id, c.project_id) AND p.workspace_id = route.workspace_id
 WHERE route.task_id = @task_id AND route.workspace_id = @workspace_id
-  AND route.agent_id = @agent_id AND i.id = @issue_id
+  AND route.agent_id = @agent_id
   AND NOT EXISTS (
     SELECT 1 FROM unnest(@principals::uuid[]) AS actor(user_id)
     LEFT JOIN member m ON m.workspace_id = p.workspace_id AND m.user_id = actor.user_id

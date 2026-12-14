@@ -251,10 +251,13 @@ func TestTeamFallbackCompletionReplay(t *testing.T) {
 func TestTeamProjectStartReceipt(t *testing.T) {
 	checkout := protocol.ProjectCheckout{ProjectID: "project", ResourceID: "resource", URL: "https://example.invalid/project.git", Ref: "0123456789abcdef0123456789abcdef01234567"}
 	flat := &protocol.ProjectHandoff{Checkout: checkout, Files: []protocol.ProjectEdit{{Path: "pending.txt", BaseBlob: checkout.Ref, Content: []byte("preserve")}}}
-	for _, scenario := range []string{"valid", "empty", "changed", "nested", "not negotiated"} {
+	for _, scenario := range []string{"valid", "empty", "changed", "nested", "not negotiated", "project chat"} {
 		t.Run(scenario, func(t *testing.T) {
 			expected := flat
 			caps := []string{protocol.DaemonCapabilityProjectHandoffV2}
+			if scenario == "project chat" {
+				caps = append(caps, protocol.DaemonCapabilityProjectChatV1)
+			}
 			if scenario == "nested" || scenario == "not negotiated" {
 				expected = &protocol.ProjectHandoff{Checkout: checkout, Files: []protocol.ProjectEdit{{Path: "src/pending.txt", Created: true, CreatedParents: 1, Content: []byte("nested")}}}
 			}
@@ -270,7 +273,7 @@ func TestTeamProjectStartReceipt(t *testing.T) {
 				}
 				out := map[string]any{}
 				switch scenario {
-				case "valid", "nested", "not negotiated":
+				case "valid", "nested", "not negotiated", "project chat":
 					out["project_handoff"] = expected
 				case "changed":
 					out["project_handoff"] = &protocol.ProjectHandoff{Checkout: checkout}
@@ -279,8 +282,11 @@ func TestTeamProjectStartReceipt(t *testing.T) {
 			}))
 			defer srv.Close()
 			task := Task{ID: "task", RuntimeID: "worker", DispatchedAt: "2026-01-02T03:04:05Z", StartClaimSupported: true, ProjectHandoff: &protocol.ProjectHandoff{Checkout: checkout}, ProjectHandoffDigest: expected.Digest(), ProjectDirectoriesSupported: scenario == "nested"}
+			if scenario == "project chat" {
+				task.ChatSessionID = "chat"
+			}
 			_, err := NewClient(srv.URL).StartTask(t.Context(), task)
-			if scenario == "valid" || scenario == "nested" {
+			if scenario == "valid" || scenario == "nested" || scenario == "project chat" {
 				if err != nil || task.ProjectHandoff.Digest() != expected.Digest() {
 					t.Fatal("authorized project work was lost")
 				}

@@ -2798,7 +2798,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 				return &service.ClaimDeliveryAuthzError{Reason: "error_team_project_handoff", Detail: "invalid project work"}
 			}
 			needsCreate := slices.ContainsFunc(work.Files, func(edit protocol.ProjectEdit) bool { return edit.Created })
-			if !resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.NeedsBranch() && !resp.projectBranchCapable) ||
+			if (task.ChatSessionID.Valid && !resp.projectChatCapable) || !resp.projectHandoffCapable || !resp.taskScopedRepos || (work.Checkout.NeedsBranch() && !resp.projectBranchCapable) ||
 				(len(work.Checkout.Repositories) > 0 && !resp.projectMultiCapable) ||
 				(work.NeedsDirectories() && !resp.projectDirectoriesCapable) ||
 				(work.Checkout.Sparse() && !resp.projectSparseCapable) || (needsCreate && !resp.projectCreateCapable) {
@@ -2813,9 +2813,13 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 			resp.ProjectHandoff = &protocol.ProjectHandoff{Checkout: work.Checkout}
 		}
 	}
+	issue := task.IssueID.Valid && !task.ChatSessionID.Valid
+	projectChat := !task.IssueID.Valid && task.ChatSessionID.Valid && task.ChatInputTaskID.Valid &&
+		resp.projectChatCapable && checkout.Grant() && !resp.ChatIntro && resp.ChatChannelType == "" &&
+		resp.ChatSkillMessage != nil && len(resp.ChatMessageAttachments) == 0
 	resp.ExecutionReleaseSupported = resp.StartClaimSupported && task.DispatchedAt.Valid &&
 		rt.Provider == "traecli" && !rt.ProfileID.Valid && !fallbackHasOverrides(agent) &&
-		task.IssueID.Valid && service.CanReleaseFallbackRerun(task, checkout.Grant()) && !task.ChatSessionID.Valid && !task.AutopilotRunID.Valid &&
+		(issue || projectChat) && service.CanReleaseFallbackRerun(task, checkout.Grant()) && !task.AutopilotRunID.Valid &&
 		!task.DocID.Valid && !task.SquadID.Valid && !task.RuleVersionID.Valid && !task.ChannelContextRevision.Valid &&
 		(scratch || checkout.Pinned() || (resp.projectBranchCapable && checkout.Grant())) && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
 		len(resp.ConnectedApps)+len(resp.RemoteMCPConnections)+len(resp.PluginHookTools) == 0 &&
@@ -3315,7 +3319,7 @@ func (h *Handler) currentFallbackChatSession(ctx context.Context, cs db.ChatSess
 		}
 		return db.GetLastChatTaskSessionRow{}, nil
 	}
-	if err != nil || latest.SessionRolloutMissing || !prior.SessionID.Valid || latest.RuntimeID != task.RuntimeID ||
+	if err != nil || latest.Superseded || latest.SessionRolloutMissing || !prior.SessionID.Valid || latest.RuntimeID != task.RuntimeID ||
 		latest.SessionID != prior.SessionID || latest.WorkDir != prior.WorkDir {
 		return db.GetLastChatTaskSessionRow{}, err
 	}
@@ -3458,6 +3462,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	resp.projectBranchCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectBranchV1)
 	resp.projectMultiCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectMultiV1)
 	resp.projectSparseCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectSparseV1)
+	resp.projectChatCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectChatV1)
 	resp.projectDirectoriesCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectDirectoriesV1)
 	resp.projectCreateCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectCreateV1)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
@@ -5538,6 +5543,7 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if !legacy && slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectHandoffV2) {
 		offered.ProjectWork = &protocol.ProjectHandoff{}
+		offered.ProjectChat = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectChatV1)
 		offered.ProjectDirectories = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectDirectoriesV1)
 		offered.ProjectMulti = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectMultiV1)
 		offered.ProjectSparse = slices.Contains(req.Capabilities, protocol.DaemonCapabilityProjectSparseV1)
