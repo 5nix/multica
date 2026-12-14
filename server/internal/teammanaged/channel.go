@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,7 +34,7 @@ func WitnessEnvironment(environment string, version int64) string {
 }
 
 func NewGate(environment string, entries []Enrollment, current func(Claim) bool) (*Gate, error) {
-	if !validLabel(environment) || len(environment) > 200 || len(entries) == 0 || current == nil {
+	if strings.HasPrefix(environment, "isolation/") || !validLabel(environment) || len(environment) > 200 || len(entries) == 0 || current == nil {
 		return nil, errProof
 	}
 	g := &Gate{environment: environment, entries: make(map[string]Enrollment), active: make(map[Claim]*Channel)}
@@ -74,16 +75,23 @@ func NewGate(environment string, entries []Enrollment, current func(Claim) bool)
 
 func (g *Gate) Identity() *Identity { return g.identity }
 
+const (
+	maxRequestFrame = 8192
+	MaxRequests     = 256
+)
+
 type Channel struct {
-	gate     *Gate
-	ctx      context.Context
-	conn     net.Conn
-	claim    Claim
-	version  int64
-	expires  time.Time // guarded by gate.mu
-	write    sync.Mutex
-	replies  chan Frame
-	requests chan Frame
+	joined       chan struct{}
+	disconnected chan struct{}
+	gate         *Gate
+	ctx          context.Context
+	conn         net.Conn
+	claim        Claim
+	version      int64
+	expires      time.Time // guarded by gate.mu
+	write        sync.Mutex
+	replies      chan Frame
+	requests     chan Frame
 }
 
 // Serve takes ownership of a dedicated private connection from the trusted
@@ -92,17 +100,24 @@ func (g *Gate) Serve(parent context.Context, conn net.Conn, run func(context.Con
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	// Cancellation stops the grant immediately. Allow a bounded exchange
+	// on the transport so the supervisor can attest to reaping its children.
+	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now().Add(4 * time.Second)) })
 	defer stop()
 	if err := conn.SetReadDeadline(time.Now().Add(4 * time.Second)); err != nil {
 		return errProof
 	}
 	reader := bufio.NewReader(conn)
-	open, err := readFrame(reader, 8192)
-	if err != nil || open.Op != "open" || open.Claim == nil || !open.Claim.valid() || open.Version < 0 || conn.SetReadDeadline(time.Time{}) != nil {
+	// Before open, there is no admitted task to drain.
+	interrupt := context.AfterFunc(ctx, func() { conn.Close() })
+	open, err := readFrame(reader, maxRequestFrame)
+	if !interrupt() {
 		return errProof
 	}
-	ch := &Channel{gate: g, ctx: ctx, conn: conn, claim: *open.Claim, version: open.Version, replies: make(chan Frame, 1), requests: make(chan Frame, 1)}
+	if err != nil || !validRequest(open) || open.Op != "open" || open.Claim == nil || !open.Claim.valid() || open.Version < 0 || conn.SetReadDeadline(time.Time{}) != nil {
+		return errProof
+	}
+	ch := &Channel{joined: make(chan struct{}), disconnected: make(chan struct{}), gate: g, ctx: ctx, conn: conn, claim: *open.Claim, version: open.Version, replies: make(chan Frame, 1), requests: make(chan Frame, 1)}
 	defer func() {
 		g.mu.Lock()
 		if g.active[ch.claim] == ch {
@@ -111,10 +126,11 @@ func (g *Gate) Serve(parent context.Context, conn net.Conn, run func(context.Con
 		g.mu.Unlock()
 	}()
 	go func() {
+		defer close(ch.disconnected)
 		finished := false
 		for {
-			f, err := readFrame(reader, 8192)
-			if err != nil || (finished && f.Op != "proof") {
+			f, err := readFrame(reader, maxRequestFrame)
+			if err != nil || !validRequest(f) || (finished && f.Op != "proof") {
 				cancel()
 				return
 			}
@@ -122,10 +138,15 @@ func (g *Gate) Serve(parent context.Context, conn net.Conn, run func(context.Con
 			switch f.Op {
 			case "proof":
 				queue = ch.replies
-			case "file", "repo", "check", "finish", "abort":
+			case "file", "repo", "template", "check", "finish", "abort":
 			default:
 				cancel()
 				return
+			}
+			// An in-flight renewal still needs its signed reply before the final receipt.
+			if f.Op == "finish" || f.Op == "abort" {
+				close(ch.joined)
+				finished = true
 			}
 			select {
 			case queue <- f:
@@ -133,16 +154,49 @@ func (g *Gate) Serve(parent context.Context, conn net.Conn, run func(context.Con
 				cancel()
 				return
 			}
-			// An in-flight renewal still needs its signed reply before the final receipt.
-			if f.Op == "finish" || f.Op == "abort" {
-				finished = true
-			}
+
 		}
 	}()
 	if err := run(ctx, ch.claim, ch.version, ch); err != nil {
+		select {
+		case <-ch.joined:
+			_ = ch.sendTerminal("refused")
+		default:
+		}
 		return err
 	}
 	return ch.Send(Frame{Op: "ok"})
+}
+
+// StopAndWait accepts no resource operation as evidence of exit.
+func (ch *Channel) StopAndWait() bool {
+	select {
+	case <-ch.joined:
+		return true
+	case <-ch.disconnected:
+		return false
+	default:
+	}
+	if ch.sendTerminal("stop") != nil {
+		return false
+	}
+	select {
+	case <-ch.joined:
+		return true
+	case <-ch.disconnected:
+		return false
+	case <-time.After(4 * time.Second):
+		return false
+	}
+}
+
+func (ch *Channel) sendTerminal(op string) error {
+	ch.write.Lock()
+	defer ch.write.Unlock()
+	if ch.conn.SetWriteDeadline(time.Now().Add(4*time.Second)) != nil {
+		return errProof
+	}
+	return WriteFrame(ch.conn, Frame{Op: op})
 }
 
 func (ch *Channel) Send(f Frame) error {
@@ -195,4 +249,21 @@ func (ch *Channel) Prove(ctx context.Context, c Claim, n [32]byte) ([]byte, erro
 		ch.expires = start.Add(12 * time.Second)
 		return f.Proof, nil
 	}
+}
+
+// A terminal acknowledgement may never carry resource data or a proof.
+func validRequest(f Frame) bool {
+	if len(f.Data) > 0 {
+		return false
+	}
+	if f.Op != "open" && (f.Claim != nil || f.Version != 0) {
+		return false
+	}
+	if f.Op != "proof" && (len(f.Nonce) > 0 || len(f.Proof) > 0 || len(f.Witness) > 0) {
+		return false
+	}
+	if f.Op != "file" && f.File != "" {
+		return false
+	}
+	return f.Op == "repo" || (f.Installation == 0 && f.Repository == 0 && f.Commit == "" && f.Path == "")
 }

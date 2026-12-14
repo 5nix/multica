@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"time"
@@ -45,12 +46,17 @@ func (h *Handler) NewPersonalController(environment string, entries []teammanage
 
 // Once ready may have reached the supervisor, only an explicit joined
 // finish/abort releases the database slot. Lost acknowledgements fail closed.
-func servePersonalInputs(ctx context.Context, ch *teammanaged.Channel, s *PersonalSession) error {
+func servePersonalInputs(ctx context.Context, ch *teammanaged.Channel, s *PersonalSession) (result error) {
+	defer func() {
+		if errors.Is(result, errControllerLost) && ch.StopAndWait() {
+			result = teamfiles.ErrDenied
+		}
+	}()
 	if ch.Send(teammanaged.Frame{Op: "ready"}) != nil {
 		return errControllerLost
 	}
 	remaining := 1 << 20
-	for i := 0; i <= 256; i++ {
+	for i := 0; i <= teammanaged.MaxRequests; i++ {
 		req, err := ch.Next(ctx)
 		if err != nil {
 			return errControllerLost
@@ -61,13 +67,20 @@ func servePersonalInputs(ctx context.Context, ch *teammanaged.Channel, s *Person
 		case "abort":
 			return teamfiles.ErrDenied
 		}
-		if i == 256 || ctx.Err() != nil {
+		if i == teammanaged.MaxRequests || ctx.Err() != nil {
 			return errControllerLost
 		}
 		var data []byte
 		err = s.WithResources(func(child context.Context, r PersonalResources) error {
 			var err error
 			switch req.Op {
+			case "template":
+				projection, err := s.ReviewedTemplate()
+				if err != nil {
+					return err
+				}
+				data, err = json.Marshal(teammanaged.Template{Instance: projection.Instance, Version: projection.Version, Instructions: projection.Instructions, Candidate: projection.Candidate})
+				return err
 			case "check":
 				return r.CheckAccess(child)
 			case "file":

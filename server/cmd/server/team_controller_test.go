@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,12 @@ func TestTeamControllerListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	original := raw
+	raw = []byte(strings.Replace(string(original), `"Machine":`, `"machine":"AA==","Machine":`, 1))
+	reject("")
+	raw = []byte(strings.Replace(string(original), `"environment":`, `"environment":"different","environment":`, 1))
+	reject("")
+	raw = original
 	reject(root)
 	if err := os.Chmod(root, 0750); err != nil {
 		t.Fatal(err)

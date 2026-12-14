@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/handler"
@@ -36,7 +39,7 @@ func openTeamController(h *handler.Handler, raw, uploads, files, repos, credenti
 	var cfg controllerConfig
 	d := json.NewDecoder(strings.NewReader(raw))
 	d.DisallowUnknownFields()
-	if len(raw) > 256<<10 || d.Decode(&cfg) != nil || d.Decode(new(any)) != io.EOF || len(cfg.Enrollments) > 256 || !controllerDirectory(cfg.Directory) {
+	if len(raw) > 256<<10 || !utf8.ValidString(raw) || !controllerKeys(json.NewDecoder(strings.NewReader(raw)), 0) || d.Decode(&cfg) != nil || d.Decode(new(any)) != io.EOF || len(cfg.Enrollments) > 256 || !controllerDirectory(cfg.Directory) {
 		return nil, errPrivateController
 	}
 	for _, other := range []string{files, repos, credentials} {
@@ -68,15 +71,26 @@ func openTeamController(h *handler.Handler, raw, uploads, files, repos, credenti
 	var workers sync.WaitGroup
 	capacity := make(chan struct{}, 32)
 	workers.Go(func() {
+		var backoff time.Duration
 		for {
 			c, err := listener.AcceptUnix()
 			if err != nil {
+				if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.ENOMEM) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EINTR) {
+					backoff = min(time.Second, max(5*time.Millisecond, 2*backoff))
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(backoff):
+						continue
+					}
+				}
 				if ctx.Err() == nil {
 					slog.Error("Private controller listener stopped")
 					cancel()
 				}
 				return
 			}
+			backoff = 0
 			select {
 			case capacity <- struct{}{}:
 				workers.Go(func() {
@@ -89,4 +103,46 @@ func openTeamController(h *handler.Handler, raw, uploads, files, repos, credenti
 		}
 	})
 	return sync.OnceFunc(func() { cancel(); listener.Close(); workers.Wait() }), nil
+}
+
+// encoding/json accepts duplicate and case-aliased keys. Reject ambiguous
+// bindings before decoding any signing authority or socket path.
+func controllerKeys(d *json.Decoder, depth int) bool {
+	if depth > 4 {
+		return false
+	}
+	tok, err := d.Token()
+	if err != nil {
+		return false
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for d.More() {
+			key, err := d.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return false
+			}
+			for prev := range seen {
+				if strings.EqualFold(prev, name) {
+					return false
+				}
+			}
+			seen[name] = true
+			if len(seen) > 7 || !controllerKeys(d, depth+1) {
+				return false
+			}
+		}
+	case json.Delim('['):
+		for d.More() {
+			if !controllerKeys(d, depth+1) {
+				return false
+			}
+		}
+	default:
+		return true
+	}
+	_, err = d.Token()
+	return err == nil
 }

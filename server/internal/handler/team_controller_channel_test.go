@@ -16,7 +16,7 @@ import (
 )
 
 func TestTeamControllerChannel(t *testing.T) {
-	for _, tc := range []string{"own", "reviewed", "wrong witness", "wrong review", "stale", "withdraw", "lost", "abort"} {
+	for _, tc := range []string{"own", "reviewed", "wrong witness", "wrong review", "stale", "withdraw", "lost", "abort", "shutdown"} {
 		t.Run(tc, func(t *testing.T) {
 			f := personalChatFixture(t, tc == "reviewed")
 			h := testHandler
@@ -80,11 +80,26 @@ func TestTeamControllerChannel(t *testing.T) {
 			}
 			a, b := net.Pipe()
 			server := make(chan error, 1)
-			go func() { server <- serve(parent, a) }()
+			srv, shutdown := context.WithCancel(parent)
+			defer shutdown()
+			go func() { server <- serve(srv, a) }()
 			defer func() { cancel(); _ = b.Close() }()
 			entered := false
 			err = teammanaged.RunController(parent, b, c, version, sign(mk, "test"), sign(ik, witness), func(ctx context.Context, client *teammanaged.ControllerClient) error {
 				entered = true
+				if snapshot, snapshotErr := client.ReviewedTemplate(ctx); version == 0 {
+					if snapshotErr == nil {
+						t.Fatal("personal run exposed template")
+					}
+				} else if snapshotErr != nil || snapshot.Candidate != f.chat.primary || snapshot.Version != version ||
+					snapshot.Instance != templateInstance(c.Workspace, user, f.chat.agent) || snapshot.Instructions != "Summarize selected input" {
+					t.Fatalf("invalid review snapshot: %v", snapshotErr)
+				}
+				if tc == "shutdown" {
+					shutdown()
+					<-ctx.Done()
+					return nil
+				}
 				if tc == "lost" {
 					b.Close()
 					return teamfiles.ErrDenied
@@ -107,8 +122,11 @@ func TestTeamControllerChannel(t *testing.T) {
 			})
 			result := <-server
 			want := tc == "own" || tc == "reviewed"
-			if entered != (want || tc == "lost" || tc == "abort" || tc == "withdraw") || (result == nil) != want || (err == nil) != want {
+			if entered != (want || tc == "lost" || tc == "abort" || tc == "withdraw" || tc == "shutdown") || (result == nil) != want || (err == nil) != want {
 				t.Fatalf("entered=%t client=%v server=%v", entered, err, result)
+			}
+			if (tc == "shutdown" || tc == "withdraw" || tc == "abort") && !errors.Is(err, teammanaged.ErrControllerRefused) {
+				t.Fatalf("missing refusal receipt: %v", err)
 			}
 			var retained bool
 			if err := testPool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM team_personal_watch WHERE workspace_id=$1 AND resource_id=$2 AND kind='controller')", c.Workspace, c.Task).Scan(&retained); err != nil {

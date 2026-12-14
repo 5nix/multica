@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"net"
 	"sync"
@@ -11,17 +12,26 @@ import (
 	"unicode/utf8"
 )
 
+// ErrControllerRefused means the server acknowledged a joined terminal
+// report but did not accept the result. Transport errors provide no such proof.
+var ErrControllerRefused = errors.New("controller refused result")
+
 var errController = errors.New("invalid controller session")
 
 // ControllerClient is scoped to one use callback. Only one read may be in flight.
 type ControllerClient struct{ session *controllerSession }
 
 type controllerSession struct {
-	ctx      context.Context
-	cancel   context.CancelCauseFunc
-	requests chan Frame
-	replies  chan Frame
-	state    atomic.Uint32
+	ctx          context.Context
+	cancel       context.CancelCauseFunc
+	requests     chan Frame
+	replies      chan Frame
+	state        atomic.Uint32
+	requestsSent int
+	useCtx       context.Context
+	stopUse      context.CancelFunc
+	claim        Claim
+	version      int64
 }
 
 const (
@@ -48,7 +58,9 @@ func RunController(ctx context.Context, conn net.Conn, claim Claim, version int6
 		return err
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	s := &controllerSession{ctx: ctx, cancel: cancel, requests: make(chan Frame), replies: make(chan Frame)}
+	s := &controllerSession{ctx: ctx, claim: claim, version: version, cancel: cancel, requests: make(chan Frame), replies: make(chan Frame)}
+	s.useCtx, s.stopUse = context.WithCancel(ctx)
+	defer s.stopUse()
 	var workers sync.WaitGroup
 	workers.Go(func() {
 		<-ctx.Done()
@@ -72,7 +84,7 @@ func RunController(ctx context.Context, conn net.Conn, claim Claim, version int6
 			case <-ctx.Done():
 				return
 			}
-			if f.Op == "ok" {
+			if f.Op == "ok" || f.Op == "refused" {
 				return
 			}
 		}
@@ -95,7 +107,10 @@ func RunController(ctx context.Context, conn net.Conn, claim Claim, version int6
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	useErr := use(ctx, &ControllerClient{s})
+	useErr := use(s.useCtx, &ControllerClient{s})
+	if s.useCtx.Err() != nil {
+		useErr = errors.Join(useErr, errController)
+	}
 	if s.state.Swap(controllerClosed) != controllerIdle {
 		return errors.Join(useErr, errController)
 	}
@@ -111,7 +126,10 @@ func RunController(ctx context.Context, conn net.Conn, claim Claim, version int6
 	select {
 	case <-ctx.Done():
 		return errors.Join(useErr, context.Cause(ctx))
-	case <-s.replies:
+	case reply := <-s.replies:
+		if reply.Op == "refused" {
+			return errors.Join(useErr, ErrControllerRefused)
+		}
 		return useErr
 	}
 }
@@ -142,6 +160,13 @@ func (s *controllerSession) exchange(conn net.Conn, incoming <-chan Frame, claim
 				(f.Op != "challenge" && len(f.Nonce) != 0) || (f.Op != "data" && len(f.Data) != 0) || len(f.Data) > 1<<20 {
 				return errController
 			}
+			if f.Op == "stop" && (expected == "" || expected == "data" || expected == "ok") {
+				s.stopUse()
+				if expected != "ok" {
+					expected = ""
+				}
+				continue
+			}
 			if f.Op == "challenge" && expected != "ready" {
 				if err := answerControllerChallenge(s.ctx, conn, claim, f, machine, isolation); err != nil {
 					return err
@@ -151,7 +176,7 @@ func (s *controllerSession) exchange(conn net.Conn, incoming <-chan Frame, claim
 				}
 				continue
 			}
-			if f.Op != expected && !(expected == "data" && f.Op == "denied") {
+			if f.Op != expected && !(expected == "ok" && f.Op == "refused") && !(expected == "data" && f.Op == "denied") {
 				return errController
 			}
 			select {
@@ -198,14 +223,14 @@ func answerControllerChallenge(ctx context.Context, conn net.Conn, c Claim, f Fr
 }
 
 func (c *ControllerClient) ReadFile(ctx context.Context, id string) ([]byte, error) {
-	if id == "" || len(id) > maxFrame || !utf8.ValidString(id) {
+	if id == "" || len(id) > maxRequestFrame || !utf8.ValidString(id) {
 		return nil, errController
 	}
 	return c.read(ctx, Frame{Op: "file", File: id})
 }
 
 func (c *ControllerClient) ReadRepositoryFile(ctx context.Context, installation, repository int64, commit, path string) ([]byte, error) {
-	if installation <= 0 || repository <= 0 || commit == "" || path == "" || len(commit) > maxFrame || len(path) > maxFrame || !utf8.ValidString(commit) || !utf8.ValidString(path) {
+	if installation <= 0 || repository <= 0 || commit == "" || path == "" || len(commit) > maxRequestFrame || len(path) > maxRequestFrame || !utf8.ValidString(commit) || !utf8.ValidString(path) {
 		return nil, errController
 	}
 	return c.read(ctx, Frame{Op: "repo", Installation: installation, Repository: repository, Commit: commit, Path: path})
@@ -220,6 +245,10 @@ func (c *ControllerClient) read(ctx context.Context, req Frame) ([]byte, error) 
 		return nil, errController
 	}
 	defer s.state.CompareAndSwap(controllerReading, controllerIdle)
+	// Bound the actual encoded bytes, including JSON escapes.
+	if b, err := json.Marshal(req); err != nil || len(b) > maxRequestFrame || s.requestsSent >= MaxRequests || s.useCtx.Err() != nil {
+		return nil, errController
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -228,15 +257,22 @@ func (c *ControllerClient) read(ctx context.Context, req Frame) ([]byte, error) 
 		return nil, ctx.Err()
 	case <-s.ctx.Done():
 		return nil, context.Cause(s.ctx)
+	case <-s.useCtx.Done():
+		return nil, errController
 	case s.requests <- req:
+		s.requestsSent++
 	}
 	select {
 	case <-ctx.Done():
 		// Responses have no request IDs. A late reply cannot safely be reused.
-		s.cancel(ctx.Err())
+		if s.useCtx.Err() == nil {
+			s.cancel(ctx.Err())
+		}
 		return nil, ctx.Err()
 	case <-s.ctx.Done():
 		return nil, context.Cause(s.ctx)
+	case <-s.useCtx.Done():
+		return nil, errController
 	case reply := <-s.replies:
 		if err := ctx.Err(); err != nil {
 			return nil, err
