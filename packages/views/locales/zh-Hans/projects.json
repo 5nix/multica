@@ -1,4 +1,11 @@
 {
+  "web": {
+    "personal_repo": {
+      "choose": "我的 GitHub 仓库 · {{account}}",
+      "confirm": "确认关联",
+      "scope": "只关联仓库 URL 和可选的起始分支，项目成员和任务可见。Worker 需另有仓库访问权限。不会共享你的 GitHub 账号或凭据。可在项目资源中移除此关联。"
+    }
+  },
   "page": {
     "title": "项目",
     "new_project": "新建项目",

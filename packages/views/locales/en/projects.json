@@ -1,4 +1,11 @@
 {
+  "web": {
+    "personal_repo": {
+      "choose": "My GitHub repositories · {{account}}",
+      "confirm": "Link to project",
+      "scope": "Project members and tasks will see only the repository URL and optional branch. Workers need their own access. Your GitHub account and credentials stay private. You can remove the link from project resources."
+    }
+  },
   "page": {
     "title": "Projects",
     "new_project": "New project",

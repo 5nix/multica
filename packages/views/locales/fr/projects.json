@@ -1,4 +1,11 @@
 {
+  "web": {
+    "personal_repo": {
+      "choose": "Mes dépôts GitHub · {{account}}",
+      "confirm": "Lier au projet",
+      "scope": "Les membres et les tâches du projet verront uniquement l’URL du dépôt et la branche facultative. Chaque Worker doit avoir son propre accès. Votre compte et vos identifiants GitHub restent privés. Vous pouvez retirer le lien dans les ressources du projet."
+    }
+  },
   "page": {
     "title": "Projets",
     "new_project": "Nouveau projet",
