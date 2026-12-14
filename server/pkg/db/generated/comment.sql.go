@@ -1530,6 +1530,17 @@ func (q *Queries) ListRecentThreadCommentsForIssue(ctx context.Context, arg List
 }
 
 const listReconcilableCommentsForIssueSince = `-- name: ListReconcilableCommentsForIssueSince :many
+WITH retry_origin AS (
+    SELECT original.created_at
+    FROM team_task_fallback route
+    JOIN agent_task_queue child ON child.id = route.task_id AND child.agent_id = route.agent_id
+    JOIN agent_task_queue original ON original.id = route.root_task_id AND original.agent_id = route.agent_id
+    WHERE route.task_id = $4::uuid AND route.agent_id = $5
+      AND child.retry_of_task_id IS NOT NULL AND child.issue_id = $1
+      AND original.issue_id = child.issue_id AND original.status = 'failed'
+      AND child.comment_thread_id = original.comment_thread_id
+      AND child.comment_thread_id = $3::uuid
+)
 SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.pinned_at, c.pinned_by_type, c.pinned_by_id, c.actor_source, c.actor_source_label FROM comment c
 WHERE c.issue_id = $1
   AND (c.id = ANY($2::uuid[])
@@ -1569,7 +1580,7 @@ WHERE c.issue_id = $1
         AND cancelled.cancelled_by_type IN ('member', 'agent')
         AND cancelled.cancelled_by_id IS NOT NULL
         AND cancelled.completed_at IS NOT NULL
-        AND cancelled.completed_at >= $6
+        AND cancelled.completed_at >= COALESCE((SELECT created_at FROM retry_origin), $6)
         AND c.updated_at <= cancelled.completed_at
         AND (
             cancelled.trigger_comment_id = c.id
@@ -1581,7 +1592,14 @@ WHERE c.issue_id = $1
   AND (
       (
           c.author_type IN ('member', 'agent')
-          AND (c.created_at > $6 OR c.id = ANY($2::uuid[]))
+          AND (c.created_at > $6 OR c.id = ANY($2::uuid[])
+               OR (c.created_at > (SELECT created_at FROM retry_origin)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM agent_task_queue handled
+                       WHERE handled.issue_id = $1 AND handled.agent_id = $5
+                         AND handled.status = 'completed'
+                         AND c.id = ANY(handled.delivered_comment_ids)
+                   )))
       )
       OR (
           c.author_type = 'system'
@@ -1628,6 +1646,10 @@ type ListReconcilableCommentsForIssueSinceParams struct {
 // recorded in this run's planned inputs. Timestamp-only implicit agent replies
 // remain excluded. Replays are scoped to the completing agent, never a fan-out.
 // Ordered ASC so later comments coalesce onto the follow-up created by the first.
+//
+// A deferred mention can arrive after dispatch but before a failed attempt
+// hands work to the next model. Only the completing attempt reconciles it.
+// Keep the original time window within that same issue, agent and thread.
 func (q *Queries) ListReconcilableCommentsForIssueSince(ctx context.Context, arg ListReconcilableCommentsForIssueSinceParams) ([]Comment, error) {
 	rows, err := q.db.Query(ctx, listReconcilableCommentsForIssueSince,
 		arg.IssueID,

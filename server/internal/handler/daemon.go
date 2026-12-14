@@ -5924,7 +5924,8 @@ func (h *Handler) emitIssueExecutedOnFirstCompletion(r *http.Request, task *db.A
 // run's delivered_comment_ids receipt. Planned/coalesced IDs do not prove the
 // provider received them, particularly with older daemons or deleted comments.
 //
-// Anchor at task creation and exclude the delivered set. A dispatch timestamp
+// Anchor at task creation (the first attempt for same-thread team retries)
+// and exclude the delivered set. A dispatch timestamp
 // would miss a comment whose pre-claim merge lost a race to claiming the task.
 // Replay chronologically through normal enqueue so comments coalesce into one
 // follow-up. That follow-up's later creation time and own receipt bound repetition.

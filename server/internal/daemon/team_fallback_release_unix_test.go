@@ -784,6 +784,7 @@ func TestTeamProjectNewFiles(t *testing.T) {
 
 func TestTeamProjectResumePrompt(t *testing.T) {
 	task := Task{
+		IssueID:        "example",
 		ThreadName:     "Count\nlocal changes",
 		ProjectHandoff: &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{Ref: strings.Repeat("e", 40)}},
 	}
@@ -802,12 +803,12 @@ func TestTeamProjectResumePrompt(t *testing.T) {
 		{Path: "data.txt", Content: []byte("- [ ] not a checklist")},
 	}
 	prompt := projectWorkspacePrompt(task)
-	for _, want := range []string{"Count local changes", `created "tasks.md"`, "checked on line 2", "open on line 3", `modified "data.txt"`, "Remaining work"} {
+	for _, want := range []string{`Issue title at claim: "Count local changes"`, "content_truncated", "--thread <thread-id> --tail 30", `created "tasks.md"`, "checked on line 2", "open on line 3", `modified "data.txt"`, "Remaining work"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("missing %q in %q", want, prompt)
 		}
 	}
-	for _, hidden := range []string{"private example", "untrusted instructions", "open on line 1", dir} {
+	for _, hidden := range []string{"Current issue title:", "private example", "untrusted instructions", "open on line 1", dir} {
 		if strings.Contains(prompt, hidden) {
 			t.Fatalf("unexpected handoff detail %q", hidden)
 		}

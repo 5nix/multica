@@ -408,6 +408,21 @@ LIMIT 1;
 -- recorded in this run's planned inputs. Timestamp-only implicit agent replies
 -- remain excluded. Replays are scoped to the completing agent, never a fan-out.
 -- Ordered ASC so later comments coalesce onto the follow-up created by the first.
+--
+-- A deferred mention can arrive after dispatch but before a failed attempt
+-- hands work to the next model. Only the completing attempt reconciles it.
+-- Keep the original time window within that same issue, agent and thread.
+WITH retry_origin AS (
+    SELECT original.created_at
+    FROM team_task_fallback route
+    JOIN agent_task_queue child ON child.id = route.task_id AND child.agent_id = route.agent_id
+    JOIN agent_task_queue original ON original.id = route.root_task_id AND original.agent_id = route.agent_id
+    WHERE route.task_id = sqlc.narg('task_id')::uuid AND route.agent_id = @agent_id
+      AND child.retry_of_task_id IS NOT NULL AND child.issue_id = @issue_id
+      AND original.issue_id = child.issue_id AND original.status = 'failed'
+      AND child.comment_thread_id = original.comment_thread_id
+      AND child.comment_thread_id = sqlc.narg('comment_thread_id')::uuid
+)
 SELECT c.* FROM comment c
 WHERE c.issue_id = @issue_id
   AND (c.id = ANY(@planned_comment_ids::uuid[])
@@ -447,7 +462,7 @@ WHERE c.issue_id = @issue_id
         AND cancelled.cancelled_by_type IN ('member', 'agent')
         AND cancelled.cancelled_by_id IS NOT NULL
         AND cancelled.completed_at IS NOT NULL
-        AND cancelled.completed_at >= @since
+        AND cancelled.completed_at >= COALESCE((SELECT created_at FROM retry_origin), @since)
         AND c.updated_at <= cancelled.completed_at
         AND (
             cancelled.trigger_comment_id = c.id
@@ -459,7 +474,14 @@ WHERE c.issue_id = @issue_id
   AND (
       (
           c.author_type IN ('member', 'agent')
-          AND (c.created_at > @since OR c.id = ANY(@planned_comment_ids::uuid[]))
+          AND (c.created_at > @since OR c.id = ANY(@planned_comment_ids::uuid[])
+               OR (c.created_at > (SELECT created_at FROM retry_origin)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM agent_task_queue handled
+                       WHERE handled.issue_id = @issue_id AND handled.agent_id = @agent_id
+                         AND handled.status = 'completed'
+                         AND c.id = ANY(handled.delivered_comment_ids)
+                   )))
       )
       OR (
           c.author_type = 'system'
