@@ -18,8 +18,8 @@ import (
 )
 
 func TestTeamControllerListener(t *testing.T) {
-	// Use a short local path to fit the Unix socket name limit.
-	dir, err := os.MkdirTemp(".", "ctl-")
+	// Keep the socket path independent of the source checkout depth.
+	dir, err := os.MkdirTemp("", "ctl-")
 	if err != nil {
 		t.Fatal(err)
 	}
