@@ -11,6 +11,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearTerminalProjectHandoffs = `-- name: ClearTerminalProjectHandoffs :exec
+UPDATE team_task_fallback AS route
+SET project_handoff = NULL, release_project = NULL
+FROM agent_task_queue AS task
+WHERE task.id = ANY($1::uuid[]) AND task.id = route.task_id
+  AND task.agent_id = route.agent_id AND task.status IN ('completed', 'failed', 'cancelled')
+  AND (route.project_handoff IS NOT NULL OR route.release_project IS NOT NULL)
+`
+
+func (q *Queries) ClearTerminalProjectHandoffs(ctx context.Context, taskIds []pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearTerminalProjectHandoffs, taskIds)
+	return err
+}
+
 const failInvalidTeamFallback = `-- name: FailInvalidTeamFallback :many
 WITH victims AS (
     SELECT q.id FROM agent_task_queue q

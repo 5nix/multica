@@ -68,7 +68,8 @@ func TestTeamProjectHandoff(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, ".env")); !os.IsNotExist(err) {
 			t.Fatal("private file crossed directories")
 		}
-		if err := os.WriteFile(path, append(data, "in progress\n"...), 0600); err != nil {
+		editor := repocache.NewProjectEditor(bare, dir, got.ProjectHandoff)
+		if err := editor.Write(t.Context(), path, append(data, "in progress\n"...)); err != nil {
 			t.Fatal(err)
 		}
 		if attempt == 3 {
@@ -84,15 +85,16 @@ func TestTeamProjectHandoff(t *testing.T) {
 		if !got.ExecutionReleaseSupported || got.DispatchedAt == nil {
 			t.Fatal("missing project release grant")
 		}
-		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("private fixture"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(dir), ".env"), []byte("private fixture"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		report := startTraeDisconnect(t, *got, testUserID)
 		report.WorkDir = filepath.Dir(dir)
-		report.ExecutionRelease.ProjectHandoff, err = repocache.CaptureProjectWork(t.Context(), bare, dir, got.ProjectHandoff.Checkout)
+		report.ExecutionRelease.ProjectHandoff, err = editor.Finish(t.Context())
 		if err != nil || len(report.ExecutionRelease.ProjectHandoff.Files) != 1 {
 			t.Fatalf("unexpected capture: %v", err)
 		}
+		report.ExecutionRelease.ProjectEditDigest = report.ExecutionRelease.ProjectHandoff.Digest()
 		for range 2 {
 			fail := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+got.ID+"/fail", report)
 			testutil.Call(t, testHandler.FailTask, withURLParam(fail, "taskId", got.ID)).Want(http.StatusOK)
@@ -100,13 +102,16 @@ func TestTeamProjectHandoff(t *testing.T) {
 		if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID) != 1 || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", got.ID) != 0 {
 			t.Fatal("old generation was not retired exactly once")
 		}
+		if dbfx.Count(t, "SELECT count(*) FROM team_task_fallback WHERE task_id=$1 AND (project_handoff IS NOT NULL OR release_project IS NOT NULL)", got.ID) != 0 {
+			t.Fatal("terminal generation retained project work")
+		}
 		dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE retry_of_task_id=$1 AND status='deferred'", got.ID)
 		previous = dir
 	}
 }
 
 func TestTeamProjectHandoffRefusal(t *testing.T) {
-	for _, scenario := range []string{"old client", "missing evidence", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "cancelled"} {
+	for _, scenario := range []string{"old client", "missing evidence", "unobserved edit", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, project, _, _ := newProjectWork(t)
 			got := claimProjectWork(t, f.primary.RuntimeID, scenario != "old client")
@@ -121,12 +126,15 @@ func TestTeamProjectHandoffRefusal(t *testing.T) {
 			}
 			report := startTraeDisconnect(t, *got, testUserID)
 			report.ExecutionRelease.ProjectHandoff = got.ProjectHandoff
+			report.ExecutionRelease.ProjectEditDigest = got.ProjectHandoff.Digest()
 			replace := func() {
 				dbfx.Exec(t, "UPDATE project_resource SET id=gen_random_uuid() WHERE project_id=$1", project)
 			}
 			switch scenario {
 			case "missing evidence":
 				report.ExecutionRelease.ProjectHandoff = nil
+			case "unobserved edit":
+				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: "work.txt", BaseBlob: strings.Repeat("0", 40), Content: []byte("unobserved")}}
 			case "writer active":
 				report.ExecutionRelease.WriterReleased = false
 			case "tool use":

@@ -2760,7 +2760,7 @@ func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.Agen
 		if len(route.ProjectHandoff) != 0 {
 			var work protocol.ProjectHandoff
 			if json.Unmarshal(route.ProjectHandoff, &work) != nil || !work.Valid() || work.Checkout != checkout || resp.PriorSessionID != "" || resp.PriorWorkDir != "" {
-				return &service.ClaimDeliveryAuthzError{Reason: "error_team_fallback_changed", Detail: "worker cannot restore the authorized project checkout"}
+				return &service.ClaimDeliveryAuthzError{Reason: "error_team_project_handoff", Detail: "worker cannot restore the authorized project checkout"}
 			}
 			resp.ProjectHandoff = &work
 		}
@@ -2901,7 +2901,7 @@ func (h *Handler) finalizeClaimDelivery(
 		}
 		if service.IsTeamFallbackTask(*task) {
 			if agent.RuntimeID != task.RuntimeID && !response.taskScopedRepos && slices.ContainsFunc(response.ProjectResources, func(resource ProjectResourceData) bool { return resource.ResourceType == "github_repo" }) {
-				return &service.ClaimDeliveryAuthzError{Reason: "error_team_fallback_changed", Detail: "backup runtime must support task-scoped repository checkout"}
+				return &service.ClaimDeliveryAuthzError{Reason: "error_team_worker_version", Detail: "backup runtime must support task-scoped repository checkout"}
 			}
 			if err := recordFallbackReleaseGrant(ctx, qtx, *task, agent, locked, response); err != nil {
 				return err
@@ -2927,6 +2927,10 @@ func (h *Handler) finalizeClaimDelivery(
 	switch authzErr.Reason {
 	case "error_task_starter_not_member":
 		return nil, h.cancelClaimedTaskBeforeLaunch(ctx, task, authzErr.Reason, authzErr.Detail), nil
+	case "error_team_worker_version", "error_team_project_handoff":
+		return nil, h.failClaimedTaskBeforeLaunch(ctx, task,
+			"This worker cannot safely resume project work. Check its version and the original project repository before retrying.",
+			taskfailure.ReasonInvalidTaskIdentity, "error_team_project_handoff", http.StatusConflict, "project checkout unavailable"), nil
 	case "error_team_fallback_changed":
 		return nil, h.rejectFallbackDelivery(ctx, task), nil
 	case "error_agent_runtime_changed":

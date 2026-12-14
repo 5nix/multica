@@ -144,3 +144,11 @@ SELECT EXISTS (
     WHERE q.agent_id = @agent_id AND q.issue_id = @issue_id
       AND a.workspace_id = @workspace_id AND q.context ? 'team_fallback'
 );
+
+-- name: ClearTerminalProjectHandoffs :exec
+UPDATE team_task_fallback AS route
+SET project_handoff = NULL, release_project = NULL
+FROM agent_task_queue AS task
+WHERE task.id = ANY(sqlc.arg(task_ids)::uuid[]) AND task.id = route.task_id
+  AND task.agent_id = route.agent_id AND task.status IN ('completed', 'failed', 'cancelled')
+  AND (route.project_handoff IS NOT NULL OR route.release_project IS NOT NULL);

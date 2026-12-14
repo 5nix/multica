@@ -24,9 +24,9 @@ func emptyReleaseConfig(raw []byte) bool {
 
 // Snapshot only after the owned process group has exited and before releasing
 // the execution lock. Shared or reused roots cannot certify a single writer.
-func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result TaskResult, claim *execenv.EnvRootClaim, checkout string, log *slog.Logger) *protocol.TaskExecutionRelease {
-	scratch := task.ProjectID == "" && len(task.ProjectResources)+len(task.Repos) == 0 && task.ProjectHandoff == nil && checkout == ""
-	if !scratch && (checkout == "" || filepath.Dir(checkout) != result.WorkDir || !task.ProjectHandoff.Valid()) {
+func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result TaskResult, claim *execenv.EnvRootClaim, editor *repocache.ProjectEditor, log *slog.Logger) *protocol.TaskExecutionRelease {
+	scratch := task.ProjectID == "" && len(task.ProjectResources)+len(task.Repos) == 0 && task.ProjectHandoff == nil && editor == nil
+	if !scratch && (editor == nil || !task.ProjectHandoff.Valid()) {
 		return nil
 	}
 	if !task.ExecutionReleaseSupported || !task.StartClaimSupported || task.RuntimeID == "" ||
@@ -59,8 +59,7 @@ func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result Tas
 	}
 	var work *protocol.ProjectHandoff
 	if !scratch {
-		grant := task.ProjectHandoff.Checkout
-		work, err = repocache.CaptureProjectWork(ctx, d.repoCache.Lookup(task.WorkspaceID, grant.URL), checkout, grant)
+		work, err = editor.Finish(ctx)
 		if err != nil || ctx.Err() != nil {
 			return nil
 		}
@@ -71,6 +70,6 @@ func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result Tas
 	}
 	return &protocol.TaskExecutionRelease{
 		RuntimeID: task.RuntimeID, DispatchedAt: task.DispatchedAt, ScratchTaskID: task.ID,
-		ProcessStopped: true, WriterReleased: true, ProjectHandoff: work,
+		ProcessStopped: true, WriterReleased: true, ProjectHandoff: work, ProjectEditDigest: work.Digest(),
 	}
 }

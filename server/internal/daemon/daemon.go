@@ -8792,7 +8792,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 
 	// Workspace-only claims must follow live workspace removals. Only project
 	// resources grant additional repositories for the lifetime of a task.
-	if repos := taskProjectRepos(task); len(repos) > 0 {
+	if repos := taskProjectRepos(task); len(repos) > 0 && task.ProjectHandoff == nil {
 		d.registerTaskRepos(task.WorkspaceID, task.ID, repos)
 		defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
 	}
@@ -8986,10 +8986,10 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// Capture the original claim before resume handling can clear its fields.
 	originalTask := task
 	var releaseCandidate bool
-	var projectCheckout string
+	var projectEditor *repocache.ProjectEditor
 	defer func() {
 		if releaseCandidate && returnErr == nil && ctx.Err() == nil {
-			taskResult.executionRelease = d.releaseTaskExecution(ctx, originalTask, taskResult, envClaim, projectCheckout, taskLog)
+			taskResult.executionRelease = d.releaseTaskExecution(ctx, originalTask, taskResult, envClaim, projectEditor, taskLog)
 		}
 		envClaim.Release()
 	}()
@@ -9651,11 +9651,6 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if supplementSupported {
 		taskCapabilities = append(taskCapabilities, protocol.DaemonCapabilityTaskSupplementV1)
 	}
-	projectCheckout, err = d.prepareProjectHandoff(prepareCtx, originalTask, env, envReused)
-	if err != nil {
-		stopPrepareLease()
-		return TaskResult{}, fmt.Errorf("restore project work: %w", err)
-	}
 	taskSupplementNegotiated, err := d.client.StartTask(prepareCtx, task, taskCapabilities...)
 	if err != nil {
 		stopPrepareLease()
@@ -9673,6 +9668,19 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	stopPrepareLease()
 	prepareComplete = true
 	cancelPrepare()
+	if originalTask.ProjectHandoff != nil {
+		d.registerTaskRepos(task.WorkspaceID, task.ID, taskProjectRepos(originalTask))
+		defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
+	}
+	checkoutCtx, cancelCheckout := context.WithTimeout(ctx, prepareTimeout)
+	projectCheckout, err := d.prepareProjectHandoff(checkoutCtx, originalTask, env, envReused)
+	cancelCheckout()
+	if err != nil && originalTask.ProjectHandoff != nil && len(originalTask.ProjectHandoff.Files) > 0 {
+		return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("restore project work: %w", err))
+	}
+	if projectCheckout != "" && originalTask.ExecutionReleaseSupported && provider == "traecli" {
+		projectEditor = repocache.NewProjectEditor(d.repoCache.Lookup(task.WorkspaceID, originalTask.ProjectHandoff.Checkout.URL), projectCheckout, originalTask.ProjectHandoff)
+	}
 	// Run best-effort pre-launch progress and context-receipt HTTP reports off
 	// the critical launch path so the provider process starts immediately
 	// without waiting for two synchronous API round trips (~1-1.5s). Wait for
@@ -10046,7 +10054,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if provider == "opencode" || provider == "codearts" {
 		idleWatchdogTimeout = d.cfg.OpenCodeIdleWatchdog
 	}
-	if projectCheckout != "" {
+	if projectCheckout != "" && len(originalTask.ProjectHandoff.Files) > 0 {
 		prompt += fmt.Sprintf("\n\nThe project checkout is ready in %q at %s. Review git diff and continue the original task. Preserve the %d pending file edits. No prior tool calls were reported.", filepath.Base(projectCheckout), originalTask.ProjectHandoff.Checkout.Ref, len(originalTask.ProjectHandoff.Files))
 	}
 	execOpts := agent.ExecOptions{
@@ -10139,6 +10147,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// branch ownership from this in-memory record instead of trusting request
 	// fields or ambient process environment. Register only for the provider
 	// execution window and always remove the credential afterwards.
+	if projectEditor != nil {
+		execOpts.WriteProjectText = projectEditor.Write
+	}
 	d.registerActiveRepoCheckoutTask(agentToken, activeRepoCheckoutTask{
 		WorkspaceID:          task.WorkspaceID,
 		TaskID:               task.ID,

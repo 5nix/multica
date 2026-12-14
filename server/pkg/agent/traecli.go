@@ -233,6 +233,23 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 				continue
 			}
 			if streamingCurrentTurn.Load() {
+				if opts.WriteProjectText != nil && string(frame["method"]) == `"fs/write_text_file"` && frame["id"] != nil {
+					var req struct {
+						Session string  `json:"sessionId"`
+						Path    string  `json:"path"`
+						Content *string `json:"content"`
+					}
+					reply := map[string]any{"jsonrpc": "2.0", "id": frame["id"]}
+					if !history.sawResponse && json.Unmarshal(frame["params"], &req) == nil && req.Session == c.sessionID && req.Session != "" &&
+						req.Content != nil && opts.WriteProjectText(runCtx, req.Path, []byte(*req.Content)) == nil {
+						reply["result"] = struct{}{}
+					} else {
+						history.uncertain = true
+						reply["error"] = map[string]any{"code": -32602, "message": "Project edit denied"}
+					}
+					c.writeAgentRequestResponse("fs/write_text_file", reply)
+					continue
+				}
 				history.observe(c.sessionID, frame)
 			}
 			c.handleEnvelope(frame)
@@ -262,13 +279,17 @@ func (b *traecliBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		var resumeRejected bool
 		effectiveModel := strings.TrimSpace(opts.Model)
 
+		capabilities := map[string]any{}
+		if opts.WriteProjectText != nil {
+			capabilities["fs"] = map[string]bool{"writeTextFile": true}
+		}
 		initResult, err := c.request(runCtx, "initialize", map[string]any{
 			"protocolVersion": 1,
 			"clientInfo": map[string]any{
 				"name":    "multica-agent-sdk",
 				"version": "0.2.0",
 			},
-			"clientCapabilities": map[string]any{},
+			"clientCapabilities": capabilities,
 		})
 		if err != nil {
 			finalStatus = "failed"

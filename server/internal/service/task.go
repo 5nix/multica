@@ -7134,6 +7134,10 @@ func settleTerminalTaskState(ctx context.Context, q *db.Queries, tasks ...db.Age
 	for _, task := range tasks {
 		taskIDs = append(taskIDs, task.ID)
 	}
+	// Retry planning has already transferred any authorized edits to the successor.
+	if err := q.ClearTerminalProjectHandoffs(ctx, taskIDs); err != nil {
+		return nil, fmt.Errorf("clear terminal project handoffs: %w", err)
+	}
 	if _, err := q.SettleTerminalTaskSupplements(ctx, taskIDs); err != nil {
 		return nil, fmt.Errorf("settle terminal task supplements: %w", err)
 	}

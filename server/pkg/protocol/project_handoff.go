@@ -1,7 +1,9 @@
 package protocol
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io/fs"
 	"path"
 	"strings"
@@ -67,4 +69,17 @@ func (h *ProjectHandoff) Valid() bool {
 		}
 	}
 	return true
+}
+
+// Digest binds the writer receipt to the exact ordered edits and resource.
+func (h *ProjectHandoff) Digest() string {
+	if !h.Valid() {
+		return ""
+	}
+	data, err := json.Marshal(h)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }

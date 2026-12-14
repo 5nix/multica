@@ -35,11 +35,13 @@ while IFS= read -r line; do
       if test -f repo/identity.txt; then
         test ! -e repo/.env || exit 3
         case "$(cat repo/identity.txt)" in
-          base) printf primary > repo/identity.txt ;;
-          primary) printf backup >> repo/identity.txt ;;
+          base) next=primary ;;
+          primary) next=primarybackup ;;
           *) exit 4 ;;
         esac
-        printf 'private' > repo/.env
+        printf '{"jsonrpc":"2.0","id":900,"method":"fs/write_text_file","params":{"sessionId":"ses_new","path":"%s/repo/identity.txt","content":"%s"}}\n' "$PWD" "$next"
+        IFS= read -r ack || exit 5
+        case "$ack" in *'"result":{}'*) ;; *) exit 6 ;; esac
       fi
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":{"sessionUpdate":"usage_update","used":1,"size":32}}}'
       printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"message":"stream disconnected before completion: llm response empty stream","trae_stream_errors":[{"trae_error_info":{"response_stream_disconnected":{"http_status_code":null}}}]}}}\n' "$id"
@@ -61,6 +63,9 @@ done
 		mutate func(*Task)
 	}{
 		{"supported", nil},
+		{"project direct write", nil},
+		{"project untracked file", nil},
+		{"project start denied", nil},
 		{"project handoff", nil},
 		{"legacy", func(task *Task) { task.ExecutionReleaseSupported = false }},
 		{"unfenced start", func(task *Task) { task.StartClaimSupported = false }},
@@ -70,7 +75,18 @@ done
 		{"prior work", func(task *Task) { task.PriorWorkDir = filepath.Join(t.TempDir(), "missing") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			transfer := tc.name == "project handoff"
+			transfer := strings.HasPrefix(tc.name, "project ")
+			executable := fake
+			if tc.name == "project direct write" || tc.name == "project untracked file" {
+				executable = filepath.Join(t.TempDir(), "traecli")
+				extra := "printf unknown >> repo/identity.txt"
+				if tc.name == "project untracked file" {
+					extra = "printf unknown > repo/extra.txt"
+				}
+				if err := os.WriteFile(executable, []byte(strings.Replace(script, "exit 6 ;; esac", "exit 6 ;; esac\n        "+extra, 1)), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			run := func(backup bool) {
 				const agentID = "145b39bb-469b-4776-a1e9-10af2055dbb9"
 				task := Task{
@@ -120,6 +136,10 @@ done
 				failures := make(chan map[string]any, 1)
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if transfer && strings.HasSuffix(r.URL.Path, "/start") {
+						if tc.name == "project start denied" {
+							http.Error(w, "denied", http.StatusConflict)
+							return
+						}
 						competing, err := lockWriter()
 						if competing != nil {
 							competing.Release()
@@ -150,7 +170,7 @@ done
 					activeEnvRoots: make(map[string]int),
 					cfg: Config{
 						WorkspacesRoot: workspaces, AgentTimeout: 5 * time.Second, ServerBaseURL: srv.URL,
-						Agents: map[string]AgentEntry{"traecli": {Path: fake}},
+						Agents: map[string]AgentEntry{"traecli": {Path: executable}},
 					},
 				}
 				if transfer {
@@ -159,6 +179,13 @@ done
 					defer d.waitBackgroundSyncs()
 				}
 				result, err := d.runTask(t.Context(), task, "traecli", 0, logger)
+				if tc.name == "project start denied" {
+					d.waitBackgroundSyncs()
+					if err == nil || d.repoCache.Lookup(task.WorkspaceID, repo) != "" {
+						t.Fatal("rejected start prepared the project")
+					}
+					return
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -176,7 +203,7 @@ done
 				if result.WorkDir == "" || body["work_dir"] != result.WorkDir || body["no_tool_calls_started"] != true {
 					t.Fatalf("work dir = %q, failure report = %v", result.WorkDir, body)
 				}
-				if tc.mutate != nil {
+				if tc.mutate != nil || (transfer && tc.name != "project handoff") {
 					if _, ok := body["execution_release"]; ok {
 						t.Fatalf("unexpected release: %v", body)
 					}
@@ -217,7 +244,7 @@ done
 				}
 			}
 			run(false)
-			if transfer {
+			if tc.name == "project handoff" {
 				run(true)
 			}
 		})
