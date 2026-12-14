@@ -170,3 +170,25 @@ WHERE parent.id = @task_id AND parent.status = 'failed'
   AND child.doc_id IS NOT DISTINCT FROM parent.doc_id
   AND child.doc_thread_id IS NOT DISTINCT FROM parent.doc_thread_id
   AND child.doc_comment_id IS NOT DISTINCT FROM parent.doc_comment_id;
+
+-- name: GetContinuousHandoffProject :one
+-- Rejoining must not revive a previous execution's file grant. Compare
+-- against the original dispatch, even after several retries or a requeue.
+SELECT p.id
+FROM team_task_fallback route
+JOIN agent_task_queue root ON root.id = route.root_task_id AND root.agent_id = route.agent_id
+JOIN issue i ON i.id = root.issue_id AND i.workspace_id = route.workspace_id
+JOIN project p ON p.id = i.project_id AND p.workspace_id = route.workspace_id
+WHERE route.task_id = @task_id AND route.workspace_id = @workspace_id
+  AND route.agent_id = @agent_id AND i.id = @issue_id
+  AND NOT EXISTS (
+    SELECT 1 FROM unnest(@principals::uuid[]) AS actor(user_id)
+    LEFT JOIN member m ON m.workspace_id = p.workspace_id AND m.user_id = actor.user_id
+    LEFT JOIN project_member pm ON pm.workspace_id = p.workspace_id
+      AND pm.project_id = p.id AND pm.user_id = actor.user_id
+    WHERE actor.user_id IS NOT NULL AND (
+      m.id IS NULL OR m.created_at > COALESCE(root.dispatched_at, root.created_at)
+      OR ((p.visibility = 'private' OR m.role = 'guest') AND
+          (pm.user_id IS NULL OR pm.created_at > COALESCE(root.dispatched_at, root.created_at)))
+    )
+  );

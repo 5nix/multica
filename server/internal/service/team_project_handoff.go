@@ -6,8 +6,10 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/multica-ai/multica/server/internal/inbox"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -15,18 +17,24 @@ import (
 
 // A retry is tied to the original resource, not to whatever repository
 // happens to be attached when the next runtime asks for work.
-func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, workspace pgtype.UUID, expected protocol.ProjectCheckout) error {
+func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, f db.TeamTaskFallback, expected protocol.ProjectCheckout) error {
 	if !expected.Grant() || !t.IssueID.Valid {
 		return errFallbackDenied
 	}
-	issue, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: t.IssueID, WorkspaceID: workspace})
+	project, err := q.GetContinuousHandoffProject(ctx, db.GetContinuousHandoffProjectParams{
+		TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: t.AgentID, IssueID: t.IssueID,
+		Principals: projectaccess.RunPrincipals(t, f.OwnerID),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errFallbackDenied
+	}
 	if err != nil {
 		return err
 	}
-	if expected.ProjectID != util.UUIDToString(issue.ProjectID) {
+	if expected.ProjectID != util.UUIDToString(project) {
 		return errFallbackDenied
 	}
-	resources, err := q.ListProjectResourcesInWorkspace(ctx, db.ListProjectResourcesInWorkspaceParams{ProjectID: issue.ProjectID, WorkspaceID: workspace})
+	resources, err := q.ListProjectResourcesInWorkspace(ctx, db.ListProjectResourcesInWorkspaceParams{ProjectID: project, WorkspaceID: f.WorkspaceID})
 	if err != nil {
 		return err
 	}
@@ -70,7 +78,7 @@ func checkProjectHandoff(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 	if len(f.ReleaseProject) == 0 && len(f.ProjectHandoff) == 0 {
 		return nil
 	}
-	return validateProjectCheckout(ctx, q, t, f.WorkspaceID, expected)
+	return validateProjectCheckout(ctx, q, t, f, expected)
 }
 
 // DeferProjectHandoff preserves the exact undelivered generation's edits.

@@ -658,7 +658,7 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 			if err := checkFallbackSource(ctx, q, t, f.WorkspaceID, f.OwnerID); err != nil {
 				return nil, err
 			}
-			if err := validateProjectCheckout(ctx, q, t, f.WorkspaceID, grant); err != nil {
+			if err := validateProjectCheckout(ctx, q, t, f, grant); err != nil {
 				return nil, err
 			}
 			f.ProjectHandoff, err = json.Marshal(handoff)

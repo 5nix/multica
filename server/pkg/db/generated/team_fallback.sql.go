@@ -211,6 +211,50 @@ func (q *Queries) GetChatSessionForClaim(ctx context.Context, id pgtype.UUID) (G
 	return i, err
 }
 
+const getContinuousHandoffProject = `-- name: GetContinuousHandoffProject :one
+SELECT p.id
+FROM team_task_fallback route
+JOIN agent_task_queue root ON root.id = route.root_task_id AND root.agent_id = route.agent_id
+JOIN issue i ON i.id = root.issue_id AND i.workspace_id = route.workspace_id
+JOIN project p ON p.id = i.project_id AND p.workspace_id = route.workspace_id
+WHERE route.task_id = $1 AND route.workspace_id = $2
+  AND route.agent_id = $3 AND i.id = $4
+  AND NOT EXISTS (
+    SELECT 1 FROM unnest($5::uuid[]) AS actor(user_id)
+    LEFT JOIN member m ON m.workspace_id = p.workspace_id AND m.user_id = actor.user_id
+    LEFT JOIN project_member pm ON pm.workspace_id = p.workspace_id
+      AND pm.project_id = p.id AND pm.user_id = actor.user_id
+    WHERE actor.user_id IS NOT NULL AND (
+      m.id IS NULL OR m.created_at > COALESCE(root.dispatched_at, root.created_at)
+      OR ((p.visibility = 'private' OR m.role = 'guest') AND
+          (pm.user_id IS NULL OR pm.created_at > COALESCE(root.dispatched_at, root.created_at)))
+    )
+  )
+`
+
+type GetContinuousHandoffProjectParams struct {
+	TaskID      pgtype.UUID   `json:"task_id"`
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+	AgentID     pgtype.UUID   `json:"agent_id"`
+	IssueID     pgtype.UUID   `json:"issue_id"`
+	Principals  []pgtype.UUID `json:"principals"`
+}
+
+// Rejoining must not revive a previous execution's file grant. Compare
+// against the original dispatch, even after several retries or a requeue.
+func (q *Queries) GetContinuousHandoffProject(ctx context.Context, arg GetContinuousHandoffProjectParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getContinuousHandoffProject,
+		arg.TaskID,
+		arg.WorkspaceID,
+		arg.AgentID,
+		arg.IssueID,
+		arg.Principals,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getTeamFallbackConfig = `-- name: GetTeamFallbackConfig :one
 SELECT workspace_id, agent_id, version, rows FROM team_agent_fallback WHERE workspace_id = $1 AND agent_id = $2
 `

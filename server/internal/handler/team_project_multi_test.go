@@ -1,11 +1,12 @@
 package handler
 
 import (
-	"github.com/multica-ai/multica/server/pkg/protocol"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 func addSecondProjectRepo(t *testing.T, project, url, ref string) {
@@ -54,10 +55,19 @@ func TestTeamProjectMultiGrant(t *testing.T) {
 }
 
 func TestTeamProjectMultiRetry(t *testing.T) {
-	for _, when := range []string{"resource replaced before failure", "resource removed before claim", "ref changed before start", "legacy successor"} {
+	for _, when := range []string{"resource replaced before failure", "resource removed before claim", "ref changed before start", "legacy successor", "membership renewed before failure", "membership renewed before claim", "membership renewed before start", "membership renewed after start", "membership retained"} {
 		t.Run(when, func(t *testing.T) {
 			f, project, base, _, _ := newProjectWork(t)
 			addSecondProjectRepo(t, project, secondProjectURL, base)
+			if strings.HasPrefix(when, "membership ") {
+				dbfx.Exec(t, "UPDATE project SET visibility='private' WHERE id=$1", project)
+				addProjectMemberRow(t, project, testUserID)
+			}
+			renew := func() {
+				t.Helper()
+				dbfx.Exec(t, "DELETE FROM project_member WHERE project_id=$1 AND user_id=$2", project, testUserID)
+				addProjectMemberRow(t, project, testUserID)
+			}
 			first := claimProjectWork(t, f.primary.RuntimeID, true)
 			if first == nil || !first.ProjectHandoff.Valid() || len(first.ProjectHandoff.Checkout.Repositories) != 2 {
 				t.Fatal("missing complete grant")
@@ -72,19 +82,26 @@ func TestTeamProjectMultiRetry(t *testing.T) {
 			if when == "resource replaced before failure" {
 				dbfx.Exec(t, "UPDATE project_resource SET id=gen_random_uuid() WHERE project_id=$1 AND resource_ref->>'url'=$2", project, secondProjectURL)
 			}
+			if when == "membership renewed before failure" {
+				renew()
+			}
 			fail := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+first.ID+"/fail", report)
 			testutil.Call(t, testHandler.FailTask, withURLParam(fail, "taskId", first.ID)).Want(http.StatusOK)
-			if when == "resource replaced before failure" {
+			if when == "resource replaced before failure" || when == "membership renewed before failure" {
 				if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", first.ID) != 0 {
-					t.Fatal("replaced resource allowed retry")
+					t.Fatal("obsolete project grant allowed retry")
 				}
 				return
 			}
 			var child string
 			dbfx.QueryRow(t, "SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1", first.ID).Scan(&child)
 			dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
-			if when == "resource removed before claim" {
+			if when == "membership renewed before claim" {
+				renew()
+			} else if when == "resource removed before claim" {
 				dbfx.Exec(t, "DELETE FROM project_resource WHERE project_id=$1 AND resource_ref->>'url'=$2", project, secondProjectURL)
+			}
+			if when == "membership renewed before claim" || when == "resource removed before claim" {
 				if claimProjectWork(t, f.primary.RuntimeID, true) != nil || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", child) != 0 {
 					t.Fatal("partial project delivered")
 				}
@@ -123,12 +140,22 @@ func TestTeamProjectMultiRetry(t *testing.T) {
 				}
 			}
 			start(false, http.StatusConflict)
+			if when == "membership renewed before start" {
+				renew()
+				start(true, http.StatusConflict)
+				return
+			}
 			if when == "ref changed before start" {
 				dbfx.Exec(t, "UPDATE project_resource SET resource_ref=jsonb_set(resource_ref,'{ref}',to_jsonb('main'::text)) WHERE project_id=$1 AND resource_ref->>'url'=$2", project, secondProjectURL)
 				start(true, http.StatusConflict)
 				return
 			}
 			start(true, http.StatusOK)
+			if when == "membership renewed after start" {
+				renew()
+				start(true, http.StatusConflict)
+				return
+			}
 			start(true, http.StatusOK)
 		})
 	}
