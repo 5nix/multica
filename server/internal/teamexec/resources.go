@@ -47,7 +47,20 @@ type SyntheticRun struct {
 // controls the executable through launch and owns exclusive admission and
 // teardown of the underlying attempt. Never accept a program from a task.
 func NewSyntheticRun(executable string, access ResourceAccess, selection Selection) (*SyntheticRun, error) {
-	if !filepath.IsAbs(executable) || access == nil || (selection.FileID == "" && selection.Repository == nil) {
+	if access == nil {
+		return nil, denied
+	}
+	run, err := prepareResourceRun(executable, selection)
+	if err != nil {
+		return nil, err
+	}
+	run.access = access
+	return run, nil
+}
+
+// Bind the access handle only after the trusted supervisor is admitted.
+func prepareResourceRun(executable string, selection Selection) (*SyntheticRun, error) {
+	if !filepath.IsAbs(executable) || (selection.FileID == "" && selection.Repository == nil) {
 		return nil, denied
 	}
 	aliases := ""
@@ -69,7 +82,7 @@ func NewSyntheticRun(executable string, access ResourceAccess, selection Selecti
 		selection.Repository = &r
 		aliases += "b"
 	}
-	return &SyntheticRun{executable: executable, access: access, aliases: aliases, selection: selection, started: new(atomic.Bool)}, nil
+	return &SyntheticRun{executable: executable, aliases: aliases, selection: selection, started: new(atomic.Bool)}, nil
 }
 
 func (r *SyntheticRun) check(ctx context.Context) error {
