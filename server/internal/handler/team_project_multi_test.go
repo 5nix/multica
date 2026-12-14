@@ -55,7 +55,7 @@ func TestTeamProjectMultiGrant(t *testing.T) {
 }
 
 func TestTeamProjectMultiRetry(t *testing.T) {
-	for _, when := range []string{"resource replaced before failure", "resource removed before claim", "ref changed before start", "legacy successor", "membership renewed before failure", "membership renewed before claim", "membership renewed before start", "membership renewed after start", "membership retained"} {
+	for _, when := range []string{"resource replaced before failure", "resource removed before claim", "ref changed before start", "legacy successor", "membership renewed before failure", "membership renewed before claim", "membership renewed before start", "membership renewed after start", "membership retained", "upgrade required"} {
 		t.Run(when, func(t *testing.T) {
 			f, project, base, _, _ := newProjectWork(t)
 			addSecondProjectRepo(t, project, secondProjectURL, base)
@@ -108,7 +108,7 @@ func TestTeamProjectMultiRetry(t *testing.T) {
 				return
 			}
 			row := f.primary
-			if when == "legacy successor" {
+			if when == "legacy successor" || when == "upgrade required" {
 				req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+row.RuntimeID+"/tasks/claim", nil)
 				req.Header.Set("X-Client-Capabilities", "project-handoff-v2,task-scoped-repos-v1,project-branch-v1,project-create-v1,project-sparse-v1")
 				var out struct {
@@ -120,9 +120,30 @@ func TestTeamProjectMultiRetry(t *testing.T) {
 				}
 				row = f.backup
 			}
+			if when == "upgrade required" {
+				readFallbackTrace(t, traceRequest(child), http.StatusOK, "waiting_for_upgrade")
+				assertWaitNotices(t, child, testUserID, 0)
+				for range 2 {
+					if old := claimProjectWork(t, row.RuntimeID, false); old != nil {
+						t.Fatal("incompatible worker received pending work")
+					}
+					if dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", child) != 0 {
+						t.Fatal("incompatible worker received a token")
+					}
+					trace := readFallbackTrace(t, traceRequest(child), http.StatusOK, "draft.md", "project_handoff", secondProjectURL)
+					if len(trace) != 2 || trace[0].Status != "queued" || trace[0].Waiting || !trace[0].WaitingForUpgrade || trace[0].Selection == nil || trace[1].WaitingForUpgrade {
+						t.Errorf("missing upgrade information for the selected row: %+v", trace)
+					}
+				}
+				assertWaitNotices(t, child, testUserID, 1)
+			}
 			next := claimProjectWork(t, row.RuntimeID, true)
 			if next == nil || next.ID != child || next.ProjectHandoff == nil || len(next.ProjectHandoff.Files) > 0 || next.ProjectHandoffDigest != h.Digest() {
 				t.Fatal("lost or disclosed work before start")
+			}
+			if when == "upgrade required" {
+				readFallbackTrace(t, traceRequest(child), http.StatusOK, "waiting_for_upgrade")
+				assertWaitNotices(t, child, testUserID, 1)
 			}
 			start := func(multi bool, want int) {
 				caps := []string{"project-handoff-v2"}

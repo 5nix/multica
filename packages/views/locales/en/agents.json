@@ -907,6 +907,7 @@
     "trigger_direct": "Direct assignment",
     "trace_attempt": "Attempt {{attempt}}",
     "trace_row": "Row {{row}}",
+    "trace_upgrade": "Upgrade this runtime to restore project changes",
     "trace_waiting": "Waiting for an available runtime",
     "trace_login_expired": "Provider sign-in expired",
     "trace_transient": "Temporary service issue",

@@ -81,6 +81,14 @@ func checkProjectHandoff(ctx context.Context, q *db.Queries, t db.AgentTaskQueue
 	return validateProjectCheckout(ctx, q, t, f, expected)
 }
 
+const projectWorkerUpgrade = "project_worker_upgrade"
+
+// WaitingForProjectUpgrade distinguishes a queued handoff from a capacity
+// wait. Keep the current row claimable so an upgraded daemon can resume it.
+func WaitingForProjectUpgrade(t db.AgentTaskQueue, f db.TeamTaskFallback) bool {
+	return t.Status == "queued" && !f.Waiting && f.Reason == projectWorkerUpgrade && len(f.ProjectHandoff) > 0
+}
+
 // DeferProjectHandoff preserves the exact undelivered generation's edits.
 // Advance past this worker if another authorized runtime exists. Otherwise
 // leave it queued for a capable poll without waking the same old daemon.
@@ -121,8 +129,16 @@ func (s *TaskService) DeferProjectHandoff(ctx context.Context, task db.AgentTask
 			}
 		}
 		id, err := s.chooseFallback(ctx, q, a, &f, targets, live, fallbackAdvance)
-		if errors.Is(err, errFallbackDenied) {
-			return nil
+		if errors.Is(err, errNoFallbackCandidate) {
+			if f.Reason == projectWorkerUpgrade {
+				return nil
+			}
+			f.Reason = projectWorkerUpgrade
+			queued, err = saveFallbackSelection(ctx, q, queued, f, task.RuntimeID, false)
+			if err != nil {
+				return err
+			}
+			return deliverFallbackWait(ctx, q, queued, f.WorkspaceID, &notices)
 		}
 		if err != nil {
 			return err

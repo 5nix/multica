@@ -31,7 +31,8 @@ const traceSchema = z.object({
       "running", "completed", "failed", "cancelled", "unknown",
     ]).catch("unknown"),
     reason: z.enum(["quota", "offline", "login_expired", "transient"]).optional().catch(undefined),
-    waiting: z.boolean().default(false),
+    waiting: z.boolean().optional(),
+    waiting_for_upgrade: z.boolean().optional().catch(undefined),
     selection: z.object({
       row: z.number().int().positive(),
       name: z.string(),
@@ -39,9 +40,12 @@ const traceSchema = z.object({
       model: z.string().default(""),
       thinking_level: z.string().default(""),
     }).nullish().catch(null),
-  }).transform(({ reason, ...entry }) => ({
+  }).transform(({ reason, waiting, waiting_for_upgrade, ...entry }) => ({
     ...entry,
-    ...(reason && entry.status === "failed" && !entry.waiting && entry.selection ? { reason } : {}),
+    waiting: waiting ?? false,
+    ...(waiting_for_upgrade && entry.status === "queued" && waiting === false && entry.selection
+      ? { waiting_for_upgrade } : {}),
+    ...(reason && entry.status === "failed" && !waiting && entry.selection ? { reason } : {}),
   }))).max(8),
 });
 

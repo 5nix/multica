@@ -741,6 +741,7 @@
     "trigger_direct": "直接アサイン",
     "trace_attempt": "{{attempt}} 回目の試行",
     "trace_row": "{{row}} 行目",
+    "trace_upgrade": "プロジェクトの変更を復元するには、このランタイムを更新してください",
     "trace_waiting": "利用可能なランタイムを待機中",
     "trace_login_expired": "プロバイダーのログイン期限切れ",
     "trace_transient": "一時的なサービス障害",

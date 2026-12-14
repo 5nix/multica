@@ -61,7 +61,7 @@ function Trace({ wsId, userId, task, children }: Props) {
   };
   return (
     <ol className="max-h-48 space-y-2 overflow-y-auto break-words">
-      {query.data.attempts.map(({ attempt, status, waiting, selection, reason }) => (
+      {query.data.attempts.map(({ attempt, status, waiting, waiting_for_upgrade, selection, reason }) => (
         <li key={attempt}>
           <div className="font-medium">
             {[t(($) => $.transcript.trace_attempt, { attempt }), labels[status]].filter(Boolean).join(" · ")}
@@ -77,6 +77,7 @@ function Trace({ wsId, userId, task, children }: Props) {
                     ? t(($) => $.pickers.thinking_tooltip, { value: selection.thinking_level })
                     : t(($) => $.pickers.thinking_default)}
                 </div>
+                {status === "queued" && waiting_for_upgrade && <div>{t(($) => $.transcript.trace_upgrade)}</div>}
                 {status === "failed" && reason && <div>{reasons[reason]}</div>}
               </>
             ) : t(($) => $.transcript.trace_hidden)}

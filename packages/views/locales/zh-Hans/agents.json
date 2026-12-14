@@ -883,6 +883,7 @@
     "trigger_direct": "直接指派",
     "trace_attempt": "第 {{attempt}} 次尝试",
     "trace_row": "第 {{row}} 行",
+    "trace_upgrade": "请升级此运行时以恢复项目修改",
     "trace_waiting": "等待可用运行时",
     "trace_login_expired": "提供方登录已过期",
     "trace_transient": "服务暂时异常",

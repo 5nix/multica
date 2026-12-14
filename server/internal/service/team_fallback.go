@@ -25,6 +25,8 @@ import (
 
 var errFallbackDenied = fmt.Errorf("task fallback is no longer authorized: %w", pgx.ErrNoRows)
 
+var errNoFallbackCandidate = fmt.Errorf("no remaining candidate: %w", errFallbackDenied)
+
 type fallbackTarget struct {
 	teamfallback.Row
 	Blocked      bool   `json:"blocked,omitempty"`
@@ -328,13 +330,16 @@ func (s *TaskService) chooseFallback(ctx context.Context, q *db.Queries, a db.Ag
 		}
 	}
 	if firstAuthorized < 0 {
-		return pgtype.UUID{}, errFallbackDenied
+		return pgtype.UUID{}, errNoFallbackCandidate
 	}
 	f.Waiting = chosen < 0
 	if f.Waiting {
 		chosen = firstAuthorized
 	}
 	if chosen > start {
+		if f.Reason == projectWorkerUpgrade {
+			f.Reason = "initial"
+		}
 		f.RowIndex = int32(chosen)
 		f.Retries = 0
 	}
@@ -535,7 +540,7 @@ func (s *TaskService) RefreshTeamFallback(ctx context.Context, ids []pgtype.UUID
 			}
 			if !f.Waiting {
 				changed = updated
-			} else if !waiting {
+			} else if !waiting && f.Reason != projectWorkerUpgrade {
 				return deliverFallbackWait(ctx, q, updated, f.WorkspaceID, &notices)
 			}
 			return nil

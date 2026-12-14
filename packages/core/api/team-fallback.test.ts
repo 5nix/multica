@@ -89,3 +89,18 @@ it("keeps only known reasons for visible failed attempts", async () => {
     "quota", "offline", "login_expired", "transient", undefined, undefined, undefined, undefined,
   ]);
 });
+
+it("keeps upgrade hints only for visible queued selections with explicit waiting false", async () => {
+  const queued = { status: "queued", waiting: false, selection: { row: 1, name: "Node" } };
+  const upgrade = { ...queued, waiting_for_upgrade: true };
+  const attempts = [
+    upgrade, queued, { ...upgrade, waiting_for_upgrade: "true" }, { ...upgrade, waiting: true },
+    { ...upgrade, selection: null }, { ...upgrade, status: "deferred" },
+    { ...upgrade, waiting: undefined }, { ...upgrade, selection: { row: 0, name: "Invalid" } },
+  ].map((entry, index) => ({ ...entry, attempt: index + 1 }));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ attempts })));
+  const trace = await api.getTeamFallbackTrace("ws", "run");
+  expect(trace?.attempts.map((entry) => entry.waiting_for_upgrade)).toEqual([
+    true, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+  ]);
+});

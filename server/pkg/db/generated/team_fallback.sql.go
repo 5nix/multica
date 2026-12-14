@@ -632,7 +632,8 @@ func (q *Queries) ReplaceTeamFallbackChatPointer(ctx context.Context, arg Replac
 
 const setTeamFallbackReleaseGrant = `-- name: SetTeamFallbackReleaseGrant :execrows
 UPDATE team_task_fallback
-SET release_runtime_id = $1,
+SET reason = CASE WHEN reason = 'project_worker_upgrade' THEN 'initial' ELSE reason END,
+    release_runtime_id = $1,
     release_dispatched_at = $2,
     release_project = $3
 WHERE task_id = $4 AND workspace_id = $5 AND agent_id = $6

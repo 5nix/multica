@@ -3,10 +3,11 @@ import { act, cleanup, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@multica/core/api";
+import { useFeatureEnabled } from "@multica/core/config";
 import { renderWithI18n } from "../../test/i18n";
 import { TeamFallbackTrace } from "./team-fallback-trace";
 
-vi.mock("@multica/core/config", () => ({ useFeatureEnabled: () => true }));
+vi.mock("@multica/core/config", () => ({ useFeatureEnabled: vi.fn(() => true) }));
 vi.mock("@multica/core/api", () => ({ api: { getTeamFallbackTrace: vi.fn() } }));
 
 afterEach(() => {
@@ -24,6 +25,13 @@ function details(client: QueryClient, userId: string, wsId = "ws", status: "queu
     </QueryClientProvider>
   );
 }
+
+it("keeps native details without fetching the trace when fallback is disabled", () => {
+  vi.mocked(useFeatureEnabled).mockReturnValueOnce(false);
+  renderWithI18n(details(new QueryClient(), "member"));
+  expect(screen.getByText("Native")).toBeInTheDocument();
+  expect(api.getTeamFallbackTrace).not.toHaveBeenCalled();
+});
 
 it("drops prior details across users and workspaces and preserves ordinary runs", async () => {
   const client = new QueryClient();
@@ -102,4 +110,37 @@ it.each(["queued", "deferred"] as const)("refreshes a %s attempt until it starts
   expect(screen.getByText(/Backup/)).toBeInTheDocument();
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   expect(api.getTeamFallbackTrace).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the selected runtime visible until recovery and stops polling on close", async () => {
+  vi.useFakeTimers();
+  const selection = { row: 2, name: "Backup", model: "", thinking_level: "" };
+  const queued = { attempt: 2, status: "queued", waiting: false, selection } as const;
+  vi.mocked(api.getTeamFallbackTrace)
+    .mockResolvedValueOnce({ attempts: [{ ...queued, waiting_for_upgrade: true }] })
+    .mockResolvedValue({ attempts: [queued] });
+  const view = renderWithI18n(details(new QueryClient(), "member"), { locale: "zh-Hans" });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+  const hint = "请升级此运行时以恢复项目修改";
+  expect(screen.getByText(hint).closest("li")).toHaveTextContent("Backup");
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  expect(screen.getByText(/Backup/)).toBeInTheDocument();
+  view.unmount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(api.getTeamFallbackTrace).toHaveBeenCalledTimes(2);
+});
+
+it("hides upgrade hints for hidden, waiting and non-queued attempts", async () => {
+  const selection = { row: 1, name: "Node", model: "", thinking_level: "" };
+  vi.mocked(api.getTeamFallbackTrace).mockResolvedValue({
+    attempts: [
+      { attempt: 3, status: "queued", waiting: false, waiting_for_upgrade: true },
+      { attempt: 2, status: "queued", waiting: true, selection, waiting_for_upgrade: true },
+      { attempt: 1, status: "running", waiting: false, selection, waiting_for_upgrade: true },
+    ],
+  });
+  renderWithI18n(details(new QueryClient(), "member"));
+  expect(await screen.findByText("Runtime details hidden")).toBeInTheDocument();
+  expect(screen.queryByText(/upgrade/i)).not.toBeInTheDocument();
 });

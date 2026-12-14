@@ -22,11 +22,12 @@ type fallbackTraceSelection struct {
 }
 
 type fallbackTraceAttempt struct {
-	Attempt   int32                   `json:"attempt"`
-	Status    string                  `json:"status"`
-	Waiting   bool                    `json:"waiting"`
-	Reason    string                  `json:"reason,omitempty"`
-	Selection *fallbackTraceSelection `json:"selection,omitempty"`
+	Attempt           int32                   `json:"attempt"`
+	Status            string                  `json:"status"`
+	Waiting           bool                    `json:"waiting"`
+	WaitingForUpgrade bool                    `json:"waiting_for_upgrade,omitempty"`
+	Reason            string                  `json:"reason,omitempty"`
+	Selection         *fallbackTraceSelection `json:"selection,omitempty"`
 }
 
 // GetTeamFallbackTrace reads the requested run first, then only its explicit
@@ -76,6 +77,7 @@ func (h *Handler) GetTeamFallbackTrace(w http.ResponseWriter, r *http.Request) {
 		// A waiting route holds a placeholder for recovery, not a selection.
 		if !f.Waiting {
 			entry.Selection = h.fallbackTraceSelection(r, member, task, f)
+			entry.WaitingForUpgrade = entry.Selection != nil && service.WaitingForProjectUpgrade(task, f)
 			if entry.Selection != nil && task.Status == "failed" && task.FailureReason.Valid {
 				entry.Reason = fallbackTraceReason(task)
 			}

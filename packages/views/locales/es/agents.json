@@ -882,6 +882,7 @@
     "trigger_direct": "Asignación directa",
     "trace_attempt": "Intento {{attempt}}",
     "trace_row": "Fila {{row}}",
+    "trace_upgrade": "Actualiza este runtime para restaurar los cambios del proyecto",
     "trace_waiting": "Esperando un runtime disponible",
     "trace_login_expired": "Sesión del proveedor caducada",
     "trace_transient": "Problema temporal del servicio",

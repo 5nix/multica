@@ -87,7 +87,8 @@ RETURNING t.*;
 -- name: SetTeamFallbackReleaseGrant :execrows
 -- Written within the same transaction as token issuance and the dispatch fence.
 UPDATE team_task_fallback
-SET release_runtime_id = sqlc.narg(release_runtime_id),
+SET reason = CASE WHEN reason = 'project_worker_upgrade' THEN 'initial' ELSE reason END,
+    release_runtime_id = sqlc.narg(release_runtime_id),
     release_dispatched_at = sqlc.narg(release_dispatched_at),
     release_project = sqlc.narg(release_project)
 WHERE task_id = @task_id AND workspace_id = @workspace_id AND agent_id = @agent_id;
