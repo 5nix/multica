@@ -29,10 +29,10 @@ func insertListTestAutopilot(t *testing.T, agentID, title string) string {
 	return id
 }
 
-// TestListAutopilots_DerivedFields guards the three list-only derived
+// TestListAutopilots_DerivedFields guards the list-only derived
 // columns added for the list UI (trigger badges, next run, last-run
 // outcome): trigger_kinds/next_run_at must consider ENABLED triggers only,
-// last_run_status must be the most recent run's status, and all three must
+// the status and reason must come from the same latest run, and all fields must
 // be omitted entirely when there is nothing to derive (the optional-field
 // contract older clients rely on).
 func TestListAutopilots_DerivedFields(t *testing.T) {
@@ -63,8 +63,8 @@ func TestListAutopilots_DerivedFields(t *testing.T) {
 	// Older completed run, newer failed run — last_run_status must be the
 	// newest by triggered_at, not insertion order.
 	for _, q := range []string{
-		`INSERT INTO autopilot_run (autopilot_id, source, status, triggered_at)
-		 VALUES ($1, 'schedule', 'failed', now() - interval '1 hour')`,
+		`INSERT INTO autopilot_run (autopilot_id, source, status, reason_code, triggered_at)
+		 VALUES ($1, 'schedule', 'failed', 'member_cancelled', now() - interval '1 hour')`,
 		`INSERT INTO autopilot_run (autopilot_id, source, status, triggered_at)
 		 VALUES ($1, 'schedule', 'completed', now() - interval '2 hour')`,
 	} {
@@ -105,11 +105,15 @@ func TestListAutopilots_DerivedFields(t *testing.T) {
 		t.Errorf("last_run_status: expected most recent run (failed), got %v", rich["last_run_status"])
 	}
 
+	if rich["last_run_reason_code"] != "member_cancelled" {
+		t.Fatalf("missing member stop on the latest run")
+	}
+
 	plain, ok := rows[bare]
 	if !ok {
 		t.Fatalf("autopilot %s missing from list", bare)
 	}
-	for _, key := range []string{"trigger_kinds", "next_run_at", "last_run_status"} {
+	for _, key := range []string{"trigger_kinds", "next_run_at", "last_run_status", "last_run_reason_code"} {
 		if _, present := plain[key]; present {
 			t.Errorf("%s: expected field omitted for autopilot with no triggers/runs, got %v", key, plain[key])
 		}

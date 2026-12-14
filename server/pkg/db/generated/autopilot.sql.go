@@ -1588,14 +1588,16 @@ SELECT
     WHERE t.autopilot_id = a.id AND t.enabled AND t.kind = 'schedule'
       AND a.status = 'active'
   )::timestamptz AS next_run_at,
-  COALESCE((
-    SELECT r.status
-    FROM autopilot_run r
-    WHERE r.autopilot_id = a.id
-    ORDER BY r.triggered_at DESC
-    LIMIT 1
-  ), '')::text AS last_run_status
+  COALESCE(latest.status, '')::text AS last_run_status,
+  COALESCE(latest.reason_code, '')::text AS last_run_reason_code
 FROM autopilot a
+LEFT JOIN LATERAL (
+  SELECT r.status, r.reason_code
+  FROM autopilot_run r
+  WHERE r.autopilot_id = a.id
+  ORDER BY r.triggered_at DESC, r.id DESC
+  LIMIT 1
+) latest ON true
 WHERE a.workspace_id = $1
   AND (
     ($2::text IS NULL AND a.status <> 'archived')
@@ -1610,23 +1612,24 @@ type ListAutopilotsParams struct {
 }
 
 type ListAutopilotsRow struct {
-	Autopilot     Autopilot          `json:"autopilot"`
-	TriggerKinds  []string           `json:"trigger_kinds"`
-	NextRunAt     pgtype.Timestamptz `json:"next_run_at"`
-	LastRunStatus string             `json:"last_run_status"`
+	Autopilot         Autopilot          `json:"autopilot"`
+	TriggerKinds      []string           `json:"trigger_kinds"`
+	NextRunAt         pgtype.Timestamptz `json:"next_run_at"`
+	LastRunStatus     string             `json:"last_run_status"`
+	LastRunReasonCode string             `json:"last_run_reason_code"`
 }
 
 // =====================
 // Autopilot CRUD
 // =====================
-// List rows carry three derived columns the list UI needs (trigger badges,
+// List rows carry derived columns the list UI needs (trigger badges,
 // next run, last-run outcome) so the page never has to N+1 into the detail
 // endpoint. trigger_kinds/next_run_at only consider ENABLED triggers — the
 // columns answer "how does this fire today", not "what is configured".
 // next_run_at is also left NULL for an autopilot that is not active: the
 // scheduler skips every trigger of a paused one.
 // last_run_status is COALESCEd to ” (never ran) because sqlc cannot infer
-// nullability through a scalar subquery; the handler maps ” back to omitted.
+// nullability through a lateral join; the handler maps ” back to omitted.
 func (q *Queries) ListAutopilots(ctx context.Context, arg ListAutopilotsParams) ([]ListAutopilotsRow, error) {
 	rows, err := q.db.Query(ctx, listAutopilots, arg.WorkspaceID, arg.Status)
 	if err != nil {
@@ -1656,6 +1659,7 @@ func (q *Queries) ListAutopilots(ctx context.Context, arg ListAutopilotsParams) 
 			&i.TriggerKinds,
 			&i.NextRunAt,
 			&i.LastRunStatus,
+			&i.LastRunReasonCode,
 		); err != nil {
 			return nil, err
 		}
