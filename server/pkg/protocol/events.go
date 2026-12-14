@@ -121,6 +121,10 @@ const (
 	// member list changed (MUL-8472).
 	EventProjectMembersChanged = "project:members_changed"
 
+	// Refresh only the affected member's workspace views. A removed member
+	// no longer receives project events and must not need the project ID.
+	EventProjectAccessChanged = "project:access_changed"
+
 	// Label events
 	EventLabelCreated       = "label:created"
 	EventLabelUpdated       = "label:updated"

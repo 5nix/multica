@@ -274,10 +274,9 @@ func TestRegisterListeners_ChatRoutingKeepsInProcessListeners(t *testing.T) {
 	}
 }
 
-// A pin is one member's own in every workspace, with or without a private
-// project: one published without its member reaches nobody.
-func TestRegisterListeners_PinEventsWithoutMemberAreDropped(t *testing.T) {
-	for _, eventType := range []string{protocol.EventPinCreated, protocol.EventPinDeleted, protocol.EventPinReordered} {
+// Private refreshes and pins published without their member reach nobody.
+func TestRegisterListeners_PrivateEventsWithoutMemberAreDropped(t *testing.T) {
+	for _, eventType := range []string{protocol.EventProjectAccessChanged, protocol.EventPinCreated, protocol.EventPinDeleted, protocol.EventPinReordered} {
 		t.Run(eventType, func(t *testing.T) {
 			bus := events.New()
 			fb := &fakeBroadcaster{}
@@ -291,7 +290,7 @@ func TestRegisterListeners_PinEventsWithoutMemberAreDropped(t *testing.T) {
 			fb.mu.Lock()
 			defer fb.mu.Unlock()
 			if len(fb.workspaceCalls) != 0 || len(fb.scopeCalls) != 0 || len(fb.userCalls) != 0 || fb.broadcastCalled != 0 {
-				t.Fatalf("pin event was delivered: workspace=%+v scope=%+v user=%+v broadcast=%d",
+				t.Fatalf("private event was delivered: workspace=%+v scope=%+v user=%+v broadcast=%d",
 					fb.workspaceCalls, fb.scopeCalls, fb.userCalls, fb.broadcastCalled)
 			}
 		})
@@ -300,7 +299,7 @@ func TestRegisterListeners_PinEventsWithoutMemberAreDropped(t *testing.T) {
 
 func TestRegisterListeners_MemberPrivateEventsGoOnlyToThatMember(t *testing.T) {
 	for _, eventType := range []string{
-		protocol.EventIssueViewPreferenceChanged, protocol.EventIssueViewChanged,
+		protocol.EventProjectAccessChanged, protocol.EventIssueViewPreferenceChanged, protocol.EventIssueViewChanged,
 		protocol.EventPinCreated, protocol.EventPinDeleted, protocol.EventPinReordered,
 	} {
 		t.Run(eventType, func(t *testing.T) {
