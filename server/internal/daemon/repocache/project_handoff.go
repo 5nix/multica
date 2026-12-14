@@ -103,7 +103,60 @@ func openProjectCheckout(ctx context.Context, bare, dir string, p protocol.Proje
 	return os.OpenRoot(dir)
 }
 
-func projectFile(ctx context.Context, root *os.Root, bare, ref, name string, allowCreate, recorded bool) (protocol.ProjectEdit, error) {
+// Look up only the requested paths. With -t, Git includes their parent
+// trees even for absent files. A missing parent is never a draft location.
+// Keep the results local to one validation pass; restore and release each
+// check the checkout and its ignore rules again.
+func projectEntries(ctx context.Context, bare, dir, ref string, files []protocol.ProjectEdit) (map[string]string, error) {
+	entries := make(map[string]string)
+	batch := 64
+	if runtime.GOOS == "windows" {
+		batch = 32 // Leave room for quoting 512-byte paths on the command line.
+	}
+	for group := range slices.Chunk(files, batch) {
+		args := []string{"--literal-pathspecs", "--git-dir", bare, "ls-tree", "-zt", ref, "--"}
+		for _, file := range group {
+			args = append(args, file.Path)
+		}
+		raw, err := runGitOutputContext(ctx, args...)
+		if err != nil {
+			return nil, errProjectHandoff
+		}
+		for len(raw) > 0 {
+			row, rest, ok := bytes.Cut(raw, []byte{0})
+			meta, name, found := bytes.Cut(row, []byte{'\t'})
+			if !ok || !found || len(name) == 0 {
+				return nil, errProjectHandoff
+			}
+			entries[string(name)] = string(meta)
+			raw = rest
+		}
+		var drafts []string
+		for _, file := range group {
+			if _, tracked := entries[file.Path]; tracked {
+				continue
+			}
+			if !file.Created || strings.HasPrefix(file.Path, ":") {
+				return nil, errProjectHandoff
+			}
+			if parent := path.Dir(file.Path); parent != "." && !strings.HasPrefix(entries[parent], "040000 tree ") {
+				return nil, errProjectHandoff
+			}
+			drafts = append(drafts, file.Path)
+		}
+		if len(drafts) > 0 {
+			args := []string{"-C", dir, "check-ignore", "--no-index", "--"}
+			err := runGitContext(ctx, append(args, drafts...)...)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				return nil, errProjectHandoff
+			}
+		}
+	}
+	return entries, nil
+}
+
+func projectFile(root *os.Root, entries map[string]string, name string, recorded bool) (protocol.ProjectEdit, error) {
 	var out protocol.ProjectEdit
 	local, err := filepath.Localize(name)
 	if err != nil || !filepath.IsLocal(local) {
@@ -115,34 +168,13 @@ func projectFile(ctx context.Context, root *os.Root, bare, ref, name string, all
 			return out, errProjectHandoff
 		}
 	}
-	entry, err := runGitOutputContext(ctx, "--literal-pathspecs", "--git-dir", bare, "ls-tree", "-z", ref, "--", name)
-	if err != nil {
-		return out, errProjectHandoff
-	}
 	out.Path = name
 	executable := false
-	if len(entry) == 0 {
-		if !allowCreate || strings.HasPrefix(name, ":") {
-			return out, errProjectHandoff
-		}
-		// A new file must live in an existing project directory, outside
-		// ignored dependencies, private settings and nested repositories.
-		if parent := filepath.Dir(local); parent != "." {
-			subtree, err := runGitOutputContext(ctx, "--literal-pathspecs", "--git-dir", bare, "ls-tree", "-z", ref, "--", filepath.ToSlash(parent))
-			if err != nil || !bytes.HasPrefix(subtree, []byte("040000 tree ")) {
-				return out, errProjectHandoff
-			}
-		}
-		err := runGitContext(ctx, "-C", root.Name(), "check-ignore", "--no-index", "-q", "--", name)
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			return out, errProjectHandoff
-		}
+	if meta, tracked := entries[name]; !tracked {
 		out.Created = true
 	} else {
-		meta, file, ok := strings.Cut(string(entry), "\t")
 		parts := strings.Fields(meta)
-		if !ok || file != name+"\x00" || len(parts) != 3 || (parts[0] != "100644" && parts[0] != "100755") || parts[1] != "blob" {
+		if len(parts) != 3 || (parts[0] != "100644" && parts[0] != "100755") || parts[1] != "blob" {
 			return out, errProjectHandoff
 		}
 		out.BaseBlob = parts[2]
@@ -211,8 +243,12 @@ func verifyProjectWork(ctx context.Context, bare, dir string, h *protocol.Projec
 	if string(untracked) != created.String() || string(tracked) != changed.String() {
 		return errProjectHandoff
 	}
+	entries, err := projectEntries(ctx, bare, dir, h.Checkout.Base(), h.Files)
+	if err != nil {
+		return err
+	}
 	for _, edit := range h.Files {
-		old, err := projectFile(ctx, root, bare, h.Checkout.Base(), edit.Path, edit.Created, edit.Created)
+		old, err := projectFile(root, entries, edit.Path, edit.Created)
 		if err != nil || old.BaseBlob != edit.BaseBlob || !bytes.Equal(old.Content, edit.Content) {
 			return errProjectHandoff
 		}
@@ -249,8 +285,12 @@ func restoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 	}
 	defer root.Close()
 	var pending []protocol.ProjectEdit
+	entries, err := projectEntries(ctx, bare, dir, h.Checkout.Base(), h.Files)
+	if err != nil {
+		return err
+	}
 	for _, edit := range h.Files {
-		old, err := projectFile(ctx, root, bare, h.Checkout.Base(), edit.Path, edit.Created, edit.Created)
+		old, err := projectFile(root, entries, edit.Path, edit.Created)
 		if edit.Created && errors.Is(err, os.ErrNotExist) {
 			pending = append(pending, edit)
 			continue
@@ -316,7 +356,12 @@ func (e *ProjectEditor) current(ctx context.Context, path string, allowCreate bo
 	if err != nil {
 		return nil, empty, -1, err
 	}
-	old, err := projectFile(ctx, root, e.bare, e.expected.Checkout.Base(), name, created || allowCreate, created)
+	entries, err := projectEntries(ctx, e.bare, e.dir, e.expected.Checkout.Base(), []protocol.ProjectEdit{{Path: name, Created: created || allowCreate}})
+	if err != nil {
+		root.Close()
+		return nil, empty, -1, err
+	}
+	old, err := projectFile(root, entries, name, created)
 	if allowCreate && index < 0 && old.Created && errors.Is(err, os.ErrNotExist) {
 		return root, old, index, nil
 	}
