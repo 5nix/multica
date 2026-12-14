@@ -64,10 +64,11 @@ const NONE = "__tab_presentation_none__";
 
 // Resource kinds where a persisted title is a good first-frame fallback while
 // the live data loads. Flow/unknown/attachment always use their type label.
+// Automation access may change while a tab is inactive. Only a live cache
+// value may supply its title, so the type label replaces any persisted seed.
 const PENDING_RESOURCE_KEYS: ReadonlySet<TabLabelKey> = new Set<TabLabelKey>([
   "issue",
   "project",
-  "autopilot",
   "agent",
   "member",
   "squad",

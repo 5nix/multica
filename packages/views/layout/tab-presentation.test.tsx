@@ -8,6 +8,7 @@ import type { Issue, ListIssueStatusesResponse } from "@multica/core/types";
 import { onIssueUpdated } from "@multica/core/issues";
 import { issueDetailOptions } from "@multica/core/issues/queries";
 import { issueStatusListOptions } from "@multica/core/issue-statuses/queries";
+import { autopilotKeys } from "@multica/core/autopilots/queries";
 import { projectDetailOptions } from "@multica/core/projects/queries";
 import { chatSessionsOptions } from "@multica/core/chat/queries";
 import {
@@ -309,6 +310,26 @@ describe("useTabPresentation — live from cache", () => {
 });
 
 describe("useTabPresentation — pending / fallback", () => {
+  it("replaces a saved automation title after access loss and follows readmission", async () => {
+    const qc = makeClient();
+    const key = autopilotKeys.detail("ws1", "a1");
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => useTabPresentation("/acme/autopilots/a1", "Saved"), { wrapper },
+    );
+    expect(result.current.title).toBe("Autopilot");
+    act(() => qc.setQueryData(key, { autopilot: { title: "Nightly" } }));
+    await waitFor(() => expect(result.current.title).toBe("Nightly"));
+    act(() => qc.setQueryData(key, null));
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Autopilot", titleResolved: true }));
+    act(() => qc.setQueryData(key, { autopilot: { title: "Restored" } }));
+    await waitFor(() => expect(result.current.title).toBe("Restored"));
+    await act(() => qc.resetQueries({ queryKey: key }));
+    await waitFor(() => expect(result.current.title).toBe("Autopilot"));
+  });
+
   it.each([undefined, "Saved session"])("keeps an unresolved chat selection pending with fallback %s", async (fallback) => {
     const qc = makeClient();
     const wrapper = ({ children }: { children: ReactNode }) => (
