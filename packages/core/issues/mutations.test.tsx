@@ -32,6 +32,7 @@ import { usePendingCommentsStore, useRecentIssuesStore } from "./stores";
 import { useStarPromptStore } from "../star-prompt";
 import { inboxKeys, inboxListOptions } from "../inbox/queries";
 import {
+  onInboxAccessChanged,
   onInboxInvalidate,
   onInboxIssueStatusChanged,
 } from "../inbox/ws-updaters";
@@ -483,6 +484,34 @@ describe("useUpdateIssue — optimistic move keeps every bucketed board in sync"
     expect(invalidatedKeys).toContainEqual(issueKeys.myAll(WS_ID));
     expect(invalidatedKeys).toContainEqual(issueKeys.flatAll(WS_ID));
     expect(invalidatedKeys).toContainEqual(issueKeys.tableAll(WS_ID));
+  });
+
+  it.each(["single", "batch"])("does not restore old projections after access changed during a %s write", async (kind) => {
+    let reject!: (error: Error) => void;
+    updateIssue.mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+    setApiInstance({ updateIssue, batchUpdateIssues: updateIssue } as unknown as ApiClient);
+    const key = issueKeys.detail(WS_ID, "issue-1");
+    qc.setQueryData(key, makeIssue(1));
+    const { result } = renderHook(() => {
+      const single = useUpdateIssue();
+      const batch = useBatchUpdateIssues();
+      return () => kind === "single"
+        ? single.mutateAsync({ id: "issue-1", status: "in_progress" })
+        : batch.mutateAsync({ ids: ["issue-1"], updates: { status: "in_progress" } });
+    }, { wrapper: createWrapper(qc) });
+    await act(async () => {
+      const pending = result.current();
+      await waitFor(() => expect(updateIssue).toHaveBeenCalledOnce());
+      expect(inboxStatus("issue-1")).toBe("in_progress");
+      await onInboxAccessChanged(qc, WS_ID);
+      qc.removeQueries({ queryKey: issueKeys.all(WS_ID) });
+      qc.setQueryData(inboxKey, []);
+      reject(new Error("Denied"));
+      await expect(pending).rejects.toThrow("Denied");
+    });
+    expect(qc.getQueryData(inboxKey)).toEqual([]);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    expect(qc.getQueryData(wsKey)).toBeUndefined();
   });
 
   it("rolls the linked inbox row status back when the request fails", async () => {

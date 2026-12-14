@@ -7,7 +7,7 @@ import type { ApiClient } from "@multica/core/api/client";
 import { EMPTY_INBOX_FILTERS, filterInboxItems, useInboxFilterStore, type InboxFilters } from "@multica/core/inbox/filter-store";
 import { archivedInboxLookupOptions, inboxKeys } from "@multica/core/inbox/queries";
 import { useInboxSelectionStore } from "@multica/core/inbox/selection-store";
-import { onInboxIssueDeleted, patchInboxIssueProjection } from "@multica/core/inbox/ws-updaters";
+import { onInboxAccessChanged, onInboxIssueDeleted, patchInboxIssueProjection } from "@multica/core/inbox/ws-updaters";
 import type { ArchivedInboxPage } from "@multica/core/types/inbox";
 import type { InboxItem } from "@multica/core/types";
 import { InboxPage } from "./inbox-page";
@@ -41,7 +41,8 @@ vi.mock("../../navigation", () => ({
   useNavigation: () => ({ searchParams, replace, push }),
   useReportNavigating: () => {},
 }));
-vi.mock("@multica/ui/hooks/use-mobile", () => ({ useIsCompact: () => true }));
+let compact = true;
+vi.mock("@multica/ui/hooks/use-mobile", () => ({ useIsCompact: () => compact }));
 vi.mock("./inbox-list", () => ({
   InboxList: ({ items, onSelect }: { items: InboxItem[]; onSelect: (item: InboxItem) => void }) => (
     <div>{items.map((row) => (
@@ -79,6 +80,7 @@ function item(overrides: Partial<InboxItem> = {}): InboxItem {
 
 let qc: QueryClient;
 beforeEach(() => {
+  compact = true;
   workspaceId = "workspace-1";
   useInboxSelectionStore.setState({ lastResolvedKeyByWorkspace: {} });
   qc = new QueryClient({ defaultOptions: {
@@ -419,3 +421,33 @@ it("lets the open notification go once its issue is deleted, rather than keep it
   expect(replace).toHaveBeenLastCalledWith("/acme/inbox");
 });
 
+
+it.each([
+  ["inbox", true],
+  ["inbox", false],
+  ["archived", true],
+  ["archived", false],
+] as const)("hides and restores an open %s selection on access refresh (compact %s)", async (view, isCompact) => {
+  compact = isCompact;
+  useInboxFilterStore.setState({ filtersByWorkspace: {} });
+  searchParams = new URLSearchParams({ view, issue: "issue-a" });
+  let rows = [item({ read: true, archived: view === "archived" })];
+  setApiInstance({
+    listInbox: async () => view === "inbox" ? rows : [],
+    listSnoozedInbox: async () => [],
+    listArchivedInboxPage: async () => page(rows),
+    markInboxRead: async () => item({ read: true }),
+    getInboxUnreadSummary: async () => [],
+  } as unknown as ApiClient);
+  renderPage();
+  expect(await screen.findByTestId("detail")).toHaveTextContent("issue-a");
+  await waitFor(() => expect(qc.isMutating()).toBe(0));
+  rows = [];
+  await act(async () => { await onInboxAccessChanged(qc, workspaceId); });
+  await waitFor(() => expect(screen.queryByTestId("detail")).toBeNull());
+  await waitFor(() => expect(qc.isFetching()).toBe(0));
+  expect(replace).not.toHaveBeenCalled();
+  rows = [item({ read: true, archived: view === "archived" })];
+  await act(async () => { await onInboxAccessChanged(qc, workspaceId); });
+  expect(await screen.findByTestId("detail")).toHaveTextContent("issue-a");
+});

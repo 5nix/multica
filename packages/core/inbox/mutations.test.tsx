@@ -22,7 +22,7 @@ import {
   useUnsubscribeArchiveInbox,
 } from "./mutations";
 import { inboxKeys, useInboxUnreadCount } from "./queries";
-import { onInboxSummaryInvalidate } from "./ws-updaters";
+import { onInboxAccessChanged, onInboxSummaryInvalidate } from "./ws-updaters";
 import { issueStatusKeys } from "../issue-statuses/queries";
 import { issueKeys } from "../issues/queries";
 import { createQueryClient } from "../query-client";
@@ -813,4 +813,29 @@ describe("batch inbox archive mutations — optimistic updates & rollback", () =
     expect(listCache(qc).every((i) => !i.archived)).toBe(true);
     expect(summaryCount(qc)).toBe(1);
   });
+});
+
+it("does not roll a failed read back across a project access change", async () => {
+  const qc = createQueryClient();
+  let reject!: (reason: Error) => void;
+  const request = new Promise<InboxItem>((_, fail) => { reject = fail; });
+  setApiInstance({ markInboxRead: () => request } as unknown as ApiClient);
+  qc.setQueryData(inboxKeys.list(WORKSPACE_ID), [item({ archived: false })]);
+  qc.setQueryData(inboxKeys.archived(WORKSPACE_ID), [item()]);
+  qc.setQueryData(inboxKeys.unreadSummary(), [{ workspace_id: WORKSPACE_ID, count: 1 }]);
+  const hook = renderHook(() => useMarkInboxRead(), { wrapper: createWrapper(qc) });
+  try {
+    act(() => hook.result.current.mutate("inbox-1"));
+    await waitFor(() => expect(listCache(qc)[0]?.read).toBe(true));
+    await onInboxAccessChanged(qc, WORKSPACE_ID);
+    qc.setQueryData(inboxKeys.unreadSummary(), []);
+    reject(new Error("No longer accessible"));
+    await waitFor(() => expect(hook.result.current.isError).toBe(true));
+    expect(listCache(qc)).toEqual([]);
+    expect(archivedCache(qc)).toEqual([]);
+    expect(summaryCount(qc)).toBeUndefined();
+  } finally {
+    hook.unmount();
+    qc.clear();
+  }
 });

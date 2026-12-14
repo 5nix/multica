@@ -9,6 +9,7 @@ import {
 import { api } from "../api";
 import { issueKeys } from "./queries";
 import { projectKeys } from "../projects/queries";
+import { useInboxSelectionStore } from "../inbox/selection-store";
 import { inboxKeys, type ArchivedInboxCache } from "../inbox/queries";
 import {
   cancelInboxLists,
@@ -233,6 +234,12 @@ function owedInboxRereads(qc: QueryClient): Set<string> {
 // `cancelInboxLists`), a failure restored their rollback snapshot, or a list
 // request is still out and may have read the server before this write
 // committed. Otherwise the patch was the whole change, and no request is added.
+// Project access refreshes replace both issue and inbox projections. A
+// response from an earlier membership must not reinstall their snapshots.
+function accessVersion(wsId: string) {
+  return useInboxSelectionStore.getState().accessVersionByWorkspace[wsId] ?? 0;
+}
+
 function settleInboxAfterIssueWrite(
   qc: QueryClient,
   wsId: string,
@@ -391,9 +398,10 @@ export function useUpdateIssue() {
               : old?.map((c) => (c.id === id ? { ...c, ...normalizeStatusPatch(patch) } : c)),
         );
       }
-      return { change, prevChildren, parentId, id, inboxWrite };
+      return { change, prevChildren, parentId, id, inboxWrite, accessVersion: accessVersion(wsId) };
     },
     onError: (_err, vars, ctx) => {
+      if (ctx && ctx.accessVersion !== accessVersion(wsId)) return;
       if (ctx) {
         rollbackIssueChange(qc, wsId, ctx.id, ctx.change);
       }
@@ -414,7 +422,8 @@ export function useUpdateIssue() {
       qc.invalidateQueries({ queryKey: issueKeys.flatAll(wsId) });
       qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
     },
-    onSuccess: (serverIssue, vars) => {
+    onSuccess: (serverIssue, vars, ctx) => {
+      if (ctx && ctx.accessVersion !== accessVersion(wsId)) return;
       // Reconcile with the authoritative server entity by patching the one card
       // in place — NOT by invalidating + refetching the list. The list refetch
       // is what made a successful move flicker: the optimistic card was already
@@ -479,6 +488,11 @@ export function useUpdateIssue() {
       }
     },
     onSettled: (_data, err, vars, ctx) => {
+      if (ctx && ctx.accessVersion !== accessVersion(wsId)) {
+        void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+        void onInboxInvalidate(qc, wsId);
+        return;
+      }
       settleInboxAfterIssueWrite(qc, wsId, ctx?.inboxWrite, err !== null);
       // The issue's own list + detail caches are reconciled surgically in
       // onSuccess / onError, so they are deliberately NOT invalidated here — a
@@ -635,6 +649,7 @@ export function useDeleteIssue() {
 }
 
 interface BatchUpdateSnapshots {
+  accessVersion: number;
   prevLists?: Iterable<readonly [QueryKey, unknown]>;
   prevFlatLists?: Iterable<readonly [QueryKey, unknown]>;
   prevTableRows?: Iterable<readonly [QueryKey, unknown]>;
@@ -649,6 +664,7 @@ export function useBatchUpdateIssues() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
   const rollback = (ctx: BatchUpdateSnapshots | undefined) => {
+    if (ctx && ctx.accessVersion !== accessVersion(wsId)) return;
     for (const [key, snapshot] of ctx?.prevLists ?? []) qc.setQueryData(key, snapshot);
     for (const [key, snapshot] of ctx?.prevFlatLists ?? []) qc.setQueryData(key, snapshot);
     for (const [key, snapshot] of ctx?.prevTableRows ?? []) qc.setQueryData(key, snapshot);
@@ -778,6 +794,7 @@ export function useBatchUpdateIssues() {
       }
 
       return {
+        accessVersion: accessVersion(wsId),
         prevLists: [...prevListByHash.values()],
         prevFlatLists: [...prevFlatListByHash.values()],
         prevTableRows: [...prevTableRowByHash.values()],
@@ -805,6 +822,11 @@ export function useBatchUpdateIssues() {
       for (const id of ids) qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, id) });
     },
     onSettled: (_data, err, _vars, ctx) => {
+      if (ctx && ctx.accessVersion !== accessVersion(wsId)) {
+        void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+        void onInboxInvalidate(qc, wsId);
+        return;
+      }
       settleInboxAfterIssueWrite(qc, wsId, ctx?.inboxWrite, err !== null);
       // Deliberately NOT invalidating issueKeys.list / myAll here: the onMutate
       // pass above is a complete surgical reconcile for the loaded bucketed

@@ -1,7 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { inboxKeys, mapArchivedInboxCache, type ArchivedInboxCache } from "./queries";
 import { useInboxSelectionStore } from "./selection-store";
-import type { InboxItem, IssueAssigneeType, IssuePriority, IssueStatus } from "../types";
+import type { InboxItem, InboxWorkspaceUnread, IssueAssigneeType, IssuePriority, IssueStatus } from "../types";
 
 // Re-read a query because the server changed — in a way that is never answered
 // by a request that was already on the wire before the change.
@@ -243,6 +243,22 @@ export function cancelInboxLists(qc: QueryClient, wsId: string): boolean {
   const interrupted = isInboxListRequestInFlight(qc, wsId);
   void qc.cancelQueries({ queryKey: inboxKeys.all(wsId) });
   return interrupted;
+}
+
+// A missing row after an access change may be private, not archived. Drop
+// held rows and disabled observers' data as well as cancelling old reads.
+export async function onInboxAccessChanged(qc: QueryClient, wsId: string) {
+  const queryKey = inboxKeys.all(wsId);
+  const refresh = qc.resetQueries({ queryKey });
+  void qc.invalidateQueries({ queryKey, type: "inactive", refetchType: "none" });
+  useInboxSelectionStore.getState().resetAccess(wsId);
+  // Realtime refreshes the account summary separately, even without an
+  // active workspace. Leave other workspaces' badges intact while it loads.
+  void qc.cancelQueries({ queryKey: inboxKeys.unreadSummary() });
+  qc.setQueryData<InboxWorkspaceUnread[]>(inboxKeys.unreadSummary(), (summary) =>
+    summary?.filter((entry) => entry.workspace_id !== wsId),
+  );
+  await refresh;
 }
 
 // THE entry point for refreshing the workspace's inbox lists — main and

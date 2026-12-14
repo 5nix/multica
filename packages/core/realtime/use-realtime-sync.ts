@@ -78,7 +78,7 @@ import {
   markForCoalescedRefresh,
   onCoalescedRefreshFocusChange,
 } from "./coalesced-refresh";
-import { onInboxNew, onInboxInvalidate, onInboxIssueStatusChanged, onInboxIssueDeleted, onInboxSummaryInvalidate } from "../inbox/ws-updaters";
+import { onInboxNew, onInboxAccessChanged, onInboxInvalidate, onInboxIssueStatusChanged, onInboxIssueDeleted, onInboxSummaryInvalidate } from "../inbox/ws-updaters";
 import { noteInboxAutoArchive } from "../inbox/auto-archive";
 import {
   notificationPreferenceOptions,
@@ -726,7 +726,7 @@ function refreshProjectAccess(qc: QueryClient, wsId: string): void {
   void qc.invalidateQueries({ queryKey: issueViewKeys.all(wsId) });
   void qc.invalidateQueries({ queryKey: subscribedIssueKeys.all(wsId) });
   void refreshIssueUnread(qc, wsId);
-  void onInboxInvalidate(qc, wsId);
+  void onInboxAccessChanged(qc, wsId);
 }
 
 function refreshAutopilotAccess(qc: QueryClient, wsId: string): void {

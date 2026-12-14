@@ -545,7 +545,8 @@ describe("useTabPresentation — restored issue tabs", () => {
     expect(getIssue).not.toHaveBeenCalled();
   });
 
-  it.each([new Error("offline"), new ApiError("Not found", 404, "Not Found")])("preserves the title and unresolved status when the request fails: %s", async (error) => {
+  it("preserves the title and unresolved status while offline", async () => {
+    const error = new Error("offline");
     getIssue.mockRejectedValue(error);
     const { result } = renderHook(
       () => useTabPresentation(`/acme/issues/${issue.id}`, "Saved", { fetch: true }), { wrapper },
@@ -553,6 +554,45 @@ describe("useTabPresentation — restored issue tabs", () => {
     await waitFor(() => expect(qc.getQueryState(issueDetailOptions("ws1", issue.id).queryKey)?.status).toBe("error"));
     expect(result.current).toMatchObject({ title: "Saved", titleResolved: false, visual: { status: null } });
     expect(getIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([issue.id, issue.identifier])("forgets the denied issue and both cached routes for %s", async (id) => {
+    const { result } = renderHook(() => useTabPresentation(`/acme/issues/${id}`, "Saved", { fetch: true }), { wrapper });
+    await waitFor(() => expect(result.current.title).toBe("MUL-7: Restore tabs"));
+    const refresh = () => act(async () => {
+      await qc.invalidateQueries({ queryKey: ["issues", "ws1"] });
+    });
+    getIssue.mockRejectedValue(new Error("offline"));
+    await refresh();
+    expect(result.current.title).toBe("MUL-7: Restore tabs");
+    getIssue.mockRejectedValue(new ApiError("Not found", 404, "Not Found"));
+    await refresh();
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Issue", titleResolved: true }));
+    for (const ref of [issue.id, issue.identifier]) {
+      expect(qc.getQueryData(issueDetailOptions("ws1", ref).queryKey)).toBeUndefined();
+    }
+    getIssue.mockResolvedValue({ ...issue, title: "Rejoined" });
+    await refresh();
+    await waitFor(() => expect(result.current.title).toBe("MUL-7: Rejoined"));
+  });
+
+  it("clears a project tab and its cached page on a refusal and reloads after readmission", async () => {
+    const getProject = vi.fn().mockResolvedValue({ id: "p1", title: "Roadmap" });
+    setApiInstance({ getProject } as unknown as ApiClient);
+    const options = projectDetailOptions("ws1", "p1");
+    await qc.fetchQuery(options);
+    const { result } = renderHook(() => useTabPresentation("/acme/projects/p1", "Saved", { fetch: true }), { wrapper });
+    expect(result.current.title).toBe("Roadmap");
+    const refresh = () => act(async () => {
+      await qc.invalidateQueries({ queryKey: ["projects", "ws1"] });
+    });
+    getProject.mockRejectedValue(new ApiError("Forbidden", 403, "Forbidden"));
+    await refresh();
+    await waitFor(() => expect(result.current).toMatchObject({ title: "Project", titleResolved: true }));
+    expect(qc.getQueryData(options.queryKey)).toBeUndefined();
+    getProject.mockResolvedValue({ id: "p1", title: "Rejoined" });
+    await refresh();
+    await waitFor(() => expect(result.current.title).toBe("Rejoined"));
   });
 
   it("refreshes a background tab after reconnect invalidation", async () => {

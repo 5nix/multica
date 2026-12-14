@@ -8,7 +8,7 @@ import type { ApiClient } from "../api/client";
 import { createQueryClient } from "../query-client";
 import type { InboxWorkspaceUnread } from "../types";
 import { inboxUnreadSummaryOptions, useInboxUnreadCount } from "./queries";
-import { onInboxSummaryInvalidate } from "./ws-updaters";
+import { onInboxAccessChanged, onInboxSummaryInvalidate } from "./ws-updaters";
 
 /**
  * Every open tab is its own client and receives every inbox event. Before this
@@ -142,4 +142,32 @@ it("whileHidden keeps the summary live on a hidden page, as the dock badge needs
   await inboxEvent(qc);
   await waitFor(() => expect(view.result.current.dock).toBe(2));
   expect(getInboxUnreadSummary).toHaveBeenCalledTimes(2);
+});
+
+it("drops the hidden badge across access loss and ignores a late response after rejoining", async () => {
+  const { qc, view } = setup();
+  await waitFor(() => expect(view.result.current).toBe(1));
+  let release!: (rows: InboxWorkspaceUnread[]) => void;
+  const old = new Promise<InboxWorkspaceUnread[]>((resolve) => { release = resolve; });
+  getInboxUnreadSummary.mockImplementationOnce(() => old);
+  const pending = onInboxSummaryInvalidate(qc);
+  await waitFor(() => expect(getInboxUnreadSummary).toHaveBeenCalledTimes(2));
+  await setPageVisible(false);
+  const refresh = async () => {
+    await act(async () => {
+      await Promise.all([onInboxAccessChanged(qc, WS), onInboxSummaryInvalidate(qc)]);
+    });
+  };
+  await refresh();
+  await waitFor(() => expect(view.result.current).toBe(0));
+  expect(getInboxUnreadSummary).toHaveBeenCalledTimes(2);
+  unread = 3;
+  await refresh();
+  await setPageVisible(true);
+  await waitFor(() => expect(view.result.current).toBe(3));
+  await act(async () => {
+    release([{ workspace_id: WS, count: 1 }]);
+    await pending;
+  });
+  expect(view.result.current).toBe(3);
 });
