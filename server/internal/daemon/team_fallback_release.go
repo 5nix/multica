@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
@@ -20,14 +22,17 @@ func emptyReleaseConfig(raw []byte) bool {
 	return false
 }
 
-// Called only after the original turn has drained and its owned process group
-// is gone. A fresh daemon-owned scratch root may be left as history. Shared,
-// reused and project directories require a separate writer handoff.
-func (d *Daemon) releaseScratchExecution(task Task, result TaskResult, claim *execenv.EnvRootClaim, log *slog.Logger) *protocol.TaskExecutionRelease {
+// Snapshot only after the owned process group has exited and before releasing
+// the execution lock. Shared or reused roots cannot certify a single writer.
+func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result TaskResult, claim *execenv.EnvRootClaim, checkout string, log *slog.Logger) *protocol.TaskExecutionRelease {
+	scratch := task.ProjectID == "" && len(task.ProjectResources)+len(task.Repos) == 0 && task.ProjectHandoff == nil && checkout == ""
+	if !scratch && (checkout == "" || filepath.Dir(checkout) != result.WorkDir || !task.ProjectHandoff.Valid()) {
+		return nil
+	}
 	if !task.ExecutionReleaseSupported || !task.StartClaimSupported || task.RuntimeID == "" ||
-		task.IssueID == "" || task.ProjectID != "" || task.ChatSessionID != "" || task.AutopilotRunID != "" ||
+		task.IssueID == "" || task.ChatSessionID != "" || task.AutopilotRunID != "" ||
 		task.DocID != "" || task.SquadID != "" || task.PriorSessionID != "" || task.PriorWorkDir != "" ||
-		len(task.ProjectResources)+len(task.Repos)+len(task.RemoteMCPConnections)+len(task.ConnectedApps)+len(task.PluginHookTools) != 0 ||
+		len(task.RemoteMCPConnections)+len(task.ConnectedApps)+len(task.PluginHookTools) != 0 ||
 		task.Agent == nil || len(task.Agent.CustomArgs)+len(task.Agent.CustomEnv) != 0 ||
 		!emptyReleaseConfig(task.Agent.McpConfig) || !emptyReleaseConfig(task.Agent.RuntimeConfig) ||
 		result.Status != "blocked" || !result.NoToolCallsStarted || result.RetiredSessionID != "" || result.SessionRolloutMissing ||
@@ -52,12 +57,20 @@ func (d *Daemon) releaseScratchExecution(task Task, result TaskResult, claim *ex
 			return nil
 		}
 	}
+	var work *protocol.ProjectHandoff
+	if !scratch {
+		grant := task.ProjectHandoff.Checkout
+		work, err = repocache.CaptureProjectWork(ctx, d.repoCache.Lookup(task.WorkspaceID, grant.URL), checkout, grant)
+		if err != nil || ctx.Err() != nil {
+			return nil
+		}
+	}
 	meta, ok := gcMetaForTask(task)
 	if !ok || execenv.WriteGCMeta(root, meta, log) != nil || !claim.ReleaseConfirmed() {
 		return nil
 	}
 	return &protocol.TaskExecutionRelease{
 		RuntimeID: task.RuntimeID, DispatchedAt: task.DispatchedAt, ScratchTaskID: task.ID,
-		ProcessStopped: true, WriterReleased: true,
+		ProcessStopped: true, WriterReleased: true, ProjectHandoff: work,
 	}
 }

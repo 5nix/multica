@@ -193,7 +193,7 @@ func (q *Queries) GetTeamFallbackConfig(ctx context.Context, arg GetTeamFallback
 }
 
 const getTeamTaskFallback = `-- name: GetTeamTaskFallback :one
-SELECT task_id, workspace_id, agent_id, owner_id, root_task_id, version, candidates, row_index, retries, waiting, reason, release_runtime_id, release_dispatched_at, quota_wait FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2
+SELECT task_id, workspace_id, agent_id, owner_id, root_task_id, version, candidates, row_index, retries, waiting, reason, release_runtime_id, release_dispatched_at, quota_wait, release_project, project_handoff FROM team_task_fallback WHERE task_id = $1 AND agent_id = $2
 `
 
 type GetTeamTaskFallbackParams struct {
@@ -219,6 +219,8 @@ func (q *Queries) GetTeamTaskFallback(ctx context.Context, arg GetTeamTaskFallba
 		&i.ReleaseRuntimeID,
 		&i.ReleaseDispatchedAt,
 		&i.QuotaWait,
+		&i.ReleaseProject,
+		&i.ProjectHandoff,
 	)
 	return i, err
 }
@@ -269,22 +271,23 @@ func (q *Queries) HasTeamFallbackCandidate(ctx context.Context, arg HasTeamFallb
 
 const insertTeamTaskFallback = `-- name: InsertTeamTaskFallback :exec
 INSERT INTO team_task_fallback
-(task_id,workspace_id,agent_id,owner_id,root_task_id,version,candidates,row_index,retries,waiting,reason)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+(task_id,workspace_id,agent_id,owner_id,root_task_id,version,candidates,row_index,retries,waiting,reason,project_handoff)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 `
 
 type InsertTeamTaskFallbackParams struct {
-	TaskID      pgtype.UUID `json:"task_id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	AgentID     pgtype.UUID `json:"agent_id"`
-	OwnerID     pgtype.UUID `json:"owner_id"`
-	RootTaskID  pgtype.UUID `json:"root_task_id"`
-	Version     int64       `json:"version"`
-	Candidates  []byte      `json:"candidates"`
-	RowIndex    int32       `json:"row_index"`
-	Retries     int32       `json:"retries"`
-	Waiting     bool        `json:"waiting"`
-	Reason      string      `json:"reason"`
+	TaskID         pgtype.UUID `json:"task_id"`
+	WorkspaceID    pgtype.UUID `json:"workspace_id"`
+	AgentID        pgtype.UUID `json:"agent_id"`
+	OwnerID        pgtype.UUID `json:"owner_id"`
+	RootTaskID     pgtype.UUID `json:"root_task_id"`
+	Version        int64       `json:"version"`
+	Candidates     []byte      `json:"candidates"`
+	RowIndex       int32       `json:"row_index"`
+	Retries        int32       `json:"retries"`
+	Waiting        bool        `json:"waiting"`
+	Reason         string      `json:"reason"`
+	ProjectHandoff []byte      `json:"project_handoff"`
 }
 
 func (q *Queries) InsertTeamTaskFallback(ctx context.Context, arg InsertTeamTaskFallbackParams) error {
@@ -300,6 +303,7 @@ func (q *Queries) InsertTeamTaskFallback(ctx context.Context, arg InsertTeamTask
 		arg.Retries,
 		arg.Waiting,
 		arg.Reason,
+		arg.ProjectHandoff,
 	)
 	return err
 }
@@ -545,13 +549,15 @@ func (q *Queries) ReplaceTeamFallbackChatPointer(ctx context.Context, arg Replac
 const setTeamFallbackReleaseGrant = `-- name: SetTeamFallbackReleaseGrant :execrows
 UPDATE team_task_fallback
 SET release_runtime_id = $1,
-    release_dispatched_at = $2
-WHERE task_id = $3 AND workspace_id = $4 AND agent_id = $5
+    release_dispatched_at = $2,
+    release_project = $3
+WHERE task_id = $4 AND workspace_id = $5 AND agent_id = $6
 `
 
 type SetTeamFallbackReleaseGrantParams struct {
 	ReleaseRuntimeID    pgtype.UUID        `json:"release_runtime_id"`
 	ReleaseDispatchedAt pgtype.Timestamptz `json:"release_dispatched_at"`
+	ReleaseProject      []byte             `json:"release_project"`
 	TaskID              pgtype.UUID        `json:"task_id"`
 	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
 	AgentID             pgtype.UUID        `json:"agent_id"`
@@ -562,6 +568,7 @@ func (q *Queries) SetTeamFallbackReleaseGrant(ctx context.Context, arg SetTeamFa
 	result, err := q.db.Exec(ctx, setTeamFallbackReleaseGrant,
 		arg.ReleaseRuntimeID,
 		arg.ReleaseDispatchedAt,
+		arg.ReleaseProject,
 		arg.TaskID,
 		arg.WorkspaceID,
 		arg.AgentID,

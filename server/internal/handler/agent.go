@@ -407,12 +407,14 @@ type AgentTaskResponse struct {
 	Restricted bool `json:"restricted,omitempty"`
 
 	taskScopedRepos           bool
-	ExecutionReleaseSupported bool                   `json:"execution_release_supported,omitempty"`
-	StartClaimSupported       bool                   `json:"start_claim_supported,omitempty"`
-	CancelledByCommentChange  bool                   `json:"cancelled_by_comment_change,omitempty"`
-	ReassignedToTaskID        string                 `json:"reassigned_to_task_id,omitempty"`
-	ReassignedToAgentID       string                 `json:"reassigned_to_agent_id,omitempty"`
-	CancelledBy               *TaskCancellationActor `json:"cancelled_by,omitempty"`
+	projectHandoffCapable     bool
+	ProjectHandoff            *protocol.ProjectHandoff `json:"project_handoff,omitempty"`
+	ExecutionReleaseSupported bool                     `json:"execution_release_supported,omitempty"`
+	StartClaimSupported       bool                     `json:"start_claim_supported,omitempty"`
+	CancelledByCommentChange  bool                     `json:"cancelled_by_comment_change,omitempty"`
+	ReassignedToTaskID        string                   `json:"reassigned_to_task_id,omitempty"`
+	ReassignedToAgentID       string                   `json:"reassigned_to_agent_id,omitempty"`
+	CancelledBy               *TaskCancellationActor   `json:"cancelled_by,omitempty"`
 
 	ID                   string                 `json:"id"`
 	AgentID              string                 `json:"agent_id"`

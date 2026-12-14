@@ -8986,9 +8986,10 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// Capture the original claim before resume handling can clear its fields.
 	originalTask := task
 	var releaseCandidate bool
+	var projectCheckout string
 	defer func() {
 		if releaseCandidate && returnErr == nil && ctx.Err() == nil {
-			taskResult.executionRelease = d.releaseScratchExecution(originalTask, taskResult, envClaim, taskLog)
+			taskResult.executionRelease = d.releaseTaskExecution(ctx, originalTask, taskResult, envClaim, projectCheckout, taskLog)
 		}
 		envClaim.Release()
 	}()
@@ -9650,6 +9651,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if supplementSupported {
 		taskCapabilities = append(taskCapabilities, protocol.DaemonCapabilityTaskSupplementV1)
 	}
+	projectCheckout, err = d.prepareProjectHandoff(prepareCtx, originalTask, env, envReused)
+	if err != nil {
+		stopPrepareLease()
+		return TaskResult{}, fmt.Errorf("restore project work: %w", err)
+	}
 	taskSupplementNegotiated, err := d.client.StartTask(prepareCtx, task, taskCapabilities...)
 	if err != nil {
 		stopPrepareLease()
@@ -10039,6 +10045,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	var idleWatchdogTimeout time.Duration
 	if provider == "opencode" || provider == "codearts" {
 		idleWatchdogTimeout = d.cfg.OpenCodeIdleWatchdog
+	}
+	if projectCheckout != "" {
+		prompt += fmt.Sprintf("\n\nThe project checkout is ready in %q at %s. Review git diff and continue the original task. Preserve the %d pending file edits. No prior tool calls were reported.", filepath.Base(projectCheckout), originalTask.ProjectHandoff.Checkout.Ref, len(originalTask.ProjectHandoff.Files))
 	}
 	execOpts := agent.ExecOptions{
 		SkillInvocation:            skillInvocation,

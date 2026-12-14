@@ -1,0 +1,167 @@
+package handler
+
+import (
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/pkg/protocol"
+)
+
+func claimProjectWork(t *testing.T, runtime string, supported bool) *AgentTaskResponse {
+	t.Helper()
+	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtime+"/tasks/claim", nil)
+	if supported {
+		req.Header.Set("X-Client-Capabilities", "project-handoff-v1,task-scoped-repos-v1")
+	}
+	var out struct {
+		Task *AgentTaskResponse `json:"task"`
+	}
+	testutil.Call(t, testHandler.ClaimTaskByRuntime, withURLParam(req, "runtimeId", runtime)).Want(http.StatusOK).JSON(&out)
+	return out.Task
+}
+
+func newProjectWork(t *testing.T) (nativeFallbackFixture, string, string, string) {
+	t.Helper()
+	f := newNativeFallback(t, true)
+	f.useTrae(t, &f.primary)
+	f.recoverPrimary(t)
+	project := dbfx.Project(t, "Project work")
+	base := linkBoardRepository(t, project)
+	issue := createIssueForTest(t, map[string]any{"title": "Continue work.txt", "status": "todo", "project_id": project, "assignee_type": "agent", "assignee_id": f.agent})
+	dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE issue_id=$1", issue.ID)
+	dbfx.Cleanup(t, "DELETE FROM task_token WHERE workspace_id=$1 AND agent_id=$2", testWorkspaceID, f.agent)
+	return f, project, base, issue.ID
+}
+
+func TestTeamProjectHandoff(t *testing.T) {
+	f, project, base, issueID := newProjectWork(t)
+	var previous string
+	for attempt := 0; attempt <= 3; attempt++ {
+		row := f.primary
+		if attempt == 3 {
+			row = f.backup
+		}
+		got := claimProjectWork(t, row.RuntimeID, true)
+		if got == nil || got.ProjectID != project || len(got.Repos) != 1 || got.Repos[0].Ref != base || !got.ProjectHandoff.Valid() ||
+			got.IssueID != issueID || got.PriorSessionID != "" || got.PriorWorkDir != "" || got.AuthToken == "" || got.RuntimeID != row.RuntimeID {
+			t.Fatalf("attempt %d did not receive authorized project work", attempt)
+		}
+		cache := repocache.New(t.TempDir(), slog.Default())
+		dir := cachedBoardCheckout(t, *got, base, cache)()
+		bare := cache.Lookup(got.WorkspaceID, boardRepoURL)
+		for range 2 {
+			if err := repocache.RestoreProjectWork(t.Context(), bare, dir, got.ProjectHandoff); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := filepath.Join(dir, "work.txt")
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != "shared base\n"+strings.Repeat("in progress\n", attempt) || dir == previous {
+			t.Fatalf("attempt %d lost the file or reused the old root", attempt)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".env")); !os.IsNotExist(err) {
+			t.Fatal("private file crossed directories")
+		}
+		if err := os.WriteFile(path, append(data, "in progress\n"...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if attempt == 3 {
+			if got.Agent.Model != row.Model || !strings.Contains(boardGit(t, dir, "diff"), strings.Repeat("+in progress\n", 3)+"+in progress") {
+				t.Fatal("backup did not continue the primary edits")
+			}
+			if repocache.RestoreProjectWork(t.Context(), bare, dir, got.ProjectHandoff) == nil {
+				t.Fatal("late restore overwrote local edits")
+			}
+			t.Logf("backup continued three pending edits on %s with an independent cache and root", base)
+			return
+		}
+		if !got.ExecutionReleaseSupported || got.DispatchedAt == nil {
+			t.Fatal("missing project release grant")
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("private fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		report := startTraeDisconnect(t, *got, testUserID)
+		report.WorkDir = filepath.Dir(dir)
+		report.ExecutionRelease.ProjectHandoff, err = repocache.CaptureProjectWork(t.Context(), bare, dir, got.ProjectHandoff.Checkout)
+		if err != nil || len(report.ExecutionRelease.ProjectHandoff.Files) != 1 {
+			t.Fatalf("unexpected capture: %v", err)
+		}
+		for range 2 {
+			fail := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+got.ID+"/fail", report)
+			testutil.Call(t, testHandler.FailTask, withURLParam(fail, "taskId", got.ID)).Want(http.StatusOK)
+		}
+		if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID) != 1 || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", got.ID) != 0 {
+			t.Fatal("old generation was not retired exactly once")
+		}
+		dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE retry_of_task_id=$1 AND status='deferred'", got.ID)
+		previous = dir
+	}
+}
+
+func TestTeamProjectHandoffRefusal(t *testing.T) {
+	for _, scenario := range []string{"old client", "missing evidence", "writer active", "tool use", "other resource", "private file", "replaced before failure", "replaced after failure", "legacy successor", "cancelled"} {
+		t.Run(scenario, func(t *testing.T) {
+			f, project, _, _ := newProjectWork(t)
+			got := claimProjectWork(t, f.primary.RuntimeID, scenario != "old client")
+			if got == nil {
+				t.Fatal("missing initial claim")
+			}
+			if scenario == "old client" {
+				if got.ProjectHandoff != nil || got.ExecutionReleaseSupported {
+					t.Fatal("legacy worker received project release grant")
+				}
+				return
+			}
+			report := startTraeDisconnect(t, *got, testUserID)
+			report.ExecutionRelease.ProjectHandoff = got.ProjectHandoff
+			replace := func() {
+				dbfx.Exec(t, "UPDATE project_resource SET id=gen_random_uuid() WHERE project_id=$1", project)
+			}
+			switch scenario {
+			case "missing evidence":
+				report.ExecutionRelease.ProjectHandoff = nil
+			case "writer active":
+				report.ExecutionRelease.WriterReleased = false
+			case "tool use":
+				report.NoToolCallsStarted = false
+			case "other resource":
+				report.ExecutionRelease.ProjectHandoff.Checkout.ResourceID = project
+			case "private file":
+				report.ExecutionRelease.ProjectHandoff.Files = []protocol.ProjectEdit{{Path: ".env", BaseBlob: strings.Repeat("0", 40), Content: []byte("fixture")}}
+			case "replaced before failure":
+				replace()
+			case "cancelled":
+				if _, err := testHandler.TaskService.CancelTask(t.Context(), parseUUID(got.ID)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fail := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/tasks/"+got.ID+"/fail", report)
+			resp := testutil.Call(t, testHandler.FailTask, withURLParam(fail, "taskId", got.ID))
+			if scenario != "cancelled" {
+				resp.Want(http.StatusOK)
+			}
+			if scenario == "replaced after failure" || scenario == "legacy successor" {
+				var child string
+				dbfx.QueryRow(t, "SELECT id FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID).Scan(&child)
+				if scenario == "replaced after failure" {
+					replace()
+				}
+				dbfx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", child)
+				if claimProjectWork(t, f.primary.RuntimeID, scenario != "legacy successor") != nil || dbfx.Count(t, "SELECT count(*) FROM task_token WHERE task_id=$1", child) != 0 {
+					t.Fatal("unauthorized successor received project work")
+				}
+				return
+			}
+			if dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE retry_of_task_id=$1", got.ID) != 0 {
+				t.Fatal("unsafe successor created")
+			}
+		})
+	}
+}

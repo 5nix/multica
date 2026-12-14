@@ -64,7 +64,11 @@ func linkBoardRepository(t *testing.T, project string) string {
 
 func boardCheckout(t *testing.T, got AgentTaskResponse, base string) func() string {
 	t.Helper()
-	cache := repocache.New(t.TempDir(), slog.Default())
+	return cachedBoardCheckout(t, got, base, repocache.New(t.TempDir(), slog.Default()))
+}
+
+func cachedBoardCheckout(t *testing.T, got AgentTaskResponse, base string, cache *repocache.Cache) func() string {
+	t.Helper()
 	repo := got.Repos[0]
 	if err := cache.SyncContext(t.Context(), got.WorkspaceID, []repocache.RepoInfo{{URL: repo.URL}}); err != nil {
 		t.Fatal(err)

@@ -2746,15 +2746,44 @@ func claimRuntimeConfig(a db.Agent) json.RawMessage {
 // Re-delivery without permission clears any previous grant for this task.
 func recordFallbackReleaseGrant(ctx context.Context, q *db.Queries, task db.AgentTaskQueue, agent db.Agent, rt db.AgentRuntime, resp *AgentTaskResponse) error {
 	params := db.SetTeamFallbackReleaseGrantParams{TaskID: task.ID, WorkspaceID: agent.WorkspaceID, AgentID: task.AgentID}
+	scratch := resp.ProjectID == "" && len(resp.Repos)+len(resp.ProjectResources) == 0
+	var checkout protocol.ProjectCheckout
+	if resp.projectHandoffCapable && resp.taskScopedRepos && len(resp.ProjectResources) == 1 && len(resp.Repos) == 1 &&
+		resp.ProjectResources[0].ResourceType == "github_repo" && len(resp.Repos[0].SparsePaths) == 0 {
+		checkout = protocol.ProjectCheckout{ProjectID: resp.ProjectID, ResourceID: resp.ProjectResources[0].ID, URL: resp.Repos[0].URL, Ref: resp.Repos[0].Ref}
+	}
+	if task.RetryOfTaskID.Valid {
+		route, err := q.GetTeamTaskFallback(ctx, db.GetTeamTaskFallbackParams{TaskID: task.ID, AgentID: task.AgentID})
+		if err != nil {
+			return err
+		}
+		if len(route.ProjectHandoff) != 0 {
+			var work protocol.ProjectHandoff
+			if json.Unmarshal(route.ProjectHandoff, &work) != nil || !work.Valid() || work.Checkout != checkout || resp.PriorSessionID != "" || resp.PriorWorkDir != "" {
+				return &service.ClaimDeliveryAuthzError{Reason: "error_team_fallback_changed", Detail: "worker cannot restore the authorized project checkout"}
+			}
+			resp.ProjectHandoff = &work
+		}
+	}
 	resp.ExecutionReleaseSupported = resp.StartClaimSupported && task.DispatchedAt.Valid &&
 		rt.Provider == "traecli" && !rt.ProfileID.Valid && !fallbackHasOverrides(agent) &&
 		task.IssueID.Valid && !task.RerunOfTaskID.Valid && !task.ChatSessionID.Valid && !task.AutopilotRunID.Valid &&
 		!task.DocID.Valid && !task.SquadID.Valid && !task.RuleVersionID.Valid && !task.ChannelContextRevision.Valid &&
-		resp.ProjectID == "" && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
-		len(resp.Repos)+len(resp.ProjectResources)+len(resp.ConnectedApps)+len(resp.RemoteMCPConnections)+len(resp.PluginHookTools) == 0 &&
+		(scratch || checkout.Pinned()) && resp.PriorWorkDir == "" && resp.PriorSessionID == "" &&
+		len(resp.ConnectedApps)+len(resp.RemoteMCPConnections)+len(resp.PluginHookTools) == 0 &&
 		len(resp.Agent.CustomArgs)+len(resp.Agent.CustomEnv) == 0 && claimHasNoMCP(resp.Agent.McpConfig)
 	if resp.ExecutionReleaseSupported {
 		params.ReleaseRuntimeID, params.ReleaseDispatchedAt = rt.ID, task.DispatchedAt
+		if !scratch {
+			grant, err := json.Marshal(checkout)
+			if err != nil {
+				return err
+			}
+			params.ReleaseProject = grant
+			if resp.ProjectHandoff == nil {
+				resp.ProjectHandoff = &protocol.ProjectHandoff{Checkout: checkout}
+			}
+		}
 	}
 	n, err := q.SetTeamFallbackReleaseGrant(ctx, params)
 	if err != nil {
@@ -3353,6 +3382,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// Build response with fresh agent data (name + skills + custom_env + custom_args).
 	resp = taskToResponse(*task, runtimeWorkspaceID)
 	resp.taskScopedRepos = requestHasClientCapability(r, protocol.DaemonCapabilityTaskScopedReposV1)
+	resp.projectHandoffCapable = requestHasClientCapability(r, protocol.DaemonCapabilityProjectHandoffV1)
 	// Installed daemons treat a non-empty claim `squad_id` as a quick-create
 	// squad-leader signal (daemon/prompt.go:taskIsSquadLeader). Clear the row's
 	// attribution SquadID here so non-leader squad member runs are never promoted

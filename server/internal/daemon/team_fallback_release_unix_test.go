@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 func TestTeamFallbackRunner(t *testing.T) {
@@ -29,6 +32,15 @@ while IFS= read -r line; do
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses_new"}}\n' "$id" ;;
     *'"method":"session/prompt"'*)
+      if test -f repo/identity.txt; then
+        test ! -e repo/.env || exit 3
+        case "$(cat repo/identity.txt)" in
+          base) printf primary > repo/identity.txt ;;
+          primary) printf backup >> repo/identity.txt ;;
+          *) exit 4 ;;
+        esac
+        printf 'private' > repo/.env
+      fi
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":{"sessionUpdate":"usage_update","used":1,"size":32}}}'
       printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Internal error","data":{"message":"stream disconnected before completion: llm response empty stream","trae_stream_errors":[{"trae_error_info":{"response_stream_disconnected":{"http_status_code":null}}}]}}}\n' "$id"
       exit 0 ;;
@@ -39,11 +51,17 @@ done
 		t.Fatal(err)
 	}
 
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	repo := createNamedDaemonTestRepo(t, "base")
+	ref := runDaemonTestGit(t, "-C", repo, "rev-parse", "HEAD")
+	work := &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{ProjectID: "89afcefd-bd2a-46b2-a8e6-c3bf813b77b5", ResourceID: "409118d9-6147-4511-aa81-a5dcb7e6600b", URL: repo, Ref: ref}}
+	var sourceDir string
 	for _, tc := range []struct {
 		name   string
 		mutate func(*Task)
 	}{
 		{"supported", nil},
+		{"project handoff", nil},
 		{"legacy", func(task *Task) { task.ExecutionReleaseSupported = false }},
 		{"unfenced start", func(task *Task) { task.StartClaimSupported = false }},
 		{"project", func(task *Task) { task.ProjectID = "project" }},
@@ -52,79 +70,155 @@ done
 		{"prior work", func(task *Task) { task.PriorWorkDir = filepath.Join(t.TempDir(), "missing") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const agentID = "145b39bb-469b-4776-a1e9-10af2055dbb9"
-			task := Task{
-				ID:          "71e45692-4063-40ce-98cc-ab6e3a1853eb",
-				WorkspaceID: "a67b89e6-43f1-43d9-abec-233ee849c972",
-				IssueID:     "7c690c48-ba59-40cc-aad9-32853c6c0343",
-				RuntimeID:   "18d1e9dd-acc5-4567-b279-f1747e46e06f",
-				AgentID:     agentID, Agent: &AgentData{ID: agentID, Name: "test"},
-				AuthToken:                 "mat_test",
-				DispatchedAt:              "2026-01-02T03:04:05.123456Z",
-				StartClaimSupported:       true,
-				ExecutionReleaseSupported: true,
-			}
-			if tc.mutate != nil {
-				tc.mutate(&task)
-			}
-			failures := make(chan map[string]any, 1)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost && r.URL.Path == "/api/daemon/tasks/"+task.ID+"/fail" {
-					var body map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-						t.Error(err)
-					}
-					select {
-					case failures <- body:
-					default:
-						t.Error("duplicate failure report")
-					}
+			transfer := tc.name == "project handoff"
+			run := func(backup bool) {
+				const agentID = "145b39bb-469b-4776-a1e9-10af2055dbb9"
+				task := Task{
+					ID:          "71e45692-4063-40ce-98cc-ab6e3a1853eb",
+					WorkspaceID: "a67b89e6-43f1-43d9-abec-233ee849c972",
+					IssueID:     "7c690c48-ba59-40cc-aad9-32853c6c0343",
+					RuntimeID:   "18d1e9dd-acc5-4567-b279-f1747e46e06f",
+					AgentID:     agentID, Agent: &AgentData{ID: agentID, Name: "test"},
+					AuthToken:                 "mat_test",
+					DispatchedAt:              "2026-01-02T03:04:05.123456Z",
+					StartClaimSupported:       true,
+					ExecutionReleaseSupported: true,
 				}
-				_, _ = io.WriteString(w, "{}")
-			}))
-			defer srv.Close()
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			d := &Daemon{
-				client: NewClient(srv.URL), logger: logger,
-				workspaces:     make(map[string]*workspaceState),
-				runtimeIndex:   map[string]Runtime{task.RuntimeID: {ID: task.RuntimeID, Provider: "traecli"}},
-				activeEnvRoots: make(map[string]int),
-				cfg: Config{
-					WorkspacesRoot: t.TempDir(), AgentTimeout: 5 * time.Second, ServerBaseURL: srv.URL,
-					Agents: map[string]AgentEntry{"traecli": {Path: fake}},
-				},
-			}
-			result, err := d.runTask(t.Context(), task, "traecli", 0, logger)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Status != "blocked" || !strings.Contains(result.Comment, "stream disconnected before completion") || !result.NoToolCallsStarted {
-				t.Fatalf("expected a tool-free stream disconnect, got %+v", result)
-			}
-			d.reportTaskResult(t.Context(), task, result, logger)
-			var body map[string]any
-			select {
-			case body = <-failures:
-			default:
-				t.Fatal("missing failure report")
-			}
-			assertTerminalClaim(t, body, task)
-			if result.WorkDir == "" || body["work_dir"] != result.WorkDir || body["no_tool_calls_started"] != true {
-				t.Fatalf("work dir = %q, failure report = %v", result.WorkDir, body)
-			}
-			if tc.mutate != nil {
-				if _, ok := body["execution_release"]; ok {
-					t.Fatalf("unexpected release: %v", body)
+				if tc.mutate != nil {
+					tc.mutate(&task)
 				}
-				return
+
+				if transfer {
+					if backup {
+						task.ID = "265964a6-91ad-42d9-9449-82656ded3a6e"
+						task.RuntimeID = "fde91a3f-0ef6-4bb6-969c-6cbb60d82074"
+					}
+					task.ProjectID = work.Checkout.ProjectID
+					task.Repos = []RepoData{{URL: repo, Ref: ref}}
+					resource, _ := json.Marshal(task.Repos[0])
+					task.ProjectResources = []ProjectResourceData{{ID: work.Checkout.ResourceID, ResourceType: "github_repo", ResourceRef: resource}}
+					task.ProjectHandoff = work
+				}
+				workspaces := t.TempDir()
+				lockWriter := func() (*execenv.EnvRootClaim, error) {
+					root, err := execenv.ResolveRootDir(taskRootDirParams(workspaces, task))
+					if err != nil {
+						return nil, err
+					}
+					dir, err := os.OpenRoot(workspaces)
+					if err != nil {
+						return nil, err
+					}
+					defer dir.Close()
+					rel, err := filepath.Rel(workspaces, root)
+					if err != nil {
+						return nil, err
+					}
+					claim, _, err := execenv.LockEnvRootForReuse(dir, rel, root)
+					return claim, err
+				}
+				failures := make(chan map[string]any, 1)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if transfer && strings.HasSuffix(r.URL.Path, "/start") {
+						competing, err := lockWriter()
+						if competing != nil {
+							competing.Release()
+						}
+						if !errors.Is(err, execenv.ErrEnvRootBusy) {
+							t.Errorf("missing writer exclusion at launch: %v", err)
+						}
+					}
+					if r.Method == http.MethodPost && r.URL.Path == "/api/daemon/tasks/"+task.ID+"/fail" {
+						var body map[string]any
+						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+							t.Error(err)
+						}
+						select {
+						case failures <- body:
+						default:
+							t.Error("duplicate failure report")
+						}
+					}
+					_, _ = io.WriteString(w, "{}")
+				}))
+				defer srv.Close()
+				logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+				d := &Daemon{
+					client: NewClient(srv.URL), logger: logger,
+					workspaces:     make(map[string]*workspaceState),
+					runtimeIndex:   map[string]Runtime{task.RuntimeID: {ID: task.RuntimeID, Provider: "traecli"}},
+					activeEnvRoots: make(map[string]int),
+					cfg: Config{
+						WorkspacesRoot: workspaces, AgentTimeout: 5 * time.Second, ServerBaseURL: srv.URL,
+						Agents: map[string]AgentEntry{"traecli": {Path: fake}},
+					},
+				}
+				if transfer {
+					d.repoCache = repocache.New(t.TempDir(), logger)
+					d.workspaces[task.WorkspaceID] = newWorkspaceState(task.WorkspaceID, nil, "v1", nil, nil)
+					defer d.waitBackgroundSyncs()
+				}
+				result, err := d.runTask(t.Context(), task, "traecli", 0, logger)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.Status != "blocked" || !strings.Contains(result.Comment, "stream disconnected before completion") || !result.NoToolCallsStarted {
+					t.Fatalf("expected a tool-free stream disconnect, got %+v", result)
+				}
+				d.reportTaskResult(t.Context(), task, result, logger)
+				var body map[string]any
+				select {
+				case body = <-failures:
+				default:
+					t.Fatal("missing failure report")
+				}
+				assertTerminalClaim(t, body, task)
+				if result.WorkDir == "" || body["work_dir"] != result.WorkDir || body["no_tool_calls_started"] != true {
+					t.Fatalf("work dir = %q, failure report = %v", result.WorkDir, body)
+				}
+				if tc.mutate != nil {
+					if _, ok := body["execution_release"]; ok {
+						t.Fatalf("unexpected release: %v", body)
+					}
+					return
+				}
+				if transfer {
+					data, err := json.Marshal(body["execution_release"])
+					var released protocol.TaskExecutionRelease
+					if err != nil || json.Unmarshal(data, &released) != nil || !released.ProjectHandoff.Valid() || len(released.ProjectHandoff.Files) != 1 {
+						t.Fatal("missing project transfer")
+					}
+					work = released.ProjectHandoff
+					want := "primary"
+					if backup {
+						want += "backup"
+						if sourceDir == "" || sourceDir == result.WorkDir {
+							t.Fatal("backup reused the source directory")
+						}
+					} else {
+						sourceDir = result.WorkDir
+					}
+					if string(work.Files[0].Content) != want || work.Files[0].Path != "identity.txt" {
+						t.Fatal("lost project edits or included a private file")
+					}
+					after, err := lockWriter()
+					if err != nil {
+						t.Fatalf("writer not released: %v", err)
+					}
+					after.Release()
+				}
+				meta, err := execenv.ReadGCMeta(result.EnvRoot)
+				if err != nil || meta == nil || meta.TaskID != task.ID || meta.IssueID != task.IssueID {
+					t.Fatalf("missing final metadata: %+v, %v", meta, err)
+				}
+				release, _ := body["execution_release"].(map[string]any)
+				if release["runtime_id"] != task.RuntimeID || release["dispatched_at"] != task.DispatchedAt || release["scratch_task_id"] != task.ID || release["process_stopped"] != true || release["writer_released"] != true {
+					t.Fatalf("missing or invalid execution release: %v", body)
+				}
 			}
-			meta, err := execenv.ReadGCMeta(result.EnvRoot)
-			if err != nil || meta == nil || meta.TaskID != task.ID || meta.IssueID != task.IssueID {
-				t.Fatalf("missing final metadata: %+v, %v", meta, err)
-			}
-			release, _ := body["execution_release"].(map[string]any)
-			if release["runtime_id"] != task.RuntimeID || release["dispatched_at"] != task.DispatchedAt || release["scratch_task_id"] != task.ID || release["process_stopped"] != true || release["writer_released"] != true {
-				t.Fatalf("missing or invalid execution release: %v", body)
+			run(false)
+			if transfer {
+				run(true)
 			}
 		})
 	}

@@ -39,6 +39,11 @@ func startScratchDisconnect(t *testing.T, claim AgentTaskResponse, owner string)
 	if !claim.ExecutionReleaseSupported || claim.DispatchedAt == nil || *claim.DispatchedAt == "" || claim.AuthToken == "" || claim.ProjectID != "" || claim.Agent == nil || claim.Agent.Model != "" || claim.Agent.ThinkingLevel != "" {
 		t.Fatalf("expected an authorized projectless Trae claim with default settings and release support for %s", claim.ID)
 	}
+	return startTraeDisconnect(t, claim, owner)
+}
+
+func startTraeDisconnect(t *testing.T, claim AgentTaskResponse, owner string) protocol.TaskFailRequest {
+	t.Helper()
 	start := newRequestAs(owner, http.MethodPost, "/api/daemon/tasks/"+claim.ID+"/start", map[string]string{
 		"runtime_id": claim.RuntimeID, "dispatched_at": *claim.DispatchedAt,
 	})

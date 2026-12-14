@@ -66,7 +66,10 @@ func (s *TaskService) checkFallbackStart(ctx context.Context, q *db.Queries, t d
 	if !ok {
 		return errFallbackDenied
 	}
-	return checkFallbackSource(ctx, q, t, f.WorkspaceID, f.OwnerID)
+	if err := checkFallbackSource(ctx, q, t, f.WorkspaceID, f.OwnerID); err != nil {
+		return err
+	}
+	return checkProjectHandoff(ctx, q, t, f)
 }
 
 func checkFallbackSource(ctx context.Context, q *db.Queries, t db.AgentTaskQueue, workspace, owner pgtype.UUID) error {
@@ -346,7 +349,7 @@ func saveFallbackSelection(ctx context.Context, q *db.Queries, t db.AgentTaskQue
 		// A successor inherits the route but never its parent's delivery grant.
 		if err := q.InsertTeamTaskFallback(ctx, db.InsertTeamTaskFallbackParams{
 			TaskID: t.ID, WorkspaceID: f.WorkspaceID, AgentID: f.AgentID, OwnerID: f.OwnerID,
-			RootTaskID: f.RootTaskID, Version: f.Version, Candidates: f.Candidates,
+			RootTaskID: f.RootTaskID, Version: f.Version, Candidates: f.Candidates, ProjectHandoff: f.ProjectHandoff,
 			RowIndex: f.RowIndex, Retries: f.Retries, Waiting: f.Waiting, Reason: f.Reason,
 		}); err != nil {
 			return t, err
@@ -629,8 +632,22 @@ func (s *TaskService) planFallbackRetry(ctx context.Context, q *db.Queries, t db
 		if err != nil {
 			return nil, err
 		}
-		if issue.ProjectID.Valid {
-			return nil, nil
+		handoff := report.ExecutionRelease.ProjectHandoff
+		if issue.ProjectID.Valid || len(f.ReleaseProject) > 0 || handoff != nil || len(f.ProjectHandoff) > 0 {
+			var grant protocol.ProjectCheckout
+			if !handoff.Valid() || json.Unmarshal(f.ReleaseProject, &grant) != nil || handoff.Checkout != grant {
+				return nil, nil
+			}
+			if err := checkFallbackSource(ctx, q, t, f.WorkspaceID, f.OwnerID); err != nil {
+				return nil, err
+			}
+			if err := validateProjectCheckout(ctx, q, t, f.WorkspaceID, grant); err != nil {
+				return nil, err
+			}
+			f.ProjectHandoff, err = json.Marshal(handoff)
+			if err != nil || len(f.ProjectHandoff) > 480<<10 {
+				return nil, nil
+			}
 		}
 	}
 	if (code == "offline" || code == string(taskfailure.ReasonRuntimeOffline)) && rt.Status != "offline" {

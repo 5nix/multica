@@ -17,8 +17,8 @@ SELECT EXISTS (
 
 -- name: InsertTeamTaskFallback :exec
 INSERT INTO team_task_fallback
-(task_id,workspace_id,agent_id,owner_id,root_task_id,version,candidates,row_index,retries,waiting,reason)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11);
+(task_id,workspace_id,agent_id,owner_id,root_task_id,version,candidates,row_index,retries,waiting,reason,project_handoff)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12);
 
 -- name: SetTeamTaskFallback :one
 WITH selected AS (
@@ -88,7 +88,8 @@ RETURNING t.*;
 -- Written within the same transaction as token issuance and the dispatch fence.
 UPDATE team_task_fallback
 SET release_runtime_id = sqlc.narg(release_runtime_id),
-    release_dispatched_at = sqlc.narg(release_dispatched_at)
+    release_dispatched_at = sqlc.narg(release_dispatched_at),
+    release_project = sqlc.narg(release_project)
 WHERE task_id = @task_id AND workspace_id = @workspace_id AND agent_id = @agent_id;
 
 -- name: LatestTeamFallbackChatTurn :one

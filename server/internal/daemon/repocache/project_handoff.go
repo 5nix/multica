@@ -1,0 +1,136 @@
+package repocache
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
+)
+
+var errProjectHandoff = errors.New("project work cannot be transferred safely")
+
+func openProjectCheckout(ctx context.Context, bare, dir string, p protocol.ProjectCheckout) (*os.Root, error) {
+	if !p.Pinned() || bare == "" || filepath.Base(dir) != repoNameFromURL(p.URL) {
+		return nil, errProjectHandoff
+	}
+	for _, path := range []string{dir, filepath.Join(dir, ".git")} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() {
+			return nil, errProjectHandoff
+		}
+	}
+	if !CheckoutBelongsTo(ctx, bare, dir) {
+		return nil, errProjectHandoff
+	}
+	head, err := runGitOutputContext(ctx, "-C", dir, "rev-parse", "HEAD")
+	if err != nil || strings.TrimSpace(string(head)) != p.Ref {
+		return nil, errProjectHandoff
+	}
+	return os.OpenRoot(dir)
+}
+
+func projectFile(ctx context.Context, root *os.Root, bare, ref, name string) (protocol.ProjectEdit, error) {
+	var out protocol.ProjectEdit
+	local, err := filepath.Localize(name)
+	if err != nil || !filepath.IsLocal(local) {
+		return out, errProjectHandoff
+	}
+	for current := local; current != "."; current = filepath.Dir(current) {
+		info, err := root.Lstat(current)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || (current == local && (!info.Mode().IsRegular() || info.Size() > protocol.MaxProjectEditBytes)) {
+			return out, errProjectHandoff
+		}
+	}
+	entry, err := runGitOutputContext(ctx, "--literal-pathspecs", "--git-dir", bare, "ls-tree", "-z", ref, "--", name)
+	meta, file, ok := strings.Cut(string(entry), "\t")
+	parts := strings.Fields(meta)
+	if err != nil || !ok || file != name+"\x00" || len(parts) != 3 || (parts[0] != "100644" && parts[0] != "100755") || parts[1] != "blob" {
+		return out, errProjectHandoff
+	}
+	f, err := root.Open(local)
+	if err != nil {
+		return out, errProjectHandoff
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, protocol.MaxProjectEditBytes+1))
+	if err != nil || len(data) > protocol.MaxProjectEditBytes {
+		return out, errProjectHandoff
+	}
+	return protocol.ProjectEdit{Path: name, BaseBlob: parts[2], Content: data}, nil
+}
+
+// CaptureProjectWork runs under the old task's execution lock, after the
+// provider exits. Never enumerate the home, untracked files or Git metadata.
+func CaptureProjectWork(ctx context.Context, bare, dir string, p protocol.ProjectCheckout) (*protocol.ProjectHandoff, error) {
+	root, err := openProjectCheckout(ctx, bare, dir, p)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	names, err := runGitOutputContext(ctx, "-C", dir, "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--")
+	if err != nil || len(names) > 64*513 {
+		return nil, errProjectHandoff
+	}
+	out := &protocol.ProjectHandoff{Checkout: p}
+	for _, name := range strings.Split(string(names), "\x00") {
+		if name == "" {
+			continue
+		}
+		edit, err := projectFile(ctx, root, bare, p.Ref, name)
+		if err != nil {
+			return nil, err
+		}
+		out.Files = append(out.Files, edit)
+		if !out.Valid() {
+			return nil, errProjectHandoff
+		}
+	}
+	return out, nil
+}
+
+// RestoreProjectWork checks every path and base before writing. Reapplying
+// the exact same edit succeeds. A local change always wins over a retry.
+func RestoreProjectWork(ctx context.Context, bare, dir string, h *protocol.ProjectHandoff) error {
+	if !h.Valid() {
+		return errProjectHandoff
+	}
+	root, err := openProjectCheckout(ctx, bare, dir, h.Checkout)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var pending []protocol.ProjectEdit
+	for _, edit := range h.Files {
+		old, err := projectFile(ctx, root, bare, h.Checkout.Ref, edit.Path)
+		if err != nil || old.BaseBlob != edit.BaseBlob {
+			return errProjectHandoff
+		}
+		if bytes.Equal(old.Content, edit.Content) {
+			continue
+		}
+		// Git's object identifier includes the blob header.
+		sum := sha1.New()
+		fmt.Fprintf(sum, "blob %d\x00", len(old.Content))
+		sum.Write(old.Content)
+		if fmt.Sprintf("%x", sum.Sum(nil)) != old.BaseBlob {
+			return errProjectHandoff
+		}
+		pending = append(pending, edit)
+	}
+	for _, edit := range pending {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := root.WriteFile(filepath.FromSlash(edit.Path), edit.Content, 0600); err != nil {
+			return errProjectHandoff
+		}
+	}
+	return nil
+}

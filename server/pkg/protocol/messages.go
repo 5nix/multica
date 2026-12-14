@@ -252,6 +252,7 @@ type TaskUsageUpdatedPayload struct {
 // TaskExecutionRelease is optional evidence for a specific failed dispatch.
 // Omit it if the process tree or exclusive writer cannot be accounted for.
 type TaskExecutionRelease struct {
+	ProjectHandoff *ProjectHandoff `json:"project_handoff,omitempty"`
 	// ScratchTaskID binds a released, non-reused working directory to its task.
 	ScratchTaskID  string `json:"scratch_task_id,omitempty"`
 	RuntimeID      string `json:"runtime_id"`
