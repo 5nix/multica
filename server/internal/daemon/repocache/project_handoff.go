@@ -312,13 +312,16 @@ func (e *ProjectEditor) current(ctx context.Context, path string, allowCreate bo
 func (e *ProjectEditor) Read(ctx context.Context, path string) ([]byte, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	root, file, _, err := e.current(ctx, path, false)
+	root, file, index, err := e.current(ctx, path, true)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
 	if !file.Readable() {
 		return nil, errProjectHandoff
+	}
+	if file.Created && index < 0 {
+		return nil, protocol.ErrProjectFileAbsent
 	}
 	return file.Content, nil
 }

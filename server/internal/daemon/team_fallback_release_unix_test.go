@@ -38,6 +38,9 @@ while IFS= read -r line; do
       if test -f repo/identity.txt; then
         test ! -e repo/.env || exit 3
         printf private > repo/.env
+        printf '{"jsonrpc":"2.0","id":898,"method":"fs/read_text_file","params":{"sessionId":"ses_new","path":"%s/repo/draft.md"}}\n' "$PWD"
+        IFS= read -r missing || exit 14
+        case "$missing" in *'"error"'*'"Project file not found"'*) ;; *) echo "missing draft not reported" >&2; exit 15 ;; esac
         printf '{"jsonrpc":"2.0","id":899,"method":"fs/read_text_file","params":{"sessionId":"ses_new","path":"%s/repo/identity.txt","line":1,"limit":1}}\n' "$PWD"
         IFS= read -r body || exit 4
         case "$body" in
@@ -388,6 +391,14 @@ func TestTeamProjectNewFiles(t *testing.T) {
 		}
 	}
 	path := filepath.Join(src, "draft.md")
+	if data, err := editor.Read(ctx, path); data != nil || err != protocol.ErrProjectFileAbsent {
+		t.Fatalf("missing draft: got data=%v, err=%v", data != nil, err)
+	}
+	for _, name := range []string{"local.txt", ".env.txt", "private.key", "missing/child.md"} {
+		if data, err := editor.Read(ctx, filepath.Join(src, name)); data != nil || err == nil || err == protocol.ErrProjectFileAbsent {
+			t.Fatalf("invalid absence for %q: %v", name, err)
+		}
+	}
 	for _, text := range []string{"draft", "reviewed"} {
 		if err := editor.Write(ctx, path, []byte(text)); err != nil {
 			t.Fatalf("record new draft: %v", err)
@@ -419,6 +430,17 @@ func TestTeamProjectNewFiles(t *testing.T) {
 	target := filepath.Join(dst, "draft.md")
 	if data, err := os.ReadFile(target); err != nil || string(data) != "reviewed" {
 		t.Fatal("missing draft")
+	}
+	removed := checkout()
+	if err := repocache.RestoreProjectWork(ctx, bare, removed, work); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(removed, "draft.md")
+	if err := os.Remove(missing); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := repocache.NewProjectEditor(bare, removed, work, true).Read(ctx, missing); data != nil || err == nil || err == protocol.ErrProjectFileAbsent {
+		t.Fatalf("lost edit reported as a missing optional draft: %v", err)
 	}
 	receiver := repocache.NewProjectEditor(bare, dst, work, true)
 	if data, err := receiver.Read(ctx, target); err != nil || string(data) != "reviewed" {

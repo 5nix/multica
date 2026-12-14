@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
@@ -546,6 +547,9 @@ func (h *traePromptHistory) projectRequest(ctx context.Context, opts *ExecOption
 		} else if (req.Line == nil || *req.Line > 0) && (req.Limit == nil || *req.Limit > 0) {
 			if data, err := opts.ReadProjectText(ctx, req.Path); err == nil {
 				reply["result"] = map[string]string{"content": projectTextRange(string(data), req.Line, req.Limit)}
+				return reply, method
+			} else if err == protocol.ErrProjectFileAbsent {
+				reply["error"] = map[string]any{"code": -32002, "message": "Project file not found"}
 				return reply, method
 			}
 		}

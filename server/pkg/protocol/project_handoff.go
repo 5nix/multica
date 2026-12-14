@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"path"
 	"slices"
@@ -108,6 +109,10 @@ type ProjectEdit struct {
 	Created  bool   `json:"created,omitempty"`
 	Content  []byte `json:"content"`
 }
+
+// ErrProjectFileAbsent means a permitted draft path was absent both from
+// the pinned tree and on disk. Generic filesystem failures do not qualify.
+var ErrProjectFileAbsent = errors.New("project file not found")
 
 const MaxProjectEditBytes = 256 << 10
 
