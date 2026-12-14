@@ -3530,7 +3530,7 @@ var scpLikeURL = regexp.MustCompile(`^(?:[^@\s/]+@)?([^:\s/]+):(.+)$`)
 // resolveWorkspaceRepoURL returns the registered URL to use for cache and
 // checkout operations. Exact matches take precedence across both sources;
 // aliases prefer workspace bindings, then task repositories.
-func (d *Daemon) resolveWorkspaceRepoURL(workspaceID, repoURL string) string {
+func (d *Daemon) resolveWorkspaceRepoURL(workspaceID, taskID, repoURL string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	ws, ok := d.workspaces[workspaceID]
@@ -3540,14 +3540,15 @@ func (d *Daemon) resolveWorkspaceRepoURL(workspaceID, repoURL string) string {
 	if _, allowed := ws.allowedRepoURLs[repoURL]; allowed {
 		return repoURL
 	}
-	if _, allowed := ws.taskRepoURLs[repoURL]; allowed {
+	refs := ws.taskRepoRefs[taskID]
+	if _, allowed := refs[repoURL]; allowed {
 		return repoURL
 	}
 	identity := repoIdentity(repoURL)
 	if registeredURL := repoURLForIdentity(ws.allowedRepoURLs, identity); registeredURL != "" {
 		return registeredURL
 	}
-	return repoURLForIdentity(ws.taskRepoURLs, identity)
+	return repoURLForIdentity(refs, identity)
 }
 
 // Legacy bindings and task repositories can contain equivalent URLs. Choose
@@ -3573,11 +3574,8 @@ func repoURLForIdentity[V any](repos map[string]V, identity string) string {
 // stale while the caller runs git and filesystem work on each repo in turn,
 // which is exactly the window in which a workspace can re-attach one.
 //
-// It mirrors resolveWorkspaceRepoURL by unioning both sources: allowedRepoURLs
-// (workspace-level bindings) and taskRepoURLs (project repos the server
-// surfaced through a task claim, which never appear in GetWorkspaceRepos).
-// Missing the second set would make the GC evict repos that tasks actively
-// check out.
+// GC protects cached repos across all tasks, including project resources
+// that never appear in GetWorkspaceRepos.
 //
 // Read from in-memory state on purpose. The alternative — asking the server
 // for each workspace's repo list during GC — would make a transient API
@@ -3733,14 +3731,7 @@ func (d *Daemon) resolveTaskManagedGitHubToken(ctx context.Context, task Task) (
 	return resp.Token, true
 }
 
-// registerTaskRepos merges task-scoped repos (e.g. project github_repo
-// resources lifted into resp.Repos by the claim handler) into the workspace's
-// allowlist and kicks off a cache sync for any URLs that aren't yet cached.
-//
-// It's safe to call with the workspace's own repos — duplicates are
-// idempotent. Called from runTask before the agent spawns so
-// `multica repo checkout` accepts project-only URLs without an extra round
-// trip back to GetWorkspaceRepos (which doesn't carry project resources).
+// The cache can be shared, but only this claim may use its project bindings.
 func (d *Daemon) registerTaskRepos(workspaceID, taskID string, repos []RepoData) {
 	if len(repos) == 0 {
 		return
@@ -4379,7 +4370,7 @@ func (d *Daemon) convergeWorkspaceRuntimesToZero(ctx context.Context, workspaceI
 
 // ensureRepoReady returns the registered URL after refreshing authorization
 // and preparing its cache. Callers must carry that URL through the checkout.
-func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL string) (string, error) {
+func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, taskID, repoURL string) (string, error) {
 	if d.repoCache == nil {
 		return "", fmt.Errorf("repo cache not initialized")
 	}
@@ -4407,7 +4398,7 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL strin
 	//     a sibling goroutine on a concurrent cold-miss already refreshed
 	//     and populated the cache. We can skip the duplicate refresh — the
 	//     sibling's refresh is fresh enough for our gate read.
-	registeredURL := d.resolveWorkspaceRepoURL(workspaceID, repoURL)
+	registeredURL := d.resolveWorkspaceRepoURL(workspaceID, taskID, repoURL)
 	cacheHitOnEntry := registeredURL != "" && d.repoCache.Lookup(workspaceID, registeredURL) != ""
 
 	if err := ws.repoRefreshMu.Lock(ctx); err != nil {
@@ -4415,7 +4406,7 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL strin
 	}
 	defer ws.repoRefreshMu.Unlock()
 
-	registeredURL = d.resolveWorkspaceRepoURL(workspaceID, repoURL)
+	registeredURL = d.resolveWorkspaceRepoURL(workspaceID, taskID, repoURL)
 	if !cacheHitOnEntry && registeredURL != "" && d.repoCache.Lookup(workspaceID, registeredURL) != "" {
 		return registeredURL, nil
 	}
@@ -4425,7 +4416,7 @@ func (d *Daemon) ensureRepoReady(ctx context.Context, workspaceID, repoURL strin
 		return "", fmt.Errorf("refresh workspace repos: %w", err)
 	}
 
-	registeredURL = d.resolveWorkspaceRepoURL(workspaceID, repoURL)
+	registeredURL = d.resolveWorkspaceRepoURL(workspaceID, taskID, repoURL)
 	if registeredURL == "" {
 		return "", ErrRepoNotConfigured
 	}
@@ -8785,14 +8776,15 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		returnErr = fmt.Errorf("%w after %s", errTaskPrepareTimeout, prepareTimeout)
 	}()
 
-	// task.Repos is the authoritative repo list for this task — when the
-	// claimed task belongs to a project with github_repo resources the server
-	// has already narrowed it to project repos only. Make sure those URLs are
-	// in the per-workspace allowlist and the local cache, otherwise
-	// `multica repo checkout` would reject project-only URLs that aren't also
-	// bound at the workspace level.
-	d.registerTaskRepos(task.WorkspaceID, task.ID, task.Repos)
-	defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
+	// Workspace-only claims must follow live workspace removals. Only project
+	// resources grant additional repositories for the lifetime of a task.
+	for _, resource := range task.ProjectResources {
+		if resource.ResourceType == "github_repo" {
+			d.registerTaskRepos(task.WorkspaceID, task.ID, task.Repos)
+			defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
+			break
+		}
+	}
 
 	entry, ok := d.agents()[provider]
 	// A custom runtime profile (MUL-3284) overrides the executable path: the

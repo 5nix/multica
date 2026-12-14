@@ -22,9 +22,7 @@ func TestResolveWorkspaceRepoURLMatchesAcrossURLForms(t *testing.T) {
 			"/local/repo":           {},
 			"https://bad%host/repo": {},
 		},
-		taskRepoURLs: map[string]struct{}{
-			taskURL: {},
-		},
+		taskRepoRefs: map[string]map[string]string{"task-1": {taskURL: ""}},
 	}
 	d.mu.Unlock()
 
@@ -58,14 +56,14 @@ func TestResolveWorkspaceRepoURLMatchesAcrossURLForms(t *testing.T) {
 		{"empty URL", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := d.resolveWorkspaceRepoURL(wsID, tc.url)
+			got := d.resolveWorkspaceRepoURL(wsID, "task-1", tc.url)
 			if got != tc.want {
 				t.Errorf("resolveWorkspaceRepoURL(%q) = %q, want %q", tc.url, got, tc.want)
 			}
 		})
 	}
 
-	if d.resolveWorkspaceRepoURL("22222222-2222-2222-2222-222222222222", registered) != "" {
+	if d.resolveWorkspaceRepoURL("22222222-2222-2222-2222-222222222222", "task-1", registered) != "" {
 		t.Error("an unwatched workspace must not allow the repo")
 	}
 }
@@ -75,19 +73,19 @@ func TestResolveWorkspaceRepoURLPrefersExactThenStableSource(t *testing.T) {
 	const workspaceURL = "https://gitlab.example.com/group/project.git"
 	const taskURL = "git@gitlab.example.com:group/project.git"
 	ws := newWorkspaceState("ws-1", nil, "", []RepoData{{URL: workspaceURL}}, nil)
-	ws.taskRepoURLs = map[string]struct{}{taskURL: {}}
+	ws.taskRepoRefs = map[string]map[string]string{"task-1": {taskURL: ""}}
 	d.workspaces["ws-1"] = ws
-	if got := d.resolveWorkspaceRepoURL("ws-1", taskURL); got != taskURL {
+	if got := d.resolveWorkspaceRepoURL("ws-1", "task-1", taskURL); got != taskURL {
 		t.Fatalf("exact task URL = %q, want %q", got, taskURL)
 	}
 	const alias = "ssh://git@gitlab.example.com/group/project.git"
-	if got := d.resolveWorkspaceRepoURL("ws-1", alias); got != workspaceURL {
+	if got := d.resolveWorkspaceRepoURL("ws-1", "task-1", alias); got != workspaceURL {
 		t.Fatalf("alias = %q, want workspace binding %q", got, workspaceURL)
 	}
 	// Old workspace data can contain aliases that the settings UI now dedupes.
 	ws.allowedRepoURLs[taskURL] = struct{}{}
 	for range 50 {
-		if got := d.resolveWorkspaceRepoURL("ws-1", alias); got != taskURL {
+		if got := d.resolveWorkspaceRepoURL("ws-1", "task-1", alias); got != taskURL {
 			t.Fatalf("ambiguous alias = %q, want lexically first URL %q", got, taskURL)
 		}
 	}
