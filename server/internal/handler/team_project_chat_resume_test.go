@@ -29,10 +29,14 @@ func setProjectChatAccess(t *testing.T, f fallbackChatFixture, allow bool) {
 }
 
 func TestTeamProjectChatResume(t *testing.T) {
-	for _, scenario := range []string{"unchanged", "rename", "detached", "replacement", "relinked", "removed", "ref changed", "member rejoined", "owner rejoined", "legacy pointer", "personal attached", "single row", "native unchanged", "native detached", "native removed", "other runtime", "regranted", "native regranted", "retained", "native retained", "during turn", "native during turn"} {
+	for _, scenario := range []string{"unchanged", "profile command", "profile args", "profile rename", "native profile command", "native profile rename", "rename", "detached", "replacement", "relinked", "removed", "ref changed", "member rejoined", "owner rejoined", "legacy pointer", "personal attached", "single row", "native unchanged", "native detached", "native removed", "other runtime", "regranted", "native regranted", "retained", "native retained", "during turn", "native during turn"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newFallbackChat(t, !strings.HasPrefix(scenario, "native "))
 			f.recoverPrimary(t)
+			var profile string
+			if strings.Contains(scenario, "profile ") {
+				profile = boardTurnProfile(t, f.primary.RuntimeID, "codex")
+			}
 			user := uuidToString(f.member.UserID)
 			project := dbfx.Project(t, "Original project", testutil.Cols{"visibility": projectaccess.VisibilityPrivate})
 			addProjectMemberRow(t, project, testUserID)
@@ -59,6 +63,9 @@ func TestTeamProjectChatResume(t *testing.T) {
 				if _, err := testHandler.TaskService.CompleteTask(t.Context(), parseUUID(first.id), completeResult(t, "original reply"), "first-session", "/tmp/first-work", "", false, "", ""); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if profile != "" {
+				updateTurnProfile(t, profile, strings.TrimPrefix(scenario, "native "))
 			}
 			expected := project
 			switch scenario {
@@ -115,7 +122,7 @@ func TestTeamProjectChatResume(t *testing.T) {
 					t.Fatal("unexpected checkout guidance without a repository or prior messages")
 				}
 			}
-			if scenario == "unchanged" || scenario == "native unchanged" || scenario == "rename" || strings.HasSuffix(scenario, "retained") {
+			if strings.HasSuffix(scenario, "profile rename") || scenario == "unchanged" || scenario == "native unchanged" || scenario == "rename" || strings.HasSuffix(scenario, "retained") {
 				if got.PriorSessionID != "first-session" || got.PriorWorkDir != "/tmp/first-work" || got.ChatMessage != "continue the review" {
 					t.Fatal("unchanged checkout lost its session")
 				}

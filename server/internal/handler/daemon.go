@@ -3313,11 +3313,21 @@ func chatSessionResumeFallbackNeeded(priorSessionID, priorWorkDir string) bool {
 	return priorSessionID == "" || priorWorkDir == ""
 }
 
+// Explicit reruns may select older attempts. A recorded checkout must
+// still match, and a custom command cannot inherit an unbound directory.
+func matchesBoardCheckout(resp *AgentTaskResponse, raw []byte) bool {
+	previous, ok := decodeIssueStateSnapshot(raw)
+	if previous.BoardCheckout == "" {
+		return resp.projectLaunch == ""
+	}
+	return ok && previous.BoardCheckout == boardCheckoutDigest(resp)
+}
+
 // A board checkout belongs to the latest completed turn on this node.
 // The ordinary session lookup can skip an intervening sessionless turn.
 func (h *Handler) canContinueBoardTurn(ctx context.Context, task *db.AgentTaskQueue, issue db.Issue, fallback bool, resp *AgentTaskResponse, prior db.GetLastTaskSessionRow) bool {
 	if !fallback && !prior.Routed {
-		return true
+		return matchesBoardCheckout(resp, prior.IssueSnapshot)
 	}
 	previous, ok := decodeIssueStateSnapshot(prior.IssueSnapshot)
 	if !issue.ProjectID.Valid && previous.BoardCheckout == "" {
@@ -3367,6 +3377,9 @@ func (h *Handler) currentFallbackChatSession(ctx context.Context, cs db.ChatSess
 	}
 	if stale || (cs.ProjectID.Valid && !cs.RuntimeID.Valid) {
 		return db.GetLastChatTaskSessionRow{}, false, nil
+	}
+	if cs.ProjectID.Valid && latest.ProjectID == uuidToString(cs.ProjectID) && latest.Checkout != checkout && latest.Checkout != "" {
+		return db.GetLastChatTaskSessionRow{}, true, nil
 	}
 	if latest.ProjectID != uuidToString(cs.ProjectID) || latest.Checkout != checkout || latest.Rejoined ||
 		latest.Superseded || latest.SessionRolloutMissing || !prior.SessionID.Valid || latest.RuntimeID != task.RuntimeID ||
@@ -4045,7 +4058,10 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 		projectCtx.applyTo(&resp)
 		resp.ProjectWorkflow = projectWorkflow
-		if fallback && issue.ProjectID.Valid {
+		if err := h.bindProjectLaunch(r.Context(), runtime, &resp); err != nil {
+			return resp, nil, nil, 0, 0, h.rejectClaimSourceLoad(r.Context(), task, err, "runtime profile", uuidToString(runtime.ProfileID))
+		}
+		if (fallback || runtime.ProfileID.Valid) && issue.ProjectID.Valid {
 			currentSnapshot.BoardCheckout = boardCheckoutDigest(&resp)
 		}
 		if encoded, err := json.Marshal(currentSnapshot); err != nil {
@@ -4256,7 +4272,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			// session — reuse is best-effort, never a silent swap onto a stale
 			// directory. Native tasks can reuse a directory across runtimes (a shared
 			// mount may still resolve it). Fallback paths stay runtime-local.
-			if src, err := h.Queries.GetAgentTask(r.Context(), task.RerunOfTaskID); err == nil && rerunSourceMatchesTaskScope(*task, src) {
+			if src, err := h.Queries.GetAgentTask(r.Context(), task.RerunOfTaskID); err == nil && rerunSourceMatchesTaskScope(*task, src) && matchesBoardCheckout(&resp, src.IssueSnapshot) {
 				if src.WorkDir.Valid && reuseIssueDir(src.RuntimeID, service.IsTeamFallbackTask(src)) {
 					resp.PriorWorkDir = src.WorkDir.String
 				}
@@ -4284,7 +4300,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					resp.PriorSessionResumeUnavailable = true
 				}
 			} else if err == nil {
-				slog.Warn("daemon claim: rerun source belongs to another agent or scope; starting fresh",
+				slog.Warn("daemon claim: rerun source agent, scope or checkout changed; starting fresh",
 					"task_id", uuidToString(task.ID),
 					"task_agent_id", uuidToString(task.AgentID),
 					"task_issue_id", uuidToString(task.IssueID),
@@ -4493,6 +4509,9 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 		guardResume := directFallback || ((cs.ProjectID.Valid || chat.ScopedHistory) && !task.ChannelContextRevision.Valid)
 		if guardResume && chatProjectID.Valid && resp.ProjectID != "" {
+			if err := h.bindProjectLaunch(r.Context(), runtime, &resp); err != nil {
+				return resp, nil, nil, 0, 0, h.rejectClaimSourceLoad(r.Context(), task, err, "runtime profile", uuidToString(runtime.ProfileID))
+			}
 			resp.chatCheckout = projectCheckoutDigest(&resp)
 		}
 		if !guardResume && !task.ForceFreshSession && !task.ChannelContextRevision.Valid {

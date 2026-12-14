@@ -408,6 +408,7 @@ type AgentTaskResponse struct {
 
 	taskScopedRepos           bool
 	chatCheckout              string
+	projectLaunch             string
 	projectHandoffCapable     bool
 	projectBranchCapable      bool
 	projectCreateCapable      bool

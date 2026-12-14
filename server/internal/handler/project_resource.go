@@ -1069,6 +1069,23 @@ func projectResourcesForClaim(rows []db.ProjectResource) ([]ProjectResourceData,
 	return resources, repos
 }
 
+// A custom profile can replace its command without changing runtime ID.
+// Bind project reuse to the executable configuration, not display metadata
+// or the model chosen for this turn. Keep the raw arguments out of claims.
+func (h *Handler) bindProjectLaunch(ctx context.Context, runtime db.AgentRuntime, resp *AgentTaskResponse) error {
+	if !runtime.ProfileID.Valid || resp.ProjectID == "" {
+		return nil
+	}
+	profile, err := h.Queries.GetRuntimeProfileForWorkspace(ctx, db.GetRuntimeProfileForWorkspaceParams{
+		ID: runtime.ProfileID, WorkspaceID: runtime.WorkspaceID,
+	})
+	if err != nil {
+		return err
+	}
+	resp.projectLaunch = sha256Hex(uuidToString(profile.ID) + "\x00" + profile.CommandName + "\x00" + string(profile.FixedArgs))
+	return nil
+}
+
 // A card can move to another project without changing its issue ID.
 func boardCheckoutDigest(resp *AgentTaskResponse) string {
 	if resp.ProjectID == "" {
@@ -1089,6 +1106,9 @@ func projectCheckoutDigest(resp *AgentTaskResponse) string {
 		r.Description = ""
 		data, _ := json.Marshal(r)
 		keys = append(keys, string(data))
+	}
+	if resp.projectLaunch != "" {
+		keys = append(keys, "profile\x00"+resp.projectLaunch)
 	}
 	slices.Sort(keys)
 	encoded, _ := json.Marshal(keys)

@@ -80,6 +80,9 @@ type ProjectWorkflowData struct {
 // Task represents a claimed task from the server.
 // Agent data (name, skills) is populated by the claim endpoint.
 type Task struct {
+	// Local only. The resolved custom command can change independently of the server profile.
+	projectLaunch string
+
 	// Directory support alone does not grant permission to create files.
 	ProjectDirectoriesSupported bool `json:"project_directories_supported,omitempty"`
 	ProjectPlanSupported        bool `json:"project_plan_supported,omitempty"`

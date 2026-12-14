@@ -7,6 +7,30 @@ import (
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
+func boardTurnProfile(t *testing.T, runtime, provider string) string {
+	t.Helper()
+	profile := insertRuntimeProfileFixture(t, t.Context(), "Review "+runtime, provider, "review-first")
+	dbfx.Exec(t, "UPDATE agent_runtime SET profile_id=$2 WHERE id=$1", runtime, profile)
+	return profile
+}
+
+func updateTurnProfile(t *testing.T, profile, field string) {
+	t.Helper()
+	patch := map[string]any{}
+	switch field {
+	case "profile command":
+		patch["command_name"] = "review-next"
+	case "profile args":
+		patch["fixed_args"] = []string{"review"}
+	case "profile rename":
+		patch["display_name"] = "Renamed " + profile
+	default:
+		t.Fatal(field)
+	}
+	req := withURLParams(newRequest(http.MethodPatch, "/", patch), "id", testWorkspaceID, "profileId", profile)
+	testutil.Call(t, testHandler.UpdateRuntimeProfile, req).Want(http.StatusOK)
+}
+
 func TestTeamBoardTurnSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -16,6 +40,12 @@ func TestTeamBoardTurnSwitch(t *testing.T) {
 		{name: "primary completes without session", recoverPrimary: true},
 		{name: "primary completes with session", recoverPrimary: true, primarySession: "primary-session"},
 		{name: "consecutive backup turns"},
+		{name: "profile command"},
+		{name: "profile args"},
+		{name: "profile rerun"},
+		{name: "profile rerun unchanged"},
+		{name: "profile rename"},
+		{name: "same machine different provider", recoverPrimary: true, primarySession: "other-provider"},
 		{name: "checkout changed"},
 		{name: "membership renewed"},
 		{name: "missing checkout snapshot"},
@@ -25,6 +55,13 @@ func TestTeamBoardTurnSwitch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newNativeFallback(t, true)
+			var profile string
+			switch tc.name {
+			case "profile command", "profile args", "profile rename", "profile rerun", "profile rerun unchanged":
+				profile = boardTurnProfile(t, f.backup.RuntimeID, "claude")
+			case "same machine different provider":
+				dbfx.Exec(t, "UPDATE agent_runtime SET daemon_id=$3 WHERE id IN ($1,$2)", f.primary.RuntimeID, f.backup.RuntimeID, "shared-"+f.agent)
+			}
 			project := dbfx.Project(t, "Board turns")
 			addProjectMemberRow(t, project, testUserID)
 			base := linkBoardRepository(t, project)
@@ -69,9 +106,27 @@ func TestTeamBoardTurnSwitch(t *testing.T) {
 			const backupSession, backupDir = "backup-session", "/tmp/backup-board"
 			first := claim("Review the draft", f.backup.RuntimeID, "", "")
 			complete(first, backupSession, backupDir)
+			if tc.name == "profile rerun" || tc.name == "profile rerun unchanged" {
+				session, dir := backupSession, backupDir
+				if tc.name == "profile rerun" {
+					updateTurnProfile(t, profile, "profile command")
+					session, dir = "", ""
+				}
+				req := withURLParam(newRequest(http.MethodPost, "/api/tasks/"+first.ID+"/rerun", map[string]bool{"fresh": false}), "taskId", first.ID)
+				var result AgentTaskResponse
+				testutil.Call(t, testHandler.RerunTaskByUser, withChatTestWorkspaceCtx(t, req)).Want(http.StatusAccepted).JSON(&result)
+				got := claimProjectWork(t, f.backup.RuntimeID, true)
+				if got == nil || got.ID != result.ID || got.PriorSessionID != session || got.PriorWorkDir != dir {
+					t.Fatal("wrong project profile on explicit rerun")
+				}
+				return
+			}
+			if profile != "" {
+				updateTurnProfile(t, profile, tc.name)
+			}
 			if !tc.recoverPrimary {
 				switch tc.name {
-				case "consecutive backup turns":
+				case "consecutive backup turns", "profile rename":
 					claim("Continue the review", f.backup.RuntimeID, backupSession, backupDir)
 					return
 				case "native on same node":

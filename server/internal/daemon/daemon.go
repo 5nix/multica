@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -7902,6 +7903,7 @@ func shouldReusePriorWorkdir(task Task, localAssignment *localDirectoryAssignmen
 	// safe daemon-managed reuse target and not a residual local_directory path.
 	prov, err := execenv.ReadManagedEnvProvenance(filepath.Dir(workdir))
 	if err != nil || prov.ManagedBy != execenv.ManagedEnvProvenanceManagedBy ||
+		prov.ProjectLaunch != task.projectLaunch ||
 		prov.WorkspaceID != task.WorkspaceID ||
 		prov.AgentID != task.AgentID {
 		return "", false
@@ -8825,6 +8827,10 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// a discovery memo keyed on the command, and two spellings of the same
 		// runtime would key two entries.
 		profileFixedArgs = agent.FilterLaunchPrefix(provider, customSpec.fixedArgs, d.logger)
+		if task.ProjectID != "" && (task.IssueID != "" || task.ChatSessionID != "") {
+			launch, _ := json.Marshal(append([]string{task.RuntimeID, provider, entry.Path}, profileFixedArgs...))
+			task.projectLaunch = fmt.Sprintf("%x", sha256.Sum256(launch))
+		}
 		ok = true
 		d.logger.Info("task uses custom runtime profile command",
 			"task_id", task.ID, "runtime_id", task.RuntimeID,
@@ -9279,7 +9285,16 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}
 	if env == nil {
 		var err error
+		// A provider may keep sessions outside the environment. Do not
+		// resume one if its managed custom checkout could not be verified.
+		if task.projectLaunch != "" && localAssignment == nil && task.PriorSessionID != "" {
+			task.PriorSessionID = ""
+			task.PriorSessionResumeUnavailable = true
+			taskCtx.PriorSessionResumed = false
+			taskCtx.PriorSessionResumeUnavailable = true
+		}
 		prepParams := execenv.PrepareParams{
+			ProjectLaunch:   task.projectLaunch,
 			WorkspacesRoot:  d.cfg.WorkspacesRoot,
 			Profile:         d.cfg.Profile,
 			WorkspaceID:     task.WorkspaceID,
