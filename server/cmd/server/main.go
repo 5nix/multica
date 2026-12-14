@@ -847,6 +847,7 @@ func main() {
 		go h.ConnectedApps.RunSweeper(sweepCtx)
 	}
 	go heartbeatScheduler.Run(sweepCtx)
+	go runAutopilotRunReconciler(autopilotCtx, autopilotSvc)
 	go runAutopilotFailureMonitor(autopilotCtx, queries, bus, envFailureMonitorConfig())
 	if autopilotSvc.QuotaEnabled() {
 		go runAutopilotQuotaReconciler(autopilotCtx, autopilotSvc)

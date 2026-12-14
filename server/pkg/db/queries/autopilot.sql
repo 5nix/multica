@@ -473,6 +473,37 @@ SELECT count(*)::bigint FROM updated_run;
 SELECT * FROM autopilot_run
 WHERE id = $1;
 
+-- name: ListRecoverableAutopilotRuns :many
+-- The direct task is the current attempt. For an issue the recorded task
+-- is the root, so a terminal root is only a hint to inspect the chain.
+SELECT ar.id, ar.task_id, ar.issue_id
+FROM autopilot_run ar
+JOIN autopilot a ON a.id = ar.autopilot_id
+LEFT JOIN agent_task_queue t ON t.id = ar.task_id
+LEFT JOIN issue i ON i.id = ar.issue_id AND i.workspace_id = a.workspace_id
+WHERE ar.status IN ('issue_created', 'running')
+  AND ar.id > @after_id::uuid
+  AND (
+    (ar.issue_id IS NULL AND ar.status = 'running' AND t.autopilot_run_id = ar.id
+      AND t.status IN ('completed', 'failed', 'cancelled'))
+    OR (i.origin_type = 'autopilot' AND i.origin_id = a.id AND (
+      (t.issue_id = ar.issue_id AND t.status IN ('completed', 'failed', 'cancelled'))
+      OR (ar.task_id IS NULL AND (
+        -- Leave custom keys to the workspace status resolver. Ordinary
+        -- open issues need no recovery unless the dispatch lost its link.
+        i.status NOT IN ('backlog', 'todo', 'in_progress', 'blocked')
+        OR (i.creator_type = 'agent' AND EXISTS (
+          SELECT 1 FROM agent_task_queue root
+          WHERE root.issue_id = i.id AND root.agent_id = i.creator_id
+            AND root.retry_of_task_id IS NULL
+            AND root.status IN ('completed', 'failed', 'cancelled')
+        ))
+      ))
+    ))
+  )
+ORDER BY ar.id
+LIMIT @row_limit;
+
 -- name: ListAutopilotRuns :many
 SELECT * FROM autopilot_run
 WHERE autopilot_id = $1
