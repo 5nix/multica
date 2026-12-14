@@ -185,7 +185,9 @@ func verifyProjectWork(ctx context.Context, bare, dir string, h *protocol.Projec
 	git := func(args ...string) ([]byte, error) {
 		return runGitOutputContext(ctx, append([]string{"-C", dir, "-c", "core.fsmonitor=false"}, args...)...)
 	}
-	staged, err := git("diff", "--cached", "--name-only", "-z", "HEAD", "--")
+	// Ignore the host's diff.orderFile for both lists. The receipt uses Git's
+	// default byte order and does not depend on local presentation settings.
+	staged, err := git("diff", "-O"+os.DevNull, "--cached", "--name-only", "-z", "HEAD", "--")
 	if err != nil || len(staged) > 0 {
 		return errProjectHandoff
 	}
@@ -193,7 +195,7 @@ func verifyProjectWork(ctx context.Context, bare, dir string, h *protocol.Projec
 	if err != nil {
 		return errProjectHandoff
 	}
-	tracked, err := git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--")
+	tracked, err := git("diff", "-O"+os.DevNull, "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--")
 	if err != nil {
 		return errProjectHandoff
 	}

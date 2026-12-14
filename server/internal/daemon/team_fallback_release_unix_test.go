@@ -375,6 +375,40 @@ func TestTeamProjectNewFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Run("diff order", func(t *testing.T) {
+		src := checkout()
+		editor := repocache.NewProjectEditor(bare, src, input, false)
+		for _, name := range []string{"identity.txt", "run.sh"} {
+			if err := editor.Write(ctx, filepath.Join(src, name), []byte("changed "+name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		work, err := editor.Finish(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		order := filepath.Join(t.TempDir(), "order")
+		put(order, "run.sh\n")
+		runDaemonTestGit(t, "-C", src, "config", "--local", "diff.orderFile", order)
+		if got := runDaemonTestGit(t, "-C", src, "diff", "--name-only", "-z", "HEAD", "--"); got != "run.sh\x00identity.txt\x00" {
+			t.Fatalf("unexpected diff order: %q", got)
+		}
+		for _, state := range []string{"reversed", "missing"} {
+			if state == "missing" {
+				if err := os.Remove(order); err != nil {
+					t.Fatal(err)
+				}
+			}
+			again, err := repocache.NewProjectEditor(bare, src, work, false).Finish(ctx)
+			if err != nil || again.Digest() != work.Digest() {
+				t.Fatalf("%s order file changed the receipt: %v", state, err)
+			}
+		}
+		put(filepath.Join(src, "Makefile"), "unrecorded")
+		if _, err := repocache.NewProjectEditor(bare, src, work, false).Finish(ctx); err == nil {
+			t.Fatal("accepted an unrecorded file change")
+		}
+	})
 	t.Run("preserve executable", func(t *testing.T) {
 		source := checkout()
 		writer := repocache.NewProjectEditor(bare, source, input, true)
