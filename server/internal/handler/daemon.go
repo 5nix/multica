@@ -3326,10 +3326,10 @@ func matchesBoardCheckout(resp *AgentTaskResponse, raw []byte, routedProject boo
 // A board checkout belongs to the latest completed turn on this node.
 // The ordinary session lookup can skip an intervening sessionless turn.
 func (h *Handler) canContinueBoardTurn(ctx context.Context, task *db.AgentTaskQueue, issue db.Issue, fallback bool, resp *AgentTaskResponse, prior db.GetLastTaskSessionRow) bool {
-	if !fallback && !prior.Routed {
+	previous, ok := decodeIssueStateSnapshot(prior.IssueSnapshot)
+	if !fallback && !prior.Routed && previous.BoardRoute == "" {
 		return matchesBoardCheckout(resp, prior.IssueSnapshot, false)
 	}
-	previous, ok := decodeIssueStateSnapshot(prior.IssueSnapshot)
 	if !issue.ProjectID.Valid && previous.BoardCheckout == "" {
 		return true
 	}
@@ -3341,7 +3341,8 @@ func (h *Handler) canContinueBoardTurn(ctx context.Context, task *db.AgentTaskQu
 }
 
 func (h *Handler) canRerunBoardTurn(ctx context.Context, task *db.AgentTaskQueue, issue db.Issue, fallback bool, resp *AgentTaskResponse, src db.AgentTaskQueue) bool {
-	routedProject := issue.ProjectID.Valid && (fallback || service.IsTeamFallbackTask(src))
+	previous, _ := decodeIssueStateSnapshot(src.IssueSnapshot)
+	routedProject := issue.ProjectID.Valid && (fallback || service.IsTeamFallbackTask(src) || previous.BoardRoute != "")
 	if !rerunSourceMatchesTaskScope(*task, src) || !matchesBoardCheckout(resp, src.IssueSnapshot, routedProject) {
 		return false
 	}
@@ -4077,14 +4078,20 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if (fallback || runtime.ProfileID.Valid) && issue.ProjectID.Valid {
 			currentSnapshot.BoardCheckout = boardCheckoutDigest(&resp)
 		}
-		if encoded, err := json.Marshal(currentSnapshot); err != nil {
-			// A snapshot that cannot be encoded is simply not recorded; the
-			// next run reports "not compared" and reads the issue, which is
-			// the behaviour that predates the column.
-			slog.Warn("claim: could not encode issue snapshot",
-				"task_id", uuidToString(task.ID), "issue_id", uuidToString(task.IssueID), "error", err)
-		} else {
-			issueSnapshot = encoded
+		// When a single remaining runtime continues the checkout, retain
+		// its original route across subsequent native turns and reruns.
+		inheritBoardCheckout := func(id pgtype.UUID, routed bool, raw []byte) {
+			if fallback || !issue.ProjectID.Valid || (resp.PriorWorkDir == "" && resp.PriorSessionID == "") {
+				return
+			}
+			if routed {
+				currentSnapshot.BoardRoute = uuidToString(id)
+			} else if previous, ok := decodeIssueStateSnapshot(raw); ok {
+				currentSnapshot.BoardRoute = previous.BoardRoute
+			}
+			if currentSnapshot.BoardRoute != "" {
+				currentSnapshot.BoardCheckout = boardCheckoutDigest(&resp)
+			}
 		}
 
 		// Load every planned input as one chronological, de-duplicated set.
@@ -4306,6 +4313,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					// delivered its prompt to the provider (MUL-7344).
 					resumeAnchor = newResumedRunAnchor(src.Status, src.StartedAt, src.IssueSnapshot)
 				}
+				inheritBoardCheckout(src.ID, service.IsTeamFallbackTask(src), src.IssueSnapshot)
 				// MUL-5305: if the source task withheld its Codex session because
 				// the rollout was missing, this rerun has nothing resumable from it
 				// — disclose the gap rather than silently starting fresh.
@@ -4347,6 +4355,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				if prior.WorkDir.Valid && reuseIssueDir(prior.RuntimeID, prior.Routed) {
 					resp.PriorWorkDir = prior.WorkDir.String
 				}
+				inheritBoardCheckout(prior.ID, prior.Routed, prior.IssueSnapshot)
 			}
 			// MUL-5305: if the most recent terminal task withheld its Codex
 			// session because the rollout was missing, GetLastTaskSession fell
@@ -4385,6 +4394,16 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					resp.CoalescedComments[i].Revision = src.Revision
 				}
 			}
+		}
+
+		if encoded, err := json.Marshal(currentSnapshot); err != nil {
+			// A snapshot that cannot be encoded is simply not recorded; the
+			// next run reports "not compared" and reads the issue, which is
+			// the behaviour that predates the column.
+			slog.Warn("claim: could not encode issue snapshot",
+				"task_id", uuidToString(task.ID), "issue_id", uuidToString(task.IssueID), "error", err)
+		} else {
+			issueSnapshot = encoded
 		}
 
 		// Both deltas, now that the resume source is known (MUL-7344).

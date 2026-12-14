@@ -226,7 +226,8 @@ SELECT EXISTS (
 -- attempt had no session. A manual rerun may select an older terminal
 -- attempt, but it must meet the same ownership and membership checks.
 WITH selected AS (
-    SELECT q.id, q.status, q.dispatched_at, q.originator_user_id
+    SELECT q.id, q.status, q.dispatched_at, q.originator_user_id,
+           COALESCE((q.issue_snapshot->>'board_route')::uuid, q.id) AS route_id
     FROM agent_task_queue q
     WHERE q.agent_id = @agent_id AND q.issue_id = @issue_id
       AND (NOT @explicit_source::boolean OR q.id = @candidate)
@@ -238,15 +239,16 @@ WITH selected AS (
 )
 SELECT EXISTS (
     SELECT 1 FROM selected t
-    JOIN team_task_fallback f ON f.task_id=t.id AND f.agent_id = @agent_id AND f.workspace_id = @workspace_id
+    JOIN agent_task_queue origin ON origin.id=t.route_id AND origin.issue_id = @issue_id AND origin.agent_id = @agent_id
+    JOIN team_task_fallback f ON f.task_id=origin.id AND f.agent_id = @agent_id AND f.workspace_id = @workspace_id
     JOIN agent a ON a.id=f.agent_id AND a.workspace_id=f.workspace_id AND a.owner_id=f.owner_id
-    WHERE f.task_id = @candidate AND (@explicit_source::boolean OR t.status='completed')
-      AND t.dispatched_at IS NOT NULL AND NOT f.invocation_revoked
+    WHERE t.id = @candidate::uuid AND (@explicit_source::boolean OR t.status='completed')
+      AND t.dispatched_at IS NOT NULL AND origin.dispatched_at IS NOT NULL AND NOT f.invocation_revoked
       AND NOT EXISTS (
           SELECT 1 FROM member m
           LEFT JOIN project_member pm ON pm.user_id=m.user_id AND pm.workspace_id=m.workspace_id AND pm.project_id = @project_id
-          WHERE m.workspace_id=f.workspace_id AND m.user_id IN (a.owner_id,t.originator_user_id,@requester)
-            AND GREATEST(m.created_at,pm.created_at)>t.dispatched_at
+          WHERE m.workspace_id=f.workspace_id AND m.user_id IN (a.owner_id,origin.originator_user_id,t.originator_user_id,@requester)
+            AND GREATEST(m.created_at,pm.created_at)>origin.dispatched_at
       )
 );
 

@@ -77,6 +77,8 @@ type issueStateSnapshot struct {
 	DescriptionSHA256 string `json:"description_sha256"`
 	// Checkout provenance is independent of title and description deltas.
 	BoardCheckout string `json:"board_checkout,omitempty"`
+	// A native turn can inherit a routed checkout after fallback is disabled.
+	BoardRoute string `json:"board_route,omitempty"`
 }
 
 func sha256Hex(s string) string {

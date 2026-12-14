@@ -45,10 +45,11 @@ func (q *Queries) ActiveTeamTaskSuccessor(ctx context.Context, taskID pgtype.UUI
 
 const canReuseTeamBoardTurn = `-- name: CanReuseTeamBoardTurn :one
 WITH selected AS (
-    SELECT q.id, q.status, q.dispatched_at, q.originator_user_id
+    SELECT q.id, q.status, q.dispatched_at, q.originator_user_id,
+           COALESCE((q.issue_snapshot->>'board_route')::uuid, q.id) AS route_id
     FROM agent_task_queue q
-    WHERE q.agent_id = $1 AND q.issue_id = $7
-      AND (NOT $4::boolean OR q.id = $3)
+    WHERE q.agent_id = $2 AND q.issue_id = $1
+      AND (NOT $5::boolean OR q.id = $4)
       AND q.status IN ('completed','failed','cancelled')
       AND (q.started_at IS NOT NULL OR q.status = 'completed')
       AND COALESCE(q.context->>'type','') <> 'triage'
@@ -57,27 +58,28 @@ WITH selected AS (
 )
 SELECT EXISTS (
     SELECT 1 FROM selected t
-    JOIN team_task_fallback f ON f.task_id=t.id AND f.agent_id = $1 AND f.workspace_id = $2
+    JOIN agent_task_queue origin ON origin.id=t.route_id AND origin.issue_id = $1 AND origin.agent_id = $2
+    JOIN team_task_fallback f ON f.task_id=origin.id AND f.agent_id = $2 AND f.workspace_id = $3
     JOIN agent a ON a.id=f.agent_id AND a.workspace_id=f.workspace_id AND a.owner_id=f.owner_id
-    WHERE f.task_id = $3 AND ($4::boolean OR t.status='completed')
-      AND t.dispatched_at IS NOT NULL AND NOT f.invocation_revoked
+    WHERE t.id = $4::uuid AND ($5::boolean OR t.status='completed')
+      AND t.dispatched_at IS NOT NULL AND origin.dispatched_at IS NOT NULL AND NOT f.invocation_revoked
       AND NOT EXISTS (
           SELECT 1 FROM member m
-          LEFT JOIN project_member pm ON pm.user_id=m.user_id AND pm.workspace_id=m.workspace_id AND pm.project_id = $5
-          WHERE m.workspace_id=f.workspace_id AND m.user_id IN (a.owner_id,t.originator_user_id,$6)
-            AND GREATEST(m.created_at,pm.created_at)>t.dispatched_at
+          LEFT JOIN project_member pm ON pm.user_id=m.user_id AND pm.workspace_id=m.workspace_id AND pm.project_id = $6
+          WHERE m.workspace_id=f.workspace_id AND m.user_id IN (a.owner_id,origin.originator_user_id,t.originator_user_id,$7)
+            AND GREATEST(m.created_at,pm.created_at)>origin.dispatched_at
       )
 )
 `
 
 type CanReuseTeamBoardTurnParams struct {
+	IssueID        pgtype.UUID `json:"issue_id"`
 	AgentID        pgtype.UUID `json:"agent_id"`
 	WorkspaceID    pgtype.UUID `json:"workspace_id"`
 	Candidate      pgtype.UUID `json:"candidate"`
 	ExplicitSource bool        `json:"explicit_source"`
 	ProjectID      pgtype.UUID `json:"project_id"`
 	Requester      pgtype.UUID `json:"requester"`
-	IssueID        pgtype.UUID `json:"issue_id"`
 }
 
 // A follow-up needs the latest completed turn, even when an intervening
@@ -85,13 +87,13 @@ type CanReuseTeamBoardTurnParams struct {
 // attempt, but it must meet the same ownership and membership checks.
 func (q *Queries) CanReuseTeamBoardTurn(ctx context.Context, arg CanReuseTeamBoardTurnParams) (bool, error) {
 	row := q.db.QueryRow(ctx, canReuseTeamBoardTurn,
+		arg.IssueID,
 		arg.AgentID,
 		arg.WorkspaceID,
 		arg.Candidate,
 		arg.ExplicitSource,
 		arg.ProjectID,
 		arg.Requester,
-		arg.IssueID,
 	)
 	var exists bool
 	err := row.Scan(&exists)

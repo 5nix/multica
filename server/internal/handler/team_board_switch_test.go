@@ -54,6 +54,11 @@ func TestTeamBoardTurnSwitch(t *testing.T) {
 		{name: "membership renewed"},
 		{name: "missing checkout snapshot"},
 		{name: "native on same node"},
+		{name: "native checkout changed"},
+		{name: "native membership renewed"},
+		{name: "native rerun recovery"},
+		{name: "native rerun after rejoin"},
+		{name: "native sessionless completion"},
 		{name: "explicit fresh turn"},
 		{name: "backup completes without session"},
 	} {
@@ -149,10 +154,39 @@ func TestTeamBoardTurnSwitch(t *testing.T) {
 				case "consecutive backup turns", "profile rename":
 					claim("Continue the review", f.backup.RuntimeID, backupSession, backupDir)
 					return
-				case "native on same node":
+				case "native on same node", "native checkout changed", "native membership renewed", "native rerun recovery", "native rerun after rejoin", "native sessionless completion":
 					dbfx.Exec(t, "UPDATE team_agent_fallback SET rows=rows-0, version=version+1 WHERE agent_id=$1", f.agent)
 					dbfx.Exec(t, "UPDATE agent SET runtime_id=$2,model=$3,thinking_level=$4 WHERE id=$1", f.agent, f.backup.RuntimeID, f.backup.Model, f.backup.ThinkingLevel)
-					claim("Continue after removing the primary", f.backup.RuntimeID, backupSession, backupDir)
+					native := claim("Continue after removing the primary", f.backup.RuntimeID, backupSession, backupDir)
+					complete(native, backupSession, backupDir)
+					if dbfx.Count(t, "SELECT count(*) FROM team_task_fallback WHERE task_id=$1", native.ID) != 0 {
+						t.Fatal("expected a native continuation")
+					}
+					session, dir := "", ""
+					switch tc.name {
+					case "native on same node", "native rerun recovery":
+						session, dir = backupSession, backupDir
+					case "native checkout changed":
+						base = "main"
+						dbfx.Exec(t, `UPDATE project_resource SET resource_ref=resource_ref || '{"ref":"main"}'::jsonb WHERE project_id=$1`, project)
+					case "native membership renewed", "native rerun after rejoin":
+						dbfx.Exec(t, "DELETE FROM project_member WHERE project_id=$1 AND user_id=$2", project, testUserID)
+						addProjectMemberRow(t, project, testUserID)
+					case "native sessionless completion":
+						another := claim("Finish without a session", f.backup.RuntimeID, backupSession, backupDir)
+						complete(another, "", backupDir)
+					}
+					if tc.name == "native rerun recovery" || tc.name == "native rerun after rejoin" {
+						req := withURLParam(newRequest(http.MethodPost, "/api/tasks/"+native.ID+"/rerun", map[string]bool{"fresh": false}), "taskId", native.ID)
+						var result AgentTaskResponse
+						testutil.Call(t, testHandler.RerunTaskByUser, withChatTestWorkspaceCtx(t, req)).Want(http.StatusAccepted).JSON(&result)
+						got := claimProjectWork(t, f.backup.RuntimeID, true)
+						if got == nil || got.ID != result.ID || got.PriorSessionID != session || got.PriorWorkDir != dir {
+							t.Fatal("wrong inherited checkout on manual rerun")
+						}
+						return
+					}
+					claim("Review after the settings change", f.backup.RuntimeID, session, dir)
 					return
 				case "checkout changed":
 					base = "main"
