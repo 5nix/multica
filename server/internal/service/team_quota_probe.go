@@ -15,6 +15,19 @@ import (
 
 var ErrQuotaBinding = errors.New("quota subscription binding changed")
 
+// Both collectors use the same binding fence while holding the runtime lock.
+// A login can arrive before the first quota window of a new generation.
+func quotaBindingProbe(ctx context.Context, q *db.Queries, b teamquota.Binding, owner pgtype.UUID) (db.TeamQuotaProbe, error) {
+	prior, err := q.GetTeamQuotaProbe(ctx, db.GetTeamQuotaProbeParams{WorkspaceID: b.WorkspaceID, RuntimeID: b.RuntimeID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return prior, err
+	}
+	if prior.Generation > b.Generation || (prior.Generation == b.Generation && (prior.OwnerID != owner || !bytes.Equal(prior.BindingHash, b.Fingerprint[:]))) {
+		return prior, ErrQuotaBinding
+	}
+	return prior, nil
+}
+
 // SaveTeamQuota runs inside a single transaction. Serialize on existing
 // runtime rows even for a first observation, always in runtime ID order.
 func SaveTeamQuota(ctx context.Context, q *db.Queries, batch []teamquota.Binding) error {
@@ -27,17 +40,11 @@ func SaveTeamQuota(ctx context.Context, q *db.Queries, batch []teamquota.Binding
 		if err != nil || rt.WorkspaceID != b.WorkspaceID || !rt.OwnerID.Valid || rt.Provider != b.Provider || b.LoginOwnerID.Valid && rt.OwnerID != b.LoginOwnerID {
 			return ErrQuotaBinding
 		}
-		prior, err := q.GetTeamQuotaProbe(ctx, db.GetTeamQuotaProbeParams{WorkspaceID: b.WorkspaceID, RuntimeID: b.RuntimeID})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		prior, err := quotaBindingProbe(ctx, q, b, rt.OwnerID)
+		if err != nil {
 			return err
 		}
-		if prior.Generation > b.Generation {
-			return ErrQuotaBinding
-		}
 		if prior.Generation == b.Generation {
-			if prior.OwnerID != rt.OwnerID || !bytes.Equal(prior.BindingHash, b.Fingerprint[:]) {
-				return ErrQuotaBinding
-			}
 			if err := b.MergePrior(prior.Samples); err != nil {
 				return err
 			}

@@ -29,6 +29,7 @@ func loginCollector(t *testing.T, f nativeFallbackFixture) func(string, int64, s
 	testHandler.TeamQuota = reg
 	testHandler.TaskService.TeamQuota = reg
 	dbfx.Cleanup(t, "DELETE FROM inbox_item WHERE workspace_id=$1 AND title='A team subscription needs sign-in' AND body=$2", testWorkspaceID, f.primary.RuntimeID)
+	dbfx.Cleanup(t, "DELETE FROM team_quota_probe WHERE runtime_id=$1", f.primary.RuntimeID)
 	dbfx.Cleanup(t, "DELETE FROM team_runtime_login WHERE runtime_id=$1", f.primary.RuntimeID)
 	return func(worker string, generation int64, status string, at time.Time, want int) {
 		t.Helper()

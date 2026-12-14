@@ -36,6 +36,13 @@ func (s *TaskService) ObserveTeamLogin(ctx context.Context, b teamquota.Binding,
 		if err != nil || !b.ShareSummary || !b.LoginOwnerID.Valid || rt.OwnerID != b.LoginOwnerID || rt.WorkspaceID != b.WorkspaceID || rt.Provider != b.Provider {
 			return ErrLoginBinding
 		}
+		probe, err := quotaBindingProbe(ctx, q, b, rt.OwnerID)
+		if errors.Is(err, ErrQuotaBinding) {
+			return ErrLoginBinding
+		}
+		if err != nil {
+			return err
+		}
 		old, err := q.GetTeamRuntimeLogin(ctx, db.GetTeamRuntimeLoginParams{WorkspaceID: b.WorkspaceID, RuntimeID: b.RuntimeID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -44,11 +51,19 @@ func (s *TaskService) ObserveTeamLogin(ctx context.Context, b teamquota.Binding,
 			return ErrLoginBinding
 		}
 		same := sameLoginBinding(b, old)
-		if same && !at.After(old.ObservedAt.Time) {
-			return nil
-		}
 		if old.Generation == b.Generation && !same {
 			return ErrLoginBinding
+		}
+		if probe.Generation < b.Generation {
+			if err := q.SaveTeamQuotaProbe(ctx, db.SaveTeamQuotaProbeParams{
+				WorkspaceID: b.WorkspaceID, RuntimeID: b.RuntimeID, OwnerID: rt.OwnerID, Generation: b.Generation,
+				BindingHash: b.Fingerprint[:], Samples: []byte("[]"),
+			}); err != nil {
+				return err
+			}
+		}
+		if same && !at.After(old.ObservedAt.Time) {
+			return nil
 		}
 		err = q.SaveTeamRuntimeLogin(ctx, db.SaveTeamRuntimeLoginParams{
 			WorkspaceID: b.WorkspaceID, RuntimeID: b.RuntimeID, OwnerID: rt.OwnerID, Provider: b.Provider, Generation: b.Generation,
