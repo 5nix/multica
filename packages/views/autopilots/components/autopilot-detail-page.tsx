@@ -56,7 +56,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@multica/ui/components/ui/alert-dialog";
-import { isMemberStop } from "./run-status";
+import { runCancellationReason } from "./run-status";
 import { ScheduleEditor } from "./schedule-editor/schedule-editor";
 import { WebhookUrlField } from "./webhook-url-field";
 import { WebhookEventFilterSummary } from "./webhook-event-filter-section";
@@ -209,10 +209,13 @@ function RunRow({
   const wsPaths = useWorkspacePaths();
   const issueRef = useIssueRouteRef(useWorkspaceId(), run.issue_id ?? "");
   const status = (RUN_VISUAL[run.status as RunStatus] ? (run.status as RunStatus) : "issue_created");
-  const stopped = !!run.task_id && !run.issue_id && isMemberStop(status, run.reason_code);
-  const visual = stopped ? RUN_VISUAL.skipped : RUN_VISUAL[status];
+  const reason = runCancellationReason(status, run.reason_code);
+  const cancelled = run.issue_id
+    ? reason === "issue_cancelled"
+    : !!run.task_id && reason === "member_cancelled";
+  const visual = cancelled ? RUN_VISUAL.skipped : RUN_VISUAL[status];
   const StatusIcon = visual.icon;
-  const statusLabel = stopped
+  const statusLabel = cancelled
     ? tAgents(($) => $.transcript.status_cancelled)
     : t(($) => $.run_status[status]);
 
@@ -225,7 +228,7 @@ function RunRow({
         runtime_id: "",
         issue_id: "",
         status:
-          stopped ? "cancelled" :
+          cancelled ? "cancelled" :
           run.status === "running" ? "running" :
           run.status === "completed" ? "completed" :
           run.status === "failed" ? "failed" :
@@ -235,7 +238,7 @@ function RunRow({
         started_at: run.triggered_at || null,
         completed_at: run.completed_at || null,
         result: null,
-        error: stopped ? null : run.failure_reason || null,
+        error: cancelled ? null : run.failure_reason || null,
         created_at: run.created_at,
       }
     : null;
@@ -244,7 +247,7 @@ function RunRow({
     <>
       <span className="flex shrink-0" title={statusLabel}>
         <StatusIcon aria-hidden="true" className={cn("size-4", visual.color, visual.spin && "animate-spin motion-reduce:animate-none")} />
-        <span className="sr-only">{statusLabel}</span>
+        {!cancelled && <span className="sr-only">{statusLabel}</span>}
       </span>
       <span className="w-28 shrink-0 text-caption tabular-nums text-muted-foreground">
         {formatInTimeZone(run.triggered_at || run.created_at, undefined, i18n.language)}
@@ -252,12 +255,12 @@ function RunRow({
       <span
         className={cn(
           "min-w-0 flex-1 truncate",
-          !run.issue_id && !stopped && run.failure_reason ? "text-destructive" : "text-foreground",
+          !run.issue_id && !cancelled && run.failure_reason ? "text-destructive" : "text-foreground",
         )}
       >
-        {run.issue_id
-          ? t(($) => $.run.issue_linked)
-          : stopped ? statusLabel : run.failure_reason || statusLabel}
+        {cancelled
+          ? statusLabel
+          : run.issue_id ? t(($) => $.run.issue_linked) : run.failure_reason || statusLabel}
       </span>
       <span className="shrink-0 text-caption text-muted-foreground">
         {t(($) => $.run_source[run.source as "schedule" | "manual" | "webhook" | "api"]) ?? run.source}

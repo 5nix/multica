@@ -167,6 +167,8 @@ L'historique des exécutions affiche la source du déclenchement, l'heure, le st
 
 Lorsqu’un membre arrête une exécution en mode **Exécution seule**, l’indicateur de dernière exécution, l’historique et le journal indiquent **Annulée**. L’API renvoie toujours `failed` avec le code `member_cancelled`. Cette exécution compte dans le taux d’échec utilisé pour la mise en pause automatique.
 
+Si l’annulation de la tâche liée ou son passage à un statut personnalisé de la catégorie `closed` met fin à l’exécution, la vue d’ensemble, la barre latérale et l’historique indiquent **Annulée**. La ligne de l’historique ouvre la tâche et ne propose aucun bouton de journal. Le changement de statut à lui seul n’arrête pas l’agent. L’API renvoie `failed` avec le code `issue_cancelled`. Cette exécution compte dans le taux d’échec utilisé pour la mise en pause automatique.
+
 Une livraison de webhook entièrement traitée peut être rejouée depuis sa vue détaillée. Un rejeu crée une nouvelle livraison et une nouvelle exécution sans réécrire l'enregistrement d'origine ; les livraisons dont la vérification de signature a échoué ou qui sont encore en file d'attente ne peuvent pas être rejouées, et les rejeux ne participent pas à la déduplication.
 
 ## Échecs, mise en pause et suppression

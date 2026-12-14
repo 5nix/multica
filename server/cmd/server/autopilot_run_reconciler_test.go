@@ -173,8 +173,8 @@ func TestAutopilotRecoveryIssueCancellation(t *testing.T) {
 			if _, err := f.taskSvc.CompleteTask(ctx, f.taskID, []byte(`{"output":"late"}`), "", "", "", false, "", ""); err != nil {
 				t.Fatal(err)
 			}
-			if got := requireRunStatus(t, f, "failed"); got.FailureReason.String != "issue "+status {
-				t.Fatalf("lost cancellation reason: %+v", got.FailureReason)
+			if got := requireRunStatus(t, f, "failed"); got.FailureReason.String != "issue "+status || got.ReasonCode.String != "issue_cancelled" {
+				t.Fatalf("lost cancellation reason: %+v code=%q", got.FailureReason, got.ReasonCode.String)
 			}
 		})
 	}
@@ -244,7 +244,7 @@ func TestAutopilotRecoveryOutcomeOrder(t *testing.T) {
 				want = "failed"
 			}
 			before := requireRunStatus(t, f, want)
-			if tc.cancelFirst && before.FailureReason.String != "issue cancelled" {
+			if tc.cancelFirst && (before.FailureReason.String != "issue cancelled" || before.ReasonCode.String != "issue_cancelled") {
 				t.Fatal("lost cancellation")
 			}
 			f.autopilotSvc.SyncRunFromLinkedIssueTask(ctx, *task)
@@ -300,5 +300,22 @@ func TestAutopilotRecoveryCancellationDuringRetry(t *testing.T) {
 	}
 	if got := requireRunStatus(t, f, "failed"); got.FailureReason.String != "issue cancelled" || got.IssueCancellation != nil {
 		t.Fatal("failed parent or late retry displaced cancellation")
+	}
+}
+
+// A provider error may have identical text. Neither that nor a subsequent
+// change to the issue should reclassify an already failed dispatch.
+func TestAutopilotRecoveryFailureBeforeCancellation(t *testing.T) {
+	ctx := t.Context()
+	f := dispatchCreateIssueAutopilot(t, "Execution error")
+	runTaskWithBudget(t, f.queries, f.taskID, 1)
+	offline := service.NewTaskService(f.queries, testPool, nil, events.New())
+	if _, err := offline.FailTask(ctx, f.taskID, "issue cancelled", "", "", "", "agent_error", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	requireRunStatus(t, f, "issue_created")
+	setLinkedIssueStatus(t, f, "cancelled")
+	if run := requireRunStatus(t, f, "failed"); run.ReasonCode.Valid || run.FailureReason.String != "issue cancelled" {
+		t.Fatalf("misclassified dispatch: %s (%s)", run.FailureReason.String, run.ReasonCode.String)
 	}
 }

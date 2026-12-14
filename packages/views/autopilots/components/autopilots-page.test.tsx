@@ -118,11 +118,11 @@ beforeEach(() => {
 });
 
 describe("AutopilotsPage", () => {
-  it("labels the latest member stop separately from failed runs", async () => {
+  it.each(["member_cancelled", "issue_cancelled"])("distinguishes %s from failed runs", async (reason) => {
     const latest = { last_run_at: "2026-01-01T00:00:00Z", last_run_status: "failed" };
     vi.mocked(api.listAutopilots).mockResolvedValue({
       autopilots: [
-        { ...autopilot("a1", "Stopped", "active"), ...latest, last_run_reason_code: "member_cancelled" },
+        { ...autopilot("a1", "Stopped", "active"), ...latest, last_run_reason_code: reason },
         { ...autopilot("a2", "Failed job", "active"), ...latest },
       ],
       total: 2,

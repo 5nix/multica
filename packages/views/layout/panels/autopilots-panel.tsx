@@ -10,7 +10,7 @@ import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import type { Autopilot } from "@multica/core/types";
 import { useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
-import { isMemberStop } from "../../autopilots/components/run-status";
+import { runCancellationReason } from "../../autopilots/components/run-status";
 import { AUTOPILOT_TEMPLATES } from "../../autopilots/components/autopilot-templates";
 import {
   isWakeupsTab,
@@ -54,7 +54,7 @@ function AutopilotDescription({ autopilot }: { autopilot: Autopilot }) {
   const { t } = useT("autopilots");
   const { t: tAgents } = useT("agents");
   if (hasFailedRun(autopilot)) {
-    if (isMemberStop(autopilot.last_run_status, autopilot.last_run_reason_code)) {
+    if (runCancellationReason(autopilot.last_run_status, autopilot.last_run_reason_code)) {
       return <>{tAgents(($) => $.transcript.status_cancelled)}</>;
     }
     return <span className="text-destructive">{t(($) => $.run_status.failed)}</span>;

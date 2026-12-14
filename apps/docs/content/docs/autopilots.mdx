@@ -167,6 +167,8 @@ Run history shows the trigger source, time, status, the linked issue or run, and
 
 When a member stops a **Run only** execution, the latest run indicator, run history, and execution log show **Cancelled**. The API still reports `failed` with reason code `member_cancelled`, and the run counts toward the failure rate for automatic pausing.
 
+When cancelling a linked issue or moving it to a custom status in the `closed` category ends a run, the overview, sidebar, and history show **Cancelled**. The history row opens the issue and has no log button. Changing the issue status does not itself stop the agent. The API reports `failed` with reason code `issue_cancelled`, which counts toward automatic pausing.
+
 A fully processed webhook delivery can be replayed from its detail view. A replay creates a new delivery and run without rewriting the original record; deliveries that failed signature verification or are still queued can't be replayed, and replays don't participate in deduplication.
 
 ## Failures, pausing, and deletion

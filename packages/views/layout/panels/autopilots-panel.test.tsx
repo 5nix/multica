@@ -66,10 +66,10 @@ beforeEach(() => {
 });
 
 describe("AutopilotsPanel", () => {
-  it("distinguishes member stops from failures in the sidebar", async () => {
+  it.each(["member_cancelled", "issue_cancelled"])("distinguishes %s from failures in the sidebar", async (reason) => {
     vi.mocked(api.listAutopilots).mockResolvedValue({
       autopilots: [
-        { ...autopilot("a1", "Daily sync", "active"), last_run_status: "failed", last_run_reason_code: "member_cancelled" },
+        { ...autopilot("a1", "Daily sync", "active"), last_run_status: "failed", last_run_reason_code: reason },
         { ...autopilot("a2", "Weekly report", "active"), last_run_status: "failed" },
       ],
       total: 2,

@@ -1415,7 +1415,7 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 		s.captureAutopilotRunCompleted(autopilot, updatedRun)
 		s.publishRunDone(wsID, updatedRun, "completed")
 	case "cancelled":
-		s.failLinkedRun(ctx, run, "issue "+issue.Status)
+		s.failLinkedRun(ctx, run, "issue "+issue.Status, dispatch.ReasonIssueCancelled)
 	}
 }
 
@@ -1435,7 +1435,7 @@ func (s *AutopilotService) settleRecordedCancellation(ctx context.Context, run d
 		s.settleRunFromDispatchTask(ctx, run, last)
 		return
 	}
-	s.failLinkedRun(ctx, run, "issue "+record.Status)
+	s.failLinkedRun(ctx, run, "issue "+record.Status, dispatch.ReasonIssueCancelled)
 }
 
 // Pin the instructions without copying automation text into queue metadata.
@@ -1590,16 +1590,17 @@ func (s *AutopilotService) settleRunFromDispatchTask(ctx context.Context, run db
 	if task.Status != "failed" {
 		return
 	}
-	s.failLinkedRun(ctx, run, taskFailureReasonForAutopilotRun(task))
+	s.failLinkedRun(ctx, run, taskFailureReasonForAutopilotRun(task), "")
 }
 
-func (s *AutopilotService) failLinkedRun(ctx context.Context, run db.AutopilotRun, reason string) {
+func (s *AutopilotService) failLinkedRun(ctx context.Context, run db.AutopilotRun, reason string, code dispatch.ReasonCode) {
 	autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
 	if err != nil {
 		return
 	}
 
 	updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
+		ReasonCode:           pgtype.Text{String: string(code), Valid: code != ""},
 		ObservedCancellation: run.IssueCancellation != nil,
 		ID:                   run.ID,
 		FailureReason:        pgtype.Text{String: reason, Valid: reason != ""},

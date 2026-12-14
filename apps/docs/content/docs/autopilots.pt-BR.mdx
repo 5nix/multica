@@ -167,6 +167,8 @@ O histórico de execuções mostra a origem do gatilho, o horário, o status, a 
 
 Quando um membro interrompe uma execução no modo **Somente executar**, o indicador da última execução, o histórico e o log exibem **Cancelada**. A API continua retornando `failed` com o código `member_cancelled`. A execução conta como falha no cálculo da taxa usada para a pausa automática.
 
+Quando o cancelamento da tarefa vinculada ou a mudança para um status personalizado da categoria `closed` encerra a execução, a visão geral, a barra lateral e o histórico exibem **Cancelada**. A linha do histórico abre a tarefa original e não tem botão de log. A mudança de status por si só não interrompe o agente. A API retorna `failed` com o código `issue_cancelled`. A execução conta como falha no cálculo da taxa usada para a pausa automática.
+
 Uma entrega de webhook totalmente processada pode ser reproduzida (replay) a partir da tela de detalhes dela. Uma reprodução cria uma nova entrega e execução sem reescrever o registro original; entregas que falharam na verificação de assinatura ou que ainda estão na fila não podem ser reproduzidas, e reproduções não participam da deduplicação.
 
 ## Falhas, pausa e exclusão
