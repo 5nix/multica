@@ -803,7 +803,11 @@ func TestTeamProjectResumePrompt(t *testing.T) {
 		{Path: "data.txt", Content: []byte("- [ ] not a checklist")},
 	}
 	prompt := projectWorkspacePrompt(task)
-	for _, want := range []string{`Issue title at claim: "Count local changes"`, "content_truncated", "--thread <thread-id> --tail 30", `created "tasks.md"`, "checked on line 2", "open on line 3", `modified "data.txt"`, "Remaining work"} {
+	for _, want := range []string{
+		`Issue title at claim: "Count local changes"`, "with content_truncated", "--thread <thread-id> --tail 30",
+		"resolution_content_truncated", "resolution_id", "Next reply cursor", "--before-id",
+		`created "tasks.md"`, "checked on line 2", "open on line 3", `modified "data.txt"`, "Remaining work",
+	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("missing %q in %q", want, prompt)
 		}
