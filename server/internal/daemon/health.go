@@ -695,6 +695,7 @@ func (d *Daemon) serveHealth(ctx context.Context, ln net.Listener, startedAt tim
 	mux.HandleFunc("/disk-usage", d.diskUsageHandler())
 	mux.HandleFunc("/storage/clean", d.storageCleanHandler())
 	mux.HandleFunc("/repo/checkout", d.repoCheckoutHandler())
+	mux.HandleFunc("/repo/push", d.repoPushHandler)
 	mux.HandleFunc("/repo/git-credential", d.gitCredentialHandler())
 	mux.HandleFunc("/environments/start", d.environmentStartHandler())
 	mux.HandleFunc("/environments/stop", d.environmentStopHandler())

@@ -352,11 +352,12 @@ function AddResourceMenu({
         ? t(($) => $.resources.add_local_exists)
         : null;
 
-  const attachRepo = async (url: string, ref?: string, repositoryId?: number) => {
+  const attachRepo = async (url: string, ref?: string, repositoryId?: number, branchPush = false) => {
     try {
       await createResource.mutateAsync({
         resource_type: "github_repo",
         ...(repositoryId ? { personal_repository_id: repositoryId } : {}),
+        ...(repositoryId && branchPush ? { personal_branch_push: true } : {}),
         // Omit the key entirely when empty rather than sending "": an absent
         // ref is what "use the default branch" looks like on the wire.
         resource_ref: ref ? { url, ref } : { url },

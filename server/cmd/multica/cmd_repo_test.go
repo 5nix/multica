@@ -526,3 +526,26 @@ func TestRepoCheckoutSparseNotice(t *testing.T) {
 		t.Fatalf("missing kept --no-sparse notice:\n%s", keptNoSparse)
 	}
 }
+
+func TestRunRepoPush(t *testing.T) {
+	const repo = "https://github.com/sample/First"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if r.URL.Path != "/repo/push" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer mat_repo_test" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 2 || body["url"] != repo || body["workdir"] == "" {
+			t.Error("unexpected branch request")
+			http.Error(w, "bad request", 400)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"branch": "multica/test", "commit": "sample"})
+	}))
+	defer srv.Close()
+	t.Setenv("MULTICA_TOKEN", "mat_repo_test")
+	t.Setenv("MULTICA_DAEMON_PORT", strings.TrimPrefix(srv.URL, "http://127.0.0.1:"))
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var out strings.Builder
+	cmd.SetOut(&out)
+	if err := runRepoPush(cmd, []string{repo}); err != nil || !strings.Contains(out.String(), "multica/test") {
+		t.Fatalf("repo push: %v, %s", err, out.String())
+	}
+}

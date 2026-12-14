@@ -17,6 +17,7 @@ func TestTeamCheckout(t *testing.T) {
 	other := newFallbackChat(t, true)
 	projectChat := newFallbackChat(t, true)
 	board := newFallbackChat(t, true)
+	readonlyChat := newFallbackChat(t, true)
 	owner := testUserID
 	dbfx.Exec(t, `UPDATE "user" SET github_user_id=11,github_login='sample' WHERE id=$1`, owner)
 	dbfx.Cleanup(t, `UPDATE "user" SET github_user_id=NULL,github_login=NULL WHERE id=$1`, owner)
@@ -44,12 +45,16 @@ func TestTeamCheckout(t *testing.T) {
 			Repositories []string
 			Permissions  map[string]string
 		}
-		if r.Method != "POST" || r.URL.Path != "/app/installations/1/access_tokens" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Repositories) != 1 || body.Repositories[0] != "first" || body.Permissions["contents"] != "read" || body.Permissions["metadata"] != "read" || len(body.Permissions) != 2 {
-			t.Error("expected single repository read access")
+		if r.Method != "POST" || r.URL.Path != "/app/installations/1/access_tokens" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Repositories) != 1 || body.Repositories[0] != "first" || (body.Permissions["contents"] != "read" && body.Permissions["contents"] != "write") || body.Permissions["metadata"] != "read" || len(body.Permissions) != 2 {
+			t.Error("expected single repository access")
 			http.Error(w, "denied", 403)
 			return
 		}
 		w.WriteHeader(201)
+		if body.Permissions["contents"] == "write" {
+			w.Write([]byte(`{"token":"branch-only","repositories":[` + personalRepoJSON + `]}`))
+			return
+		}
 		w.Write([]byte(`{"token":"installation-only","repositories":[` + personalRepoJSON + `]}`))
 	}))
 	defer github.Close()
@@ -62,8 +67,8 @@ func TestTeamCheckout(t *testing.T) {
 	choose(0, []int{101})
 	const url = "https://github.com/sample/First"
 	project := dbfx.Project(t, "Shared")
-	attach := func(user string, status int) ProjectResourceResponse {
-		r := teamRepoRequestAs(t, user, "", "", map[string]any{"resource_type": "github_repo", "personal_repository_id": 101, "resource_ref": map[string]string{"url": url}})
+	attach := func(user string, status int, allow bool) ProjectResourceResponse {
+		r := teamRepoRequestAs(t, user, "", "", map[string]any{"resource_type": "github_repo", "personal_repository_id": 101, "personal_branch_push": allow, "resource_ref": map[string]string{"url": url}})
 		r.Method = "POST"
 		var response ProjectResourceResponse
 		result := testutil.Call(t, testHandler.CreateProjectResource, withURLParam(r, "id", project)).Want(status)
@@ -73,8 +78,8 @@ func TestTeamCheckout(t *testing.T) {
 		}
 		return response
 	}
-	attach(uuidToString(other.member.UserID), 404)
-	resource := attach(owner, 201)
+	attach(uuidToString(other.member.UserID), 404, true)
+	resource := attach(owner, 201, false)
 	run := func(f fallbackChatFixture, project string) (string, protocol.TaskCheckoutRequest) {
 		var task nativeFallbackTask
 		f.recoverPrimary(t)
@@ -100,6 +105,7 @@ func TestTeamCheckout(t *testing.T) {
 		return task.id, req
 	}
 	read := func(task string, req protocol.TaskCheckoutRequest, status int) protocol.TaskCheckoutResponse {
+		t.Helper()
 		r := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+task+"/github-checkout", req)
 		result := testutil.Call(t, testHandler.TaskGitHubCheckout, withURLParam(r, "taskId", task)).Want(status)
 		var out protocol.TaskCheckoutResponse
@@ -108,8 +114,17 @@ func TestTeamCheckout(t *testing.T) {
 		}
 		return out
 	}
+	push := func(task string, req protocol.TaskCheckoutRequest, status int) {
+		req.Push = true
+		out := read(task, req, status)
+		if status == 200 && (out.Token != "branch-only" || out.Branch != "multica/"+task) {
+			t.Fatal("missing task branch")
+		}
+	}
 	peer, peerReq := run(other, "")
 	read(peer, peerReq, 404)
+	peerReq.URL = url
+	push(peer, peerReq, 404)
 	f.member, err = testHandler.getWorkspaceMember(t.Context(), owner, testWorkspaceID)
 	if err != nil {
 		t.Fatal(err)
@@ -123,9 +138,21 @@ func TestTeamCheckout(t *testing.T) {
 	if read(dm, dmReq, 200).Token != "installation-only" {
 		t.Fatal("missing read grant")
 	}
+	push(dm, dmReq, 200)
+	stale := dmReq
+	stale.DispatchedAt = "old"
+	push(dm, stale, 404)
+	restricted, restrictedReq := run(readonlyChat, project)
+	read(restricted, restrictedReq, 200)
+	push(restricted, restrictedReq, 404)
+	dbfx.Exec(t, "DELETE FROM project_resource WHERE id=$1", resource.ID)
+	resource = attach(owner, 201, true)
+	push(restricted, restrictedReq, 404)
 	shared, projectReq := run(projectChat, project)
+	push(shared, projectReq, 200)
 	choose(1, []int{})
 	read(dm, dmReq, 404)
+	push(dm, dmReq, 404)
 	if read(shared, projectReq, 200).Token != "installation-only" {
 		t.Fatal("missing project grant")
 	}
@@ -150,7 +177,10 @@ func TestTeamCheckout(t *testing.T) {
 	if read(task.id, boardReq, 200).Token != "installation-only" {
 		t.Fatal("board read access missing")
 	}
+	push(task.id, boardReq, 200)
 	dbfx.Exec(t, "DELETE FROM project_resource WHERE id=$1", resource.ID)
+	push(task.id, boardReq, 404)
+	push(shared, projectReq, 404)
 	read(task.id, boardReq, 404)
 	read(shared, projectReq, 404)
 }

@@ -3,7 +3,9 @@
     "personal_repo": {
       "choose": "My GitHub repositories · {{account}}",
       "confirm": "Link to project",
-      "scope": "Project members can see the URL and starting branch. Their issues can check out this repository while the GitHub App has access. Your GitHub account stays private. Reading and editing locally don’t grant push access. Remove the repository from project resources to unlink it."
+      "scope": "Project members can see the URL and starting branch. Their issues can check out this repository while the GitHub App has access. Your GitHub account stays private. Remove the repository from project resources to unlink it.",
+      "branch_push": "Allow project issues to push to separate branches",
+      "branch_push_hint": "Only members with permission can request a push. The default branch stays unchanged. Uncheck to allow only checkout and local edits."
     }
   },
   "page": {

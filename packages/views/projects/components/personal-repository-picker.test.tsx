@@ -86,11 +86,21 @@ it.each([{ desktop: true }, { enabled: false }, { user: "" }])("keeps native opt
   expect(state.page).not.toHaveBeenCalled();
 });
 
-it("requires confirmation and sends only the selected URL and valid branch to the project", async () => {
+it("keeps workspace repository requests free of personal permissions", async () => {
+  await openPanel();
+  await screen.findByText("My GitHub repositories · octo");
+  fireEvent.click(screen.getByText("org/shared"));
+  await waitFor(() => expect(state.create.mock.calls).toStrictEqual([["p1", {
+    resource_type: "github_repo", resource_ref: { url: "https://github.com/org/shared" },
+  }]]));
+});
+
+it("enables separate branch pushes by default only on personal repository confirmation", async () => {
   await openPanel();
   await screen.findByText("My GitHub repositories · octo");
   expect(screen.getAllByText(/My GitHub repositories/)).toHaveLength(1);
   expect(state.page).not.toHaveBeenCalled();
+  expect(screen.queryByRole("checkbox")).toBeNull();
   await openAccount();
   await screen.findByText("octo/first");
   expect(screen.queryByText(/second|missing/)).toBeNull();
@@ -98,7 +108,9 @@ it("requires confirmation and sends only the selected URL and valid branch to th
   expect(screen.getByText(url)).toBeTruthy();
   const scope = screen.getByText(/project members.*check out.*GitHub App/i);
   expect(scope).toHaveTextContent(/remove.*project resources/i);
-  expect(scope).toHaveTextContent(/push/i);
+  const push = screen.getByRole("checkbox", { name: /push to separate branches/i });
+  expect(push).toBeChecked();
+  expect(push).toHaveAccessibleDescription(/permission.*default branch.*local edits/i);
   const branch = screen.getByLabelText("Starting branch");
   fireEvent.change(branch, { target: { value: "bad..branch" } });
   expect(screen.getByText("Link to project")).toBeDisabled();
@@ -106,7 +118,7 @@ it("requires confirmation and sends only the selected URL and valid branch to th
   expect(state.create).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Link to project"));
   await waitFor(() => expect(state.create).toHaveBeenCalledWith("p1", {
-    resource_type: "github_repo", personal_repository_id: 1, resource_ref: { url, ref: "release/next" },
+    resource_type: "github_repo", personal_repository_id: 1, personal_branch_push: true, resource_ref: { url, ref: "release/next" },
   }));
   expect(state.create).toHaveBeenCalledTimes(1);
 });
@@ -118,14 +130,20 @@ it("paginates past unusable results, cancels, and omits an empty branch even wit
   await openAccount();
   fireEvent.click(await screen.findByText("Load more"));
   fireEvent.click(await screen.findByText("octo/second"));
+  fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByText("Cancel"));
   expect(state.create).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("octo/first"));
+  const push = screen.getByRole("checkbox");
+  expect(push).toBeChecked();
+  fireEvent.click(push);
   state.create.mockRejectedValueOnce(new Error("Denied"));
   fireEvent.click(screen.getByText("Link to project"));
   await waitFor(() => expect(state.error).toHaveBeenCalledWith("Denied"));
-  expect(state.create).toHaveBeenCalledWith("p1", { resource_type: "github_repo", personal_repository_id: 1, resource_ref: { url } });
-  expect(state.create).toHaveBeenCalledTimes(1);
+  expect(push).not.toBeChecked();
+  expect(state.create.mock.calls).toStrictEqual([["p1", {
+    resource_type: "github_repo", personal_repository_id: 1, resource_ref: { url },
+  }]]);
   expect(screen.getByText(url)).toBeTruthy();
 });
 

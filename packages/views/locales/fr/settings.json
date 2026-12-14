@@ -1505,7 +1505,7 @@
   },
   "team_repos": {
     "personal_scope": "Après enregistrement, les discussions privées sur votre nœud affichent par défaut les dépôts sélectionnés. Les agents récupèrent le code au besoin. Pour que les tâches des membres du projet puissent utiliser un dépôt, liez-le dans les ressources du projet.",
-    "personal_access": "La récupération du code nécessite un accès via la GitHub App. Votre compte GitHub reste privé. Les agents peuvent lire et modifier le code en local. L’envoi vers le dépôt distant exige une autorisation distincte.",
+    "personal_access": "La récupération du code nécessite un accès via la GitHub App. Dans les discussions privées sur votre nœud, les agents peuvent modifier le code, créer des commits locaux et, à votre demande, pousser les changements vers une branche distincte. Votre compte GitHub reste privé.",
     "managed_only": "Exécutions gérées uniquement",
     "task_access": "Sélectionnez vos tâches gérées en cours pour leur donner un accès en lecture seule. La révocation ne concerne que les lectures futures.",
     "personal": "Dépôts personnels",

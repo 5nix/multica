@@ -9735,9 +9735,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	stopPrepareLease()
 	prepareComplete = true
 	cancelPrepare()
-	var personalPrompt string
+	repositoryPrompt := projectPushPrompt(originalTask)
 	if originalTask.PersonalRepositories && originalTask.ChatSessionID != "" && originalTask.ProjectID == "" {
-		personalPrompt = d.registerPersonalRepositories(ctx, originalTask)
+		repositoryPrompt = d.registerPersonalRepositories(ctx, originalTask)
 		defer d.clearTaskRepoRefs(task.WorkspaceID, task.ID)
 	}
 	if originalTask.ProjectHandoff != nil {
@@ -10147,7 +10147,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if projectCheckout != nil {
 		prompt += projectWorkspacePrompt(originalTask)
 	}
-	prompt += personalPrompt
+	prompt += repositoryPrompt
 	execOpts := agent.ExecOptions{
 		SkillInvocation:            skillInvocation,
 		EnableTaskSupplement:       taskSupplementNegotiated,
@@ -10402,7 +10402,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			}
 		}
 		freshPrompt, freshSkills := buildRuntimePrompt(task, provider, env.SkillDirectories, promptOptions...)
-		freshPrompt += personalPrompt
+		freshPrompt += repositoryPrompt
 		execOpts.SkillInvocation = freshSkills
 		execOpts.WarmPoolBriefHash = agent.HashWarmBrief(runtimeBrief)
 

@@ -1166,6 +1166,11 @@ func (c *Cache) CreateWorktreeContext(ctx context.Context, params WorktreeParams
 		if err := isolateWorktreeIdentityContext(ctx, barePath, worktreePath, params.GitIdentity); err != nil {
 			return nil, fmt.Errorf("isolate checkout Git identity: %w", err)
 		}
+		if _, selected := ctx.Value(gitHubReadKey{}).(gitHubRead); selected && params.GitIdentity == nil {
+			if err := ensureTaskCommitIdentity(ctx, worktreePath); err != nil {
+				return nil, err
+			}
+		}
 		c.applyCoAuthoredBySettingContext(ctx, worktreePath, params)
 		if err := ctx.Err(); err != nil {
 			return nil, context.Cause(ctx)

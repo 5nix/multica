@@ -92,6 +92,7 @@ func init() {
 	repoCmd.AddCommand(repoAddCmd)
 	repoCmd.AddCommand(repoRemoveCmd)
 	repoCmd.AddCommand(repoCheckoutCmd)
+	repoCmd.AddCommand(repoPushCmd)
 }
 
 type workspaceRepo struct {
@@ -608,4 +609,48 @@ func repoCheckoutRetryDelay(value string, now time.Time) time.Duration {
 		return min(max(retryAt.Sub(now), time.Duration(0)), maxDelay)
 	}
 	return defaultDelay
+}
+
+var repoPushCmd = &cobra.Command{
+	Use:   "push <url>",
+	Short: "Publish committed HEAD from a selected GitHub checkout to this task's independent branch",
+	Args:  exactArgs(1),
+	RunE:  runRepoPush,
+}
+
+func runRepoPush(cmd *cobra.Command, args []string) error {
+	port, err := strconv.ParseUint(os.Getenv("MULTICA_DAEMON_PORT"), 10, 16)
+	token := os.Getenv("MULTICA_TOKEN")
+	if err != nil || port == 0 || token == "" {
+		return fmt.Errorf("repo push requires a running daemon task")
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(map[string]string{"url": args[0], "workdir": dir})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(cmd.Context(), http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/repo/push", port), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 8192))
+	if err != nil {
+		return err
+	}
+	if res.StatusCode != 200 {
+		return fmt.Errorf("repo push: %s", strings.TrimSpace(string(data)))
+	}
+	_, err = cmd.OutOrStdout().Write(data)
+	return err
 }

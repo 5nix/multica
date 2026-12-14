@@ -7,10 +7,12 @@ type TaskCheckoutRequest struct {
 	DispatchedAt string `json:"dispatched_at"`
 	ProjectID    string `json:"project_id,omitempty"`
 	ResourceID   string `json:"resource_id,omitempty"`
+	Push         bool   `json:"push,omitempty"`
 	URL          string `json:"url,omitempty"`
 }
 
 type TaskCheckoutResponse struct {
-	URLs  []string `json:"urls,omitempty"`
-	Token string   `json:"token,omitempty"`
+	URLs   []string `json:"urls,omitempty"`
+	Branch string   `json:"branch,omitempty"`
+	Token  string   `json:"token,omitempty"`
 }

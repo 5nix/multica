@@ -3,7 +3,9 @@
     "personal_repo": {
       "choose": "Mes dépôts GitHub · {{account}}",
       "confirm": "Lier au projet",
-      "scope": "Les membres voient l’URL et la branche de départ. Leurs tâches peuvent récupérer le code tant que la GitHub App y a accès. Votre compte GitHub reste privé. La lecture et la modification en local ne permettent pas d’envoyer des changements au dépôt distant. Retirez le dépôt des ressources du projet pour le dissocier."
+      "scope": "Les membres voient l’URL et la branche de départ. Leurs tâches peuvent récupérer le code tant que la GitHub App y a accès. Votre compte GitHub reste privé. Retirez le dépôt des ressources du projet pour le dissocier.",
+      "branch_push": "Autoriser les tâches du projet à pousser vers des branches distinctes",
+      "branch_push_hint": "Seuls les membres autorisés peuvent demander un envoi. La branche par défaut reste intacte. Décochez pour limiter l’accès à la récupération du code et aux modifications locales."
     }
   },
   "page": {

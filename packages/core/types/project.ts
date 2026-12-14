@@ -272,6 +272,7 @@ export interface ProjectResource {
 
 export interface CreateProjectResourceRequest {
   personal_repository_id?: number;
+  personal_branch_push?: boolean;
   resource_type: ProjectResourceType;
   resource_ref: ProjectResourceRef;
   label?: string;

@@ -25,6 +25,7 @@ import (
 type sharedGitHubRef struct {
 	githubRepoRef
 	RepositoryID int64 `json:"shared_repository_id,omitempty"`
+	BranchPush   bool  `json:"shared_branch_push,omitempty"`
 }
 
 func (h *Handler) teamCheckoutEnabled(ctx context.Context) bool {
@@ -52,7 +53,7 @@ func (h *Handler) checkoutRegistration(ctx context.Context, workspace, user pgty
 	return denied, teamrepos.ErrDenied
 }
 
-func (h *Handler) shareSelectedRepository(r *http.Request, workspace pgtype.UUID, raw []byte, id int64) ([]byte, error) {
+func (h *Handler) shareSelectedRepository(r *http.Request, workspace pgtype.UUID, raw []byte, id int64, branchPush bool) ([]byte, error) {
 	sub, _, ok := authenticatedTeamSession(r)
 	user, err := parseStrictUUID(sub)
 	if !ok || err != nil {
@@ -77,7 +78,7 @@ func (h *Handler) shareSelectedRepository(r *http.Request, workspace pgtype.UUID
 	}
 	for _, repo := range repos {
 		if repo.ID == id && repo.ProjectURL == ref.URL {
-			return json.Marshal(sharedGitHubRef{ref, id})
+			return json.Marshal(sharedGitHubRef{ref, id, branchPush})
 		}
 	}
 	return nil, teamrepos.ErrDenied
@@ -138,7 +139,7 @@ func (h *Handler) checkoutSource(ctx context.Context, t db.AgentTaskQueue, ws pg
 	}
 	for _, row := range rows {
 		var ref sharedGitHubRef
-		if row.ResourceType == "github_repo" && uuidToString(row.ID) == req.ResourceID && json.Unmarshal(row.ResourceRef, &ref) == nil && ref.RepositoryID > 0 && ref.URL == req.URL {
+		if row.ResourceType == "github_repo" && uuidToString(row.ID) == req.ResourceID && json.Unmarshal(row.ResourceRef, &ref) == nil && ref.RepositoryID > 0 && ref.URL == req.URL && (!req.Push || ref.BranchPush) {
 			return row.CreatedBy, ref.RepositoryID, nil
 		}
 	}
@@ -159,6 +160,10 @@ func (h *Handler) TaskGitHubCheckout(w http.ResponseWriter, r *http.Request) {
 	var req protocol.TaskCheckoutRequest
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req) != nil {
 		writeError(w, 400, "invalid checkout request")
+		return
+	}
+	if req.Push && req.URL == "" {
+		writeError(w, 400, "branch push requires a repository")
 		return
 	}
 	ws, err := h.Queries.GetWorkspace(ctx, parseUUID(wsID))
@@ -205,7 +210,14 @@ func (h *Handler) TaskGitHubCheckout(w http.ResponseWriter, r *http.Request) {
 		teamRepoError(w, teamrepos.ErrUnavailable)
 		return
 	}
-	result.Token, err = requestBoundRepositoryToken(ctx, jwt, reg.InstallationID, owner, name, map[string]string{"contents": "read", "metadata": "read"}, repoID)
+	// Write access is requested by the daemon only for a separate push
+	// operation. Never upgrade a clone, fetch or discovery request.
+	access := "read"
+	if req.Push {
+		access = "write"
+		result.Branch = "multica/" + uuidToString(task.ID)
+	}
+	result.Token, err = requestBoundRepositoryToken(ctx, jwt, reg.InstallationID, owner, name, map[string]string{"contents": access, "metadata": "read"}, repoID)
 	if err != nil {
 		teamRepoError(w, teamrepos.ErrUnavailable)
 		return

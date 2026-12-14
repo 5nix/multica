@@ -3,7 +3,9 @@
     "personal_repo": {
       "choose": "Meus repositórios do GitHub · {{account}}",
       "confirm": "Vincular ao projeto",
-      "scope": "Os membros veem a URL e a branch inicial. As tarefas deles podem baixar o código enquanto o GitHub App tiver acesso. Sua conta do GitHub continua privada. Ler e editar localmente não dá permissão para enviar alterações ao repositório remoto. Remova o repositório dos recursos do projeto para desvinculá-lo."
+      "scope": "Os membros veem a URL e a branch inicial. As tarefas deles podem baixar o código enquanto o GitHub App tiver acesso. Sua conta do GitHub continua privada. Remova o repositório dos recursos do projeto para desvinculá-lo.",
+      "branch_push": "Permitir que tarefas do projeto enviem alterações para branches separadas",
+      "branch_push_hint": "Somente membros com permissão podem solicitar o envio. A branch padrão permanece intacta. Desmarque para permitir apenas o checkout e a edição local."
     }
   },
   "page": {

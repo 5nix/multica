@@ -1505,7 +1505,7 @@
   },
   "team_repos": {
     "personal_scope": "Ao salvar, os chats privados no seu nó exibem por padrão os repositórios selecionados. Os agentes baixam o código quando necessário. Para que as tarefas dos membros do projeto possam usar um repositório, vincule-o nos recursos do projeto.",
-    "personal_access": "Só é possível baixar o código se o GitHub App tiver acesso. Sua conta do GitHub continua privada. Os agentes podem ler e editar o código localmente. Enviar alterações ao repositório remoto exige uma permissão separada.",
+    "personal_access": "Só é possível baixar o código se o GitHub App tiver acesso. Nos chats privados do seu nó, os agentes podem editar o código, fazer commits locais e, a seu pedido, enviar alterações para uma branch separada. Sua conta do GitHub continua privada.",
     "managed_only": "Só execuções gerenciadas",
     "task_access": "Selecione suas tarefas gerenciadas em execução para dar acesso somente leitura. Revogar o acesso afeta apenas as próximas leituras.",
     "personal": "Repositórios pessoais",

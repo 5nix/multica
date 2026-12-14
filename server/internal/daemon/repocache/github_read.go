@@ -28,6 +28,10 @@ func applyGitHubRead(ctx context.Context, cmd *exec.Cmd, args []string) {
 	if !clone && !remote {
 		return
 	}
+	applyGitHubAuth(cmd, read.url, read.token)
+}
+
+func applyGitHubAuth(cmd *exec.Cmd, url, token string) {
 	count := 0
 	env := cmd.Env[:0]
 	for _, v := range cmd.Env {
@@ -47,8 +51,8 @@ func applyGitHubRead(ctx context.Context, cmd *exec.Cmd, args []string) {
 	}
 	add("credential.helper", "")
 	add("http.followRedirects", "false")
-	key := "http." + read.url + ".extraHeader"
+	key := "http." + url + ".extraHeader"
 	add(key, "")
-	add(key, "Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+read.token)))
+	add(key, "Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
 	cmd.Env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(count))
 }

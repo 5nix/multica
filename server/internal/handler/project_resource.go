@@ -56,6 +56,7 @@ func projectResourceToResponse(r db.ProjectResource) ProjectResourceResponse {
 
 // CreateProjectResourceRequest is the body for POST /api/projects/{id}/resources.
 type CreateProjectResourceRequest struct {
+	PersonalBranchPush   bool            `json:"personal_branch_push"`
 	PersonalRepositoryID *int64          `json:"personal_repository_id"`
 	ResourceType         string          `json:"resource_type"`
 	ResourceRef          json.RawMessage `json:"resource_ref"`
@@ -548,7 +549,7 @@ func (h *Handler) CreateProjectResource(w http.ResponseWriter, r *http.Request) 
 			writeError(w, 400, "invalid personal repository")
 			return
 		}
-		normalizedRef, err = h.shareSelectedRepository(r, project.WorkspaceID, normalizedRef, *req.PersonalRepositoryID)
+		normalizedRef, err = h.shareSelectedRepository(r, project.WorkspaceID, normalizedRef, *req.PersonalRepositoryID, req.PersonalBranchPush)
 		if err != nil {
 			teamRepoError(w, err)
 			return
@@ -682,7 +683,7 @@ func (h *Handler) UpdateProjectResource(w http.ResponseWriter, r *http.Request) 
 					writeError(w, 400, "remove the shared repository before linking a different one")
 					return
 				}
-				nextRef, _ = json.Marshal(sharedGitHubRef{next, old.RepositoryID})
+				nextRef, _ = json.Marshal(sharedGitHubRef{next, old.RepositoryID, old.BranchPush})
 			}
 		}
 	}
