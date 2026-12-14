@@ -196,7 +196,13 @@ func (s *TaskService) ResolveTeamFallback(ctx context.Context, q *db.Queries, t 
 // CanQueueOffline allows a waitable primary to enter ordered scheduling.
 // Permission or provider failures must still be rejected at admission.
 func (s *TaskService) CanQueueOffline(ctx context.Context, a db.Agent, verdict AgentVerdict) bool {
-	if s == nil || verdict.Availability != AgentWaitable || !s.fallbackEnabled(ctx) {
+	return verdict.Availability == AgentWaitable && s.UsesTeamFallback(ctx, a)
+}
+
+// UsesTeamFallback reports whether new work for this agent will enter the
+// ordered scheduler. A stale primary binding keeps native dispatch semantics.
+func (s *TaskService) UsesTeamFallback(ctx context.Context, a db.Agent) bool {
+	if s == nil || !s.fallbackEnabled(ctx) {
 		return false
 	}
 	_, rows, err := fallbackConfig(ctx, s.Queries, a)

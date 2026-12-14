@@ -1572,6 +1572,7 @@ type commentAgentTrigger struct {
 }
 
 type commentTriggerComputeOptions struct {
+	ExplicitSteer           bool
 	ThreadCommentID         pgtype.UUID
 	ExcludeTriggerCommentID pgtype.UUID
 	// AuthoringTaskID is the server-trusted task that wrote an agent comment.
@@ -2138,6 +2139,7 @@ func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, co
 		AuthoringTaskID:         comment.SourceTaskID,
 		OriginatorUserID:        originatorUserID,
 		handoffPlan:             handoffPlan,
+		ExplicitSteer:           !steer.empty(),
 	})
 	triggers = filterSuppressedCommentAgentTriggers(triggers, suppressAgentIDs)
 	h.noteBlockedRuntimeTargets(ctx, issue, targets)
@@ -2937,6 +2939,13 @@ func (h *Handler) computeCommentAgentTriggers(ctx context.Context, issue db.Issu
 	}
 
 	if trigger, ok := h.routeAssigneeFallback(ctx, issue, actorType, actorID, opts); ok {
+		// On a shared project board a plain top-level comment is discussion.
+		// Starting a new run here can race a pending retry under another
+		// member's identity. Mentions, replies and steering keep their routes.
+		if parentComment == nil && !opts.ExplicitSteer && !strings.Contains(content, "](slash://skill/") &&
+			issue.ProjectID.Valid && trigger.Squad == nil && h.TaskService.UsesTeamFallback(ctx, trigger.Agent) {
+			return nil, nil
+		}
 		return []commentAgentTrigger{trigger}, nil
 	}
 	return nil, nil
