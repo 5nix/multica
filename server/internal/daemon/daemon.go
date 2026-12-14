@@ -10054,9 +10054,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if provider == "opencode" || provider == "codearts" {
 		idleWatchdogTimeout = d.cfg.OpenCodeIdleWatchdog
 	}
-	if projectCheckout != "" && len(originalTask.ProjectHandoff.Files) > 0 {
-		prompt += fmt.Sprintf("\n\nThe project checkout is ready in %q at %s. Review git diff and continue the original task. Preserve the %d pending file edits. No prior tool calls were reported.", filepath.Base(projectCheckout), originalTask.ProjectHandoff.Checkout.Ref, len(originalTask.ProjectHandoff.Files))
-	}
+	prompt += projectResumePrompt(projectCheckout, originalTask)
 	execOpts := agent.ExecOptions{
 		SkillInvocation:            skillInvocation,
 		EnableTaskSupplement:       taskSupplementNegotiated,

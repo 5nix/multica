@@ -46,7 +46,13 @@ func linkBoardRepository(t *testing.T, project string) string {
 		boardGit(t, dir, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-m", text)
 		return boardGit(t, dir, "rev-parse", "HEAD")
 	}
+	// A repository-local dependency must come from the pinned tree on every worker.
+	if err := os.WriteFile(filepath.Join(dir, "format.awk"), []byte(`{printf "%s\\n",$0}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	boardGit(t, dir, "add", "format.awk")
 	base := commit("shared base")
+	boardGit(t, dir, "rm", "format.awk")
 	commit("different default")
 	bare := filepath.Join(t.TempDir(), "board.git")
 	boardGit(t, dir, "clone", "--bare", dir, bare)
