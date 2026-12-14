@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/teamfiles"
 	"github.com/multica-ai/multica/server/internal/teammanaged"
 	dbfx "github.com/multica-ai/multica/server/internal/testutil"
@@ -119,24 +121,27 @@ func (f *privateRouteFixture) personalTask(caller string) string {
 	if err := h.ConfigurePersonalRuns(identity); err != nil {
 		t.Fatal(err)
 	}
+	prove := func(_ context.Context, claim teammanaged.Claim, challenge [32]byte) ([]byte, error) {
+		return teammanaged.SignChallenge(secret, "probe", claim, challenge)
+	}
 	for c := range claims {
-		challenge, err := identity.Challenge(c)
-		if err != nil {
-			t.Fatal(err)
+		ctx, cancel := context.WithCancel(t.Context())
+		ready := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- h.ControlPersonalRun(ctx, c, 0, prove, func(ctx context.Context, _ *handler.PersonalSession) error {
+				close(ready)
+				<-ctx.Done()
+				return ctx.Err()
+			})
+		}()
+		select {
+		case <-ready:
+			t.Cleanup(func() { cancel(); <-done })
+		case err := <-done:
+			cancel()
+			t.Fatalf("controller admission failed: %v", err)
 		}
-		sig, err := teammanaged.SignChallenge(secret, "probe", c, challenge)
-		if err != nil {
-			t.Fatal(err)
-		}
-		permit, err := identity.Verify(c, challenge, sig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		run, err := h.OpenPersonalRun(t.Context(), c, permit)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(run.Close)
 	}
 	return f.ids["personal:"+caller]
 }
