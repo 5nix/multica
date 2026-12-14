@@ -225,7 +225,11 @@ func writeProjectFile(root *os.Root, edit protocol.ProjectEdit, create bool) err
 // RestoreProjectWork checks every path and base before writing. Reapplying
 // the exact same edit succeeds. A local change always wins over a retry.
 func RestoreProjectWork(ctx context.Context, bare, dir string, h *protocol.ProjectHandoff) error {
-	if !h.Valid() {
+	return restoreProjectWork(ctx, bare, dir, h, false)
+}
+
+func restoreProjectWork(ctx context.Context, bare, dir string, h *protocol.ProjectHandoff, checkOnly bool) error {
+	if !h.Valid() || len(h.Checkout.Repositories) != 0 {
 		return errProjectHandoff
 	}
 	root, err := openProjectCheckout(ctx, bare, dir, h.Checkout)
@@ -250,6 +254,9 @@ func RestoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 			return errProjectHandoff
 		}
 		pending = append(pending, edit)
+	}
+	if checkOnly {
+		return nil
 	}
 	for _, edit := range pending {
 		if err := ctx.Err(); err != nil {

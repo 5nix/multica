@@ -29,10 +29,19 @@ func RestoreProjectWorkspace(ctx context.Context, trees []ProjectTree, work *pro
 	for i, repo := range work.Checkout.Members() {
 		part := work.ForRepository(repo)
 		tree := trees[i]
-		if err := RestoreProjectWork(ctx, tree.Bare, tree.Dir, &part); err != nil {
-			return nil, err
+		// Validate the entire set before changing any tree. Recheck each
+		// destination immediately before writing so a late conflict wins.
+		if len(trees) > 1 {
+			if err := restoreProjectWork(ctx, tree.Bare, tree.Dir, &part, true); err != nil {
+				return nil, err
+			}
 		}
 		w.editors = append(w.editors, NewProjectEditor(tree.Bare, tree.Dir, &part, allowCreate))
+	}
+	for _, e := range w.editors {
+		if err := RestoreProjectWork(ctx, e.bare, e.dir, &e.expected); err != nil {
+			return nil, err
+		}
 	}
 	return w, nil
 }

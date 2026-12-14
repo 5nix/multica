@@ -565,3 +565,96 @@ func TestTeamProjectSparseCheckout(t *testing.T) {
 		t.Fatal("accepted a full checkout for sparse work")
 	}
 }
+
+func TestTeamProjectMultiWorkspace(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	ctx := t.Context()
+	cache := repocache.New(t.TempDir(), slog.Default())
+	project := protocol.ProjectCheckout{ProjectID: "project"}
+	var repos []repocache.RepoInfo
+	for _, name := range []string{"app", "site"} {
+		src := createNamedDaemonTestRepo(t, name)
+		repo := filepath.Join(filepath.Dir(src), name)
+		if err := os.Rename(src, repo); err != nil {
+			t.Fatal(err)
+		}
+		ref := runDaemonTestGit(t, "-C", repo, "rev-parse", "HEAD")
+		project.Repositories = append(project.Repositories, protocol.ProjectCheckout{ProjectID: "project", ResourceID: name, URL: repo, Ref: ref})
+		repos = append(repos, repocache.RepoInfo{URL: repo})
+	}
+	if err := cache.SyncContext(ctx, "ws", repos); err != nil {
+		t.Fatal(err)
+	}
+	checkout := func() []repocache.ProjectTree {
+		t.Helper()
+		dir := t.TempDir()
+		var trees []repocache.ProjectTree
+		for _, repo := range project.Repositories {
+			result, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{WorkspaceID: "ws", RepoURL: repo.URL, Ref: repo.Ref, WorkDir: dir, TaskID: filepath.Base(dir), AgentName: "test", IsolatedGitMetadata: true, IsolateDependencies: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			trees = append(trees, repocache.ProjectTree{Bare: cache.Lookup("ws", repo.URL), Dir: result.Path})
+		}
+		return trees
+	}
+	identity := func(tree repocache.ProjectTree) string { return filepath.Join(tree.Dir, "identity.txt") }
+	check := func(tree repocache.ProjectTree, want string) {
+		t.Helper()
+		if data, err := os.ReadFile(identity(tree)); err != nil || string(data) != want {
+			t.Fatalf("unexpected identity, want %q: %v", want, err)
+		}
+	}
+	src := checkout()
+	ws, err := repocache.RestoreProjectWorkspace(ctx, src, &protocol.ProjectHandoff{Checkout: project}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	large := []byte(strings.Repeat("a", protocol.MaxProjectEditBytes/2))
+	if err := ws.Write(ctx, identity(src[0]), large); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Write(ctx, identity(src[1]), large); err == nil {
+		t.Fatal("exceeded total handoff size")
+	}
+	check(src[1], "site")
+	for i, name := range []string{"app edited", "site edited"} {
+		if err := ws.Write(ctx, identity(src[i]), []byte(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work, err := ws.Finish(ctx)
+	if err != nil || !work.Valid() || len(work.Files) != 2 {
+		t.Fatal("missing both edits")
+	}
+	if ws.Write(ctx, identity(src[0]), []byte("late")) == nil {
+		t.Fatal("accepted late write")
+	}
+	dst := checkout()
+	if err := os.WriteFile(identity(dst[1]), []byte("conflict"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repocache.RestoreProjectWorkspace(ctx, dst, work, true); err == nil {
+		t.Fatal("accepted conflict")
+	}
+	check(dst[1], "conflict")
+	check(dst[0], "app")
+	if err := os.WriteFile(identity(dst[1]), []byte("site"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		ws, err = repocache.RestoreProjectWorkspace(ctx, dst, work, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(dst[0], "app edited")
+		check(dst[1], "site edited")
+	}
+	if err := os.WriteFile(identity(dst[1]), []byte("unobserved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := ws.Finish(ctx); err == nil || out != nil {
+		t.Fatal("partially released work with unobserved changes")
+	}
+}
