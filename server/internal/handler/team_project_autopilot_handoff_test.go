@@ -138,7 +138,7 @@ func TestTeamProjectRunHandoff(t *testing.T) {
 }
 
 func TestTeamProjectRunDispatch(t *testing.T) {
-	for _, scenario := range []string{"assigned", "target failed", "transferred twice", "delivered before completion", "stopped retry"} {
+	for _, scenario := range []string{"assigned", "target failed", "transferred twice", "delivered before completion", "stopped retry", "concurrent delivery", "concurrent failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			f := newFallbackChat(t, true)
@@ -220,9 +220,12 @@ func TestTeamProjectRunDispatch(t *testing.T) {
 				t.Fatal("missing reassigned task or wrong attribution")
 			}
 			startGenerationTask(t, nativeFallbackTask{issue: first.issue, id: current}, got.RuntimeID, *got.DispatchedAt)
-			if scenario == "target failed" {
+			if scenario == "target failed" || scenario == "concurrent failure" {
 				if _, err := testHandler.TaskService.FailTask(ctx, parseUUID(current), "review failed", "", "", "", "agent_error", false, "", ""); err != nil {
 					t.Fatal(err)
+				}
+				if scenario == "concurrent failure" {
+					syncConcurrentRunCallbacks(t, current)
 				}
 				syncTask(current)
 				check("failed")
@@ -234,6 +237,9 @@ func TestTeamProjectRunDispatch(t *testing.T) {
 			}
 			if _, err := testHandler.TaskService.CompleteTask(ctx, parseUUID(current), completeResult(t, "reviewed"), "", "", "", false, "", ""); err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "concurrent delivery" {
+				syncConcurrentRunCallbacks(t, current)
 			}
 			syncTask(current)
 			check("completed")
@@ -254,6 +260,24 @@ func syncConcurrentRunCallbacks(t *testing.T, id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runID := task.AutopilotRunID
+	settle := func() { svc.SyncRunFromTask(ctx, task) }
+	callbacks := []func(){settle, settle}
+	if task.IssueID.Valid {
+		// A delivery event and the task event can race after reassignment.
+		run, err := svc.Queries.GetAutopilotRunByIssue(ctx, task.IssueID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID = run.ID
+		dbfx.Exec(t, "UPDATE issue SET status='in_review' WHERE id=$1", task.IssueID)
+		issue, err := svc.Queries.GetIssue(ctx, task.IssueID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		callbacks[0] = func() { svc.SyncRunFromLinkedIssueTask(ctx, task) }
+		callbacks[1] = func() { svc.SyncRunFromIssue(ctx, issue) }
+	}
 	tx, err := testPool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -262,11 +286,11 @@ func syncConcurrentRunCallbacks(t *testing.T, id string) {
 	defer workers.Wait()
 	defer tx.Rollback(ctx)
 	var holder int
-	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid() FROM autopilot_run WHERE id=$1 AND status='running' FOR UPDATE", task.AutopilotRunID).Scan(&holder); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid() FROM autopilot_run WHERE id=$1 AND status IN ('running','issue_created') FOR UPDATE", runID).Scan(&holder); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		workers.Go(func() { svc.SyncRunFromTask(ctx, task) })
+	for _, callback := range callbacks {
+		workers.Go(callback)
 		holder = waitForWaiterPIDBlockedBy(t, holder, 5*time.Second)
 	}
 	if err := tx.Commit(ctx); err != nil {

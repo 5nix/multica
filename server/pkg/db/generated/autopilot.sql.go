@@ -2645,8 +2645,9 @@ WITH updated_run AS (
             ELSE ar.reason_code
         END
     WHERE ar.id = $5
-      -- Concurrent listeners can both read a running attempt before one
-      -- commits. Only the winning listener may settle and publish it.
+      -- Issue delivery and task listeners can both observe an active run.
+      -- Recheck under the row lock so only the winner can publish a result.
+      AND ar.status IN ('pending', 'issue_created', 'running')
       AND ($6::uuid IS NULL
            OR (ar.status = 'running' AND ar.task_id = $6::uuid))
     RETURNING ar.id, ar.autopilot_id, ar.trigger_id, ar.source, ar.status, ar.issue_id, ar.task_id, ar.triggered_at, ar.completed_at, ar.failure_reason, ar.trigger_payload, ar.result, ar.created_at, ar.squad_id, ar.planned_at, ar.webhook_delivery_id, ar.quota_reservation_id, ar.reason_code, ar.idempotency_key

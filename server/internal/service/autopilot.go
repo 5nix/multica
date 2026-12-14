@@ -1396,6 +1396,9 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 		updatedRun, err := s.completeAutopilotRun(ctx, autopilotRunCompletion{
 			ID: run.ID,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
 		if err != nil {
 			slog.Warn("failed to complete autopilot run", "run_id", util.UUIDToString(run.ID), "error", err)
 			return
@@ -1408,6 +1411,9 @@ func (s *AutopilotService) SyncRunFromIssue(ctx context.Context, issue db.Issue)
 			ID:            run.ID,
 			FailureReason: pgtype.Text{String: reason, Valid: true},
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
 		if err != nil {
 			slog.Warn("failed to fail autopilot run", "run_id", util.UUIDToString(run.ID), "error", err)
 			return
@@ -1463,7 +1469,7 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 			ID:             run.ID,
 			Result:         task.Result,
 		})
-		if expectedTaskID.Valid && errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return
 		}
 		if err != nil {
@@ -1484,7 +1490,7 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 			ReasonCode:     code,
 			FailureReason:  pgtype.Text{String: reason, Valid: reason != ""},
 		})
-		if expectedTaskID.Valid && errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return
 		}
 		if err != nil {
@@ -1575,6 +1581,9 @@ func (s *AutopilotService) settleRunFromDispatchTask(ctx context.Context, run db
 		ID:            run.ID,
 		FailureReason: pgtype.Text{String: reason, Valid: reason != ""},
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
 	if err != nil {
 		slog.Warn("failed to fail autopilot run from linked issue task",
 			"run_id", util.UUIDToString(run.ID),
@@ -1599,6 +1608,9 @@ func (s *AutopilotService) completeRunFromLinkedIssueTask(ctx context.Context, r
 	updatedRun, err := s.completeAutopilotRun(ctx, autopilotRunCompletion{
 		ID: run.ID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
 	if err != nil {
 		slog.Warn("failed to complete autopilot run from linked issue task",
 			"run_id", util.UUIDToString(run.ID),
