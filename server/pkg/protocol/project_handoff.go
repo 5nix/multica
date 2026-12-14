@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 )
 
+const DaemonCapabilityProjectMultiV1 = "project-multi-v1"
 const DaemonCapabilityProjectHandoffV2 = "project-handoff-v2"
 const DaemonCapabilityProjectCreateV1 = "project-create-v1"
 const DaemonCapabilityProjectSparseV1 = "project-sparse-v1"
@@ -26,6 +27,9 @@ type ProjectCheckout struct {
 	Ref         string   `json:"ref"`
 	Commit      string   `json:"commit,omitempty"`
 	SparsePaths []string `json:"sparse_paths,omitempty"`
+	// A multi-repository grant has only ProjectID and these flat, ordered
+	// members. Single-repository messages retain their original wire format.
+	Repositories []ProjectCheckout `json:"repositories,omitempty"`
 }
 
 func projectCommit(ref string) bool {
@@ -43,7 +47,45 @@ func (p ProjectCheckout) Base() string {
 	return p.Ref
 }
 
+func (p ProjectCheckout) Members() []ProjectCheckout {
+	if len(p.Repositories) == 0 {
+		return []ProjectCheckout{p}
+	}
+	return p.Repositories
+}
+
+func (p ProjectCheckout) Sparse() bool {
+	return slices.ContainsFunc(p.Members(), func(r ProjectCheckout) bool { return len(r.SparsePaths) > 0 })
+}
+
+func (p ProjectCheckout) NeedsBranch() bool {
+	return slices.ContainsFunc(p.Members(), func(r ProjectCheckout) bool { return !projectCommit(r.Ref) })
+}
+
 func (p ProjectCheckout) Grant() bool {
+	if len(p.Repositories) == 0 {
+		return p.validRepo()
+	}
+	if len(p.Repositories) < 2 || p.ResourceID != "" || p.URL != "" || p.Ref != "" || p.Commit != "" || len(p.SparsePaths) > 0 {
+		return false
+	}
+	dirs := map[string]bool{}
+	previous := ""
+	for _, r := range p.Repositories {
+		if len(r.Repositories) > 0 || r.ProjectID != p.ProjectID || r.ResourceID <= previous || !r.validRepo() {
+			return false
+		}
+		dir := strings.ToLower(ProjectRepoDirectory(r.URL))
+		if dirs[dir] || strings.HasPrefix(dir, ".") || strings.ContainsAny(dir, "\\/") {
+			return false
+		}
+		dirs[dir] = true
+		previous = r.ResourceID
+	}
+	return true
+}
+
+func (p ProjectCheckout) validRepo() bool {
 	if p.ProjectID == "" || p.ResourceID == "" || p.URL == "" {
 		return false
 	}
@@ -63,21 +105,27 @@ func (p ProjectCheckout) Grant() bool {
 }
 
 func (p ProjectCheckout) Pinned() bool {
-	return p.Grant() && projectCommit(p.Base())
+	return p.Grant() && !slices.ContainsFunc(p.Members(), func(r ProjectCheckout) bool { return !projectCommit(r.Base()) })
 }
 
 // A fresh grant may acquire a commit once. Retries must keep that commit.
 func (p ProjectCheckout) Accepts(bound ProjectCheckout) bool {
-	if !bound.Pinned() {
+	if !p.Grant() || !bound.Pinned() {
 		return false
 	}
-	if p.Commit == "" {
-		bound.Commit = ""
-	}
-	return p.Equal(bound)
+	return slices.EqualFunc(p.Members(), bound.Members(), func(a, b ProjectCheckout) bool {
+		if a.Commit == "" {
+			b.Commit = ""
+		}
+		return a.sameRepo(b)
+	})
 }
 
 func (p ProjectCheckout) Equal(other ProjectCheckout) bool {
+	return p.sameRepo(other) && slices.EqualFunc(p.Repositories, other.Repositories, ProjectCheckout.sameRepo)
+}
+
+func (p ProjectCheckout) sameRepo(other ProjectCheckout) bool {
 	return p.ProjectID == other.ProjectID && p.ResourceID == other.ResourceID && p.URL == other.URL &&
 		p.Ref == other.Ref && p.Commit == other.Commit && slices.Equal(p.SparsePaths, other.SparsePaths)
 }
@@ -104,10 +152,11 @@ type ProjectHandoff struct {
 	Files    []ProjectEdit   `json:"files,omitempty"`
 }
 type ProjectEdit struct {
-	Path     string `json:"path"`
-	BaseBlob string `json:"base_blob"`
-	Created  bool   `json:"created,omitempty"`
-	Content  []byte `json:"content"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Path       string `json:"path"`
+	BaseBlob   string `json:"base_blob"`
+	Created    bool   `json:"created,omitempty"`
+	Content    []byte `json:"content"`
 }
 
 // ErrProjectFileAbsent means a permitted draft path was absent both from
@@ -164,16 +213,43 @@ func (h *ProjectHandoff) Valid() bool {
 	if h == nil || !h.Checkout.Pinned() || len(h.Files) > 64 {
 		return false
 	}
-	seen := map[string]bool{}
+	repos := map[string]ProjectCheckout{}
+	if len(h.Checkout.Repositories) == 0 {
+		repos[""] = h.Checkout
+	} else {
+		for _, repo := range h.Checkout.Repositories {
+			repos[repo.ResourceID] = repo
+		}
+	}
+	type location struct{ resource, path string }
+	seen := map[location]bool{}
 	remaining := MaxProjectEditBytes
 	for _, edit := range h.Files {
+		repo, ok := repos[edit.ResourceID]
+		key := location{edit.ResourceID, edit.Path}
 		remaining -= len(edit.Path) + len(edit.Content)
-		if remaining < 0 || seen[edit.Path] || !edit.validText() || !edit.editable() || !h.Checkout.IncludesFile(edit.Path) {
+		if !ok || remaining < 0 || seen[key] || !edit.validText() || !edit.editable() || !repo.IncludesFile(edit.Path) {
 			return false
 		}
-		seen[edit.Path] = true
+		seen[key] = true
 	}
 	return true
+}
+
+// ForRepository removes the wire-level resource identifier before handing
+// files to the editor for just this checkout.
+func (h *ProjectHandoff) ForRepository(repo ProjectCheckout) ProjectHandoff {
+	if len(h.Checkout.Repositories) == 0 {
+		return *h
+	}
+	part := ProjectHandoff{Checkout: repo}
+	for _, edit := range h.Files {
+		if edit.ResourceID == repo.ResourceID {
+			edit.ResourceID = ""
+			part.Files = append(part.Files, edit)
+		}
+	}
+	return part
 }
 
 // Digest binds the writer receipt to the exact ordered edits and resource.
@@ -187,4 +263,27 @@ func (h *ProjectHandoff) Digest() string {
 	}
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
+}
+
+// ProjectRepoDirectory extracts a short directory name from a git remote URL.
+// e.g. "https://github.com/org/my-repo.git" → "my-repo"
+func ProjectRepoDirectory(url string) string {
+	url = strings.TrimRight(url, "/")
+	url = strings.TrimSuffix(url, ".git")
+
+	if i := strings.LastIndex(url, "/"); i >= 0 {
+		url = url[i+1:]
+	}
+	if i := strings.LastIndex(url, ":"); i >= 0 {
+		url = url[i+1:]
+		if j := strings.LastIndex(url, "/"); j >= 0 {
+			url = url[j+1:]
+		}
+	}
+
+	name := strings.TrimSpace(url)
+	if name == "" {
+		return "repo"
+	}
+	return name
 }

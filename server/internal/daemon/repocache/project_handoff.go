@@ -327,6 +327,9 @@ func (e *ProjectEditor) Read(ctx context.Context, path string) ([]byte, error) {
 }
 
 func (e *ProjectEditor) Write(ctx context.Context, path string, content []byte) error {
+	return e.write(ctx, path, content, nil)
+}
+func (e *ProjectEditor) write(ctx context.Context, path string, content []byte, accept func(protocol.ProjectHandoff) bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if len(content) > protocol.MaxProjectEditBytes {
@@ -351,7 +354,7 @@ func (e *ProjectEditor) Write(ctx context.Context, path string, content []byte) 
 		next.Files = append(next.Files, old)
 	}
 	slices.SortFunc(next.Files, func(a, b protocol.ProjectEdit) int { return strings.Compare(a.Path, b.Path) })
-	if !next.Valid() {
+	if !next.Valid() || (accept != nil && !accept(next)) {
 		return errProjectHandoff
 	}
 	if err := writeProjectFile(root, old, create); err != nil {

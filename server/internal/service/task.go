@@ -4991,6 +4991,7 @@ type TaskStartCapabilities struct {
 	// may carry the previously authorized edits.
 	ProjectWork    *protocol.ProjectHandoff
 	ProjectSparse  bool
+	ProjectMulti   bool
 	Supplement     bool
 	ProcessCleanup bool
 }
@@ -5069,7 +5070,7 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 			if err := json.Unmarshal(route.ProjectHandoff, &work); err != nil {
 				return nil, err
 			}
-			if len(work.Checkout.SparsePaths) > 0 && !capabilities[0].ProjectSparse {
+			if (work.Checkout.Sparse() && !capabilities[0].ProjectSparse) || (len(work.Checkout.Repositories) > 0 && !capabilities[0].ProjectMulti) {
 				return nil, errFallbackDenied
 			}
 			*capabilities[0].ProjectWork = work

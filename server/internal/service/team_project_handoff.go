@@ -30,16 +30,27 @@ func validateProjectCheckout(ctx context.Context, q *db.Queries, t db.AgentTaskQ
 	if err != nil {
 		return err
 	}
-	if len(resources) != 1 || resources[0].ResourceType != "github_repo" || expected.ResourceID != util.UUIDToString(resources[0].ID) {
+	members := expected.Members()
+	if len(resources) != len(members) {
 		return errFallbackDenied
 	}
-	var ref struct {
-		URL    string   `json:"url"`
-		Ref    string   `json:"ref"`
-		Sparse []string `json:"sparse_paths"`
+	byID := make(map[string]protocol.ProjectCheckout, len(members))
+	for _, repo := range members {
+		byID[repo.ResourceID] = repo
 	}
-	if json.Unmarshal(resources[0].ResourceRef, &ref) != nil || ref.URL != expected.URL || ref.Ref != expected.Ref || !util.SparsePathsEqual(ref.Sparse, expected.SparsePaths) {
-		return errFallbackDenied
+	for _, resource := range resources {
+		repo, ok := byID[util.UUIDToString(resource.ID)]
+		if !ok || resource.ResourceType != "github_repo" {
+			return errFallbackDenied
+		}
+		var ref struct {
+			URL    string   `json:"url"`
+			Ref    string   `json:"ref"`
+			Sparse []string `json:"sparse_paths"`
+		}
+		if json.Unmarshal(resource.ResourceRef, &ref) != nil || ref.URL != repo.URL || ref.Ref != repo.Ref || !util.SparsePathsEqual(ref.Sparse, repo.SparsePaths) {
+			return errFallbackDenied
+		}
 	}
 	return nil
 }

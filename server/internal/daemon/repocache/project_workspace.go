@@ -1,0 +1,105 @@
+package repocache
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+
+	"github.com/multica-ai/multica/server/pkg/protocol"
+)
+
+// A workspace owns its editors. Writes in different repositories share
+// the same transfer budget and are released together or not at all.
+type ProjectWorkspace struct {
+	mu       sync.Mutex
+	checkout protocol.ProjectCheckout
+	editors  []*ProjectEditor
+	closed   bool
+}
+
+type ProjectTree struct {
+	Bare, Dir string
+}
+
+func RestoreProjectWorkspace(ctx context.Context, trees []ProjectTree, work *protocol.ProjectHandoff, allowCreate bool) (*ProjectWorkspace, error) {
+	if !work.Valid() || len(trees) != len(work.Checkout.Members()) {
+		return nil, errProjectHandoff
+	}
+	w := &ProjectWorkspace{checkout: work.Checkout}
+	for i, repo := range work.Checkout.Members() {
+		part := work.ForRepository(repo)
+		tree := trees[i]
+		if err := RestoreProjectWork(ctx, tree.Bare, tree.Dir, &part); err != nil {
+			return nil, err
+		}
+		w.editors = append(w.editors, NewProjectEditor(tree.Bare, tree.Dir, &part, allowCreate))
+	}
+	return w, nil
+}
+
+func (w *ProjectWorkspace) editor(name string) *ProjectEditor {
+	if !w.closed && filepath.IsAbs(name) {
+		for _, e := range w.editors {
+			rel, err := filepath.Rel(e.dir, name)
+			if err == nil && filepath.IsLocal(rel) {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+func (w *ProjectWorkspace) Read(ctx context.Context, name string) ([]byte, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if e := w.editor(name); e != nil {
+		return e.Read(ctx, name)
+	}
+	return nil, errProjectHandoff
+}
+
+func (w *ProjectWorkspace) Write(ctx context.Context, name string, data []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	e := w.editor(name)
+	if e == nil {
+		return errProjectHandoff
+	}
+	return e.write(ctx, name, data, func(next protocol.ProjectHandoff) bool { return w.snapshot(e, next).Valid() })
+}
+
+func (w *ProjectWorkspace) snapshot(changing *ProjectEditor, next protocol.ProjectHandoff) *protocol.ProjectHandoff {
+	out := &protocol.ProjectHandoff{Checkout: w.checkout}
+	for _, e := range w.editors {
+		part := e.expected
+		if e == changing {
+			part = next
+		}
+		for _, edit := range part.Files {
+			if len(w.checkout.Repositories) > 0 {
+				edit.ResourceID = part.Checkout.ResourceID
+			}
+			out.Files = append(out.Files, edit)
+		}
+	}
+	return out
+}
+
+func (w *ProjectWorkspace) Finish(ctx context.Context) (*protocol.ProjectHandoff, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil, errProjectHandoff
+	}
+	w.closed = true
+	for _, e := range w.editors {
+		if _, err := e.Finish(ctx); err != nil {
+			return nil, err
+		}
+	}
+	out := w.snapshot(nil, protocol.ProjectHandoff{})
+	if !out.Valid() {
+		return nil, errProjectHandoff
+	}
+	return out, nil
+}

@@ -2,63 +2,117 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
-func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *execenv.Environment, reused bool) (string, error) {
+func matchesProjectResources(task Task, grant protocol.ProjectCheckout) bool {
+	members := grant.Members()
+	if len(task.ProjectResources) != len(members) || len(task.Repos) != len(members) || task.ProjectID != grant.ProjectID {
+		return false
+	}
+	byID := make(map[string]protocol.ProjectCheckout, len(members))
+	for _, repo := range members {
+		byID[repo.ResourceID] = repo
+	}
+	for i, resource := range task.ProjectResources {
+		member, ok := byID[resource.ID]
+		var ref RepoData
+		if !ok || resource.ResourceType != "github_repo" || json.Unmarshal(resource.ResourceRef, &ref) != nil {
+			return false
+		}
+		for _, repo := range []RepoData{ref, task.Repos[i]} {
+			if repo.URL != member.URL || repo.Ref != member.Ref || !util.SparsePathsEqual(repo.SparsePaths, member.SparsePaths) {
+				return false
+			}
+		}
+		delete(byID, resource.ID)
+	}
+	return true
+}
+
+func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *execenv.Environment, reused bool) (*repocache.ProjectWorkspace, error) {
 	work := task.ProjectHandoff
 	if work == nil {
-		return "", nil
+		return nil, nil
 	}
-	invalid := errors.New("project handoff requires an isolated checkout of the original resource")
-	initialBranch := work.Checkout.Grant() && !work.Checkout.Pinned() && len(work.Files) == 0 && task.ProjectHandoffDigest == "" && task.ExecutionReleaseSupported
-	if (!initialBranch && !work.Valid()) || !task.StartClaimSupported || task.Agent == nil || reused || env.LocalDirectory || env.LocalWorktree != nil ||
+	invalid := errors.New("project handoff requires isolated checkouts of the original resources")
+	initial := work.Checkout.Grant() && len(work.Files) == 0 && task.ProjectHandoffDigest == "" && task.ExecutionReleaseSupported
+	if (!initial && !work.Valid()) || !task.StartClaimSupported || task.Agent == nil || reused || env.LocalDirectory || env.LocalWorktree != nil ||
 		task.PriorWorkDir != "" || task.PriorSessionID != "" || task.IssueID == "" || env.WorkDir != filepath.Join(env.RootDir, "workdir") ||
-		task.ProjectID != work.Checkout.ProjectID || len(task.ProjectResources) != 1 || task.ProjectResources[0].ID != work.Checkout.ResourceID ||
-		len(task.Repos) != 1 || len(taskProjectRepos(task)) != 1 || task.Repos[0].URL != work.Checkout.URL ||
-		task.Repos[0].Ref != work.Checkout.Ref || !util.SparsePathsEqual(task.Repos[0].SparsePaths, work.Checkout.SparsePaths) {
-		return "", invalid
+		!matchesProjectResources(task, work.Checkout) {
+		return nil, invalid
 	}
 	cache, ok := d.repoCache.(interface {
 		CreateWorktreeContext(context.Context, repocache.WorktreeParams) (*repocache.WorktreeResult, error)
 	})
 	if !ok {
-		return "", invalid
+		return nil, invalid
 	}
-	repo, err := d.ensureRepoReady(ctx, task.WorkspaceID, task.ID, work.Checkout.URL)
-	if err != nil || repo != work.Checkout.URL {
-		return "", invalid
-	}
-	checkout, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{
-		WorkspaceID: task.WorkspaceID, RepoURL: repo, Ref: work.Checkout.Base(), WorkDir: env.WorkDir, TaskID: task.ID,
-		SparsePaths: work.Checkout.SparsePaths, AgentName: task.Agent.Name, IsolatedGitMetadata: true, IsolateDependencies: true,
-		CoAuthoredByEnabled: d.workspaceCoAuthoredByEnabled(task.WorkspaceID),
-	})
-	if err != nil || filepath.Dir(checkout.Path) != env.WorkDir {
-		return "", invalid
-	}
-	bare := d.repoCache.Lookup(task.WorkspaceID, repo)
-	if initialBranch || work.Checkout.Commit != "" {
-		if checkout.FetchError != "" || checkout.Kept != "" {
-			return "", invalid
+	// Resolve every base before restoring any files. Publish the bound set
+	// to the release path only after all repositories have been restored.
+	members := slices.Clone(work.Checkout.Members())
+	trees := make([]repocache.ProjectTree, len(members))
+	for i, member := range members {
+		repo, err := d.ensureRepoReady(ctx, task.WorkspaceID, task.ID, member.URL)
+		if err != nil || repo != member.URL {
+			return nil, invalid
 		}
-		bound, err := repocache.PinProjectBranch(ctx, bare, checkout.Path, work.Checkout)
-		if err != nil {
-			return "", err
+		checkout, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{
+			WorkspaceID: task.WorkspaceID, RepoURL: repo, Ref: member.Base(), WorkDir: env.WorkDir, TaskID: task.ID,
+			SparsePaths: member.SparsePaths, AgentName: task.Agent.Name, IsolatedGitMetadata: true, IsolateDependencies: true,
+			CoAuthoredByEnabled: d.workspaceCoAuthoredByEnabled(task.WorkspaceID),
+		})
+		if err != nil || filepath.Dir(checkout.Path) != env.WorkDir || filepath.Base(checkout.Path) != protocol.ProjectRepoDirectory(repo) {
+			return nil, invalid
 		}
-		work.Checkout = bound
+		bare := d.repoCache.Lookup(task.WorkspaceID, repo)
+		if member.NeedsBranch() {
+			if checkout.FetchError != "" || checkout.Kept != "" {
+				return nil, invalid
+			}
+			members[i], err = repocache.PinProjectBranch(ctx, bare, checkout.Path, member)
+			if err != nil {
+				return nil, err
+			}
+		}
+		trees[i] = repocache.ProjectTree{Bare: bare, Dir: checkout.Path}
 	}
-	if err := repocache.RestoreProjectWork(ctx, bare, checkout.Path, work); err != nil {
-		return "", err
+	bound := *work
+	if len(members) == 1 {
+		bound.Checkout = members[0]
+	} else {
+		bound.Checkout.Repositories = members
 	}
-	return checkout.Path, nil
+	if !work.Checkout.Accepts(bound.Checkout) {
+		return nil, invalid
+	}
+	workspace, err := repocache.RestoreProjectWorkspace(ctx, trees, &bound, task.ProjectCreateSupported)
+	if err != nil {
+		return nil, err
+	}
+	work.Checkout = bound.Checkout
+	return workspace, nil
+}
+
+func projectWorkspacePrompt(task Task) string {
+	var summary strings.Builder
+	for _, repo := range task.ProjectHandoff.Checkout.Members() {
+		part := task.ProjectHandoff.ForRepository(repo)
+		taskCopy := task
+		taskCopy.ProjectHandoff = &part
+		summary.WriteString(projectResumePrompt(protocol.ProjectRepoDirectory(repo.URL), taskCopy))
+	}
+	return summary.String()
 }
 
 // Describe only verified work. An interrupted provider's commentary is not

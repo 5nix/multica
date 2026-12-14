@@ -411,6 +411,7 @@ type AgentTaskResponse struct {
 	projectBranchCapable      bool
 	projectCreateCapable      bool
 	projectSparseCapable      bool
+	projectMultiCapable       bool
 	ProjectCreateSupported    bool                     `json:"project_create_supported,omitempty"`
 	ProjectHandoffDigest      string                   `json:"project_handoff_digest,omitempty"`
 	ProjectHandoff            *protocol.ProjectHandoff `json:"project_handoff,omitempty"`

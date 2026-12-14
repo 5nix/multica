@@ -24,7 +24,7 @@ func emptyReleaseConfig(raw []byte) bool {
 
 // Snapshot only after the owned process group has exited and before releasing
 // the execution lock. Shared or reused roots cannot certify a single writer.
-func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result TaskResult, claim *execenv.EnvRootClaim, editor *repocache.ProjectEditor, log *slog.Logger) *protocol.TaskExecutionRelease {
+func (d *Daemon) releaseTaskExecution(ctx context.Context, task Task, result TaskResult, claim *execenv.EnvRootClaim, editor *repocache.ProjectWorkspace, log *slog.Logger) *protocol.TaskExecutionRelease {
 	scratch := task.ProjectID == "" && len(task.ProjectResources)+len(task.Repos) == 0 && task.ProjectHandoff == nil && editor == nil
 	if !scratch && (editor == nil || !task.ProjectHandoff.Valid()) {
 		return nil

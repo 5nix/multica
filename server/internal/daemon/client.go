@@ -228,6 +228,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityProjectBranchV1,
 		protocol.DaemonCapabilityProjectCreateV1,
 		protocol.DaemonCapabilityProjectSparseV1,
+		protocol.DaemonCapabilityProjectMultiV1,
 		protocol.DaemonCapabilityJoinedWakeupsV1,
 		protocol.DaemonCapabilityWorkflowStatusRulesV1,
 		protocol.DaemonCapabilityWorkflowStatusMapV1,
@@ -544,7 +545,10 @@ func (c *Client) StartTask(ctx context.Context, task Task, capabilities ...strin
 	var negotiated bool
 	if task.ProjectHandoffDigest != "" {
 		capabilities = append(capabilities, protocol.DaemonCapabilityProjectHandoffV2)
-		if task.ProjectHandoff != nil && len(task.ProjectHandoff.Checkout.SparsePaths) > 0 {
+		if task.ProjectHandoff != nil && len(task.ProjectHandoff.Checkout.Repositories) > 0 {
+			capabilities = append(capabilities, protocol.DaemonCapabilityProjectMultiV1)
+		}
+		if task.ProjectHandoff != nil && task.ProjectHandoff.Checkout.Sparse() {
 			capabilities = append(capabilities, protocol.DaemonCapabilityProjectSparseV1)
 		}
 	}

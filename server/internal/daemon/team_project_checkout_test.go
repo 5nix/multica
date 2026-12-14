@@ -105,7 +105,8 @@ func TestTeamProjectCheckoutDependencies(t *testing.T) {
 					ProjectResources: []ProjectResourceData{{ID: "resource", ResourceType: "github_repo", ResourceRef: ref}},
 				}
 				env := &execenv.Environment{RootDir: h.root, WorkDir: filepath.Join(h.root, "workdir")}
-				dir, err = h.d.prepareProjectHandoff(t.Context(), task, env, false)
+				_, err = h.d.prepareProjectHandoff(t.Context(), task, env, false)
+				dir = filepath.Join(env.WorkDir, protocol.ProjectRepoDirectory(repo))
 				if err != nil {
 					t.Fatal(err)
 				}

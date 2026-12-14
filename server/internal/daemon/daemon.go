@@ -8987,7 +8987,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// Capture the original claim before resume handling can clear its fields.
 	originalTask := task
 	var releaseCandidate bool
-	var projectEditor *repocache.ProjectEditor
+	var projectEditor *repocache.ProjectWorkspace
 	defer func() {
 		if releaseCandidate && returnErr == nil && ctx.Err() == nil {
 			taskResult.executionRelease = d.releaseTaskExecution(ctx, originalTask, taskResult, envClaim, projectEditor, taskLog)
@@ -9689,8 +9689,8 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if err != nil && originalTask.ProjectHandoff != nil && (originalTask.ProjectHandoffDigest != "" || len(originalTask.ProjectHandoff.Files) > 0) {
 		return TaskResult{}, asEnvironmentSetupFailure(fmt.Errorf("restore project work: %w", err))
 	}
-	if projectCheckout != "" && originalTask.ExecutionReleaseSupported && provider == "traecli" {
-		projectEditor = repocache.NewProjectEditor(d.repoCache.Lookup(task.WorkspaceID, originalTask.ProjectHandoff.Checkout.URL), projectCheckout, originalTask.ProjectHandoff, originalTask.ProjectCreateSupported)
+	if projectCheckout != nil && originalTask.ExecutionReleaseSupported && provider == "traecli" {
+		projectEditor = projectCheckout
 	}
 	// Run best-effort pre-launch progress and context-receipt HTTP reports off
 	// the critical launch path so the provider process starts immediately
@@ -10065,7 +10065,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if provider == "opencode" || provider == "codearts" {
 		idleWatchdogTimeout = d.cfg.OpenCodeIdleWatchdog
 	}
-	prompt += projectResumePrompt(projectCheckout, originalTask)
+	if projectCheckout != nil {
+		prompt += projectWorkspacePrompt(originalTask)
+	}
 	execOpts := agent.ExecOptions{
 		SkillInvocation:            skillInvocation,
 		EnableTaskSupplement:       taskSupplementNegotiated,

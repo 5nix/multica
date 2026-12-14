@@ -23,6 +23,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/processtree"
 	"github.com/multica-ai/multica/server/internal/daemon/worktreemat"
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
@@ -2716,27 +2717,8 @@ func excludeFromGitContext(ctx context.Context, worktreePath, pattern string) er
 	return nil
 }
 
-// repoNameFromURL extracts a short directory name from a git remote URL.
-// e.g. "https://github.com/org/my-repo.git" → "my-repo"
 func repoNameFromURL(url string) string {
-	url = strings.TrimRight(url, "/")
-	url = strings.TrimSuffix(url, ".git")
-
-	if i := strings.LastIndex(url, "/"); i >= 0 {
-		url = url[i+1:]
-	}
-	if i := strings.LastIndex(url, ":"); i >= 0 {
-		url = url[i+1:]
-		if j := strings.LastIndex(url, "/"); j >= 0 {
-			url = url[j+1:]
-		}
-	}
-
-	name := strings.TrimSpace(url)
-	if name == "" {
-		return "repo"
-	}
-	return name
+	return protocol.ProjectRepoDirectory(url)
 }
 
 var nonAlphanumeric = regexp.MustCompile(`[^a-z0-9]+`)

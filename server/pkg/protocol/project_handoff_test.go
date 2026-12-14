@@ -63,3 +63,59 @@ func TestProjectSparseGrant(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectMultiHandoff(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	a := ProjectCheckout{ProjectID: "project", ResourceID: "a", URL: "https://example.invalid/app", Ref: base}
+	b := ProjectCheckout{ProjectID: "project", ResourceID: "b", URL: "https://example.invalid/lib", Ref: "main", SparsePaths: []string{"src"}}
+	grant := ProjectCheckout{ProjectID: "project", Repositories: []ProjectCheckout{a, b}}
+	b.Commit = strings.Repeat("b", 40)
+	bound := ProjectCheckout{ProjectID: "project", Repositories: []ProjectCheckout{a, b}}
+	if !grant.Grant() || grant.Pinned() || !grant.Accepts(bound) || !bound.Equal(bound) || !bound.Sparse() || !bound.NeedsBranch() {
+		t.Fatal("mixed grant failed to bind")
+	}
+	for _, replaced := range []ProjectCheckout{a, grant, {ProjectID: "project", Repositories: []ProjectCheckout{a, a}}, {ProjectID: "project", Repositories: []ProjectCheckout{a, bound}}} {
+		if bound.Accepts(replaced) || bound.Equal(replaced) {
+			t.Fatal("accepted a different resource set")
+		}
+	}
+	for _, mutate := range []func(*ProjectCheckout){
+		func(r *ProjectCheckout) { r.Commit = base },
+		func(r *ProjectCheckout) { r.ResourceID = "c" },
+		func(r *ProjectCheckout) { r.URL = "https://example.invalid/lib2" },
+		func(r *ProjectCheckout) { r.SparsePaths = nil },
+		func(r *ProjectCheckout) { r.ProjectID = "other" },
+	} {
+		c := b
+		mutate(&c)
+		changed := ProjectCheckout{ProjectID: "project", Repositories: []ProjectCheckout{a, c}}
+		if bound.Accepts(changed) {
+			t.Fatal("changed repository accepted")
+		}
+	}
+	one := ProjectEdit{ResourceID: "a", Path: "work.txt", BaseBlob: base, Content: []byte("first")}
+	two := one
+	two.ResourceID = "b"
+	two.Content = []byte("second")
+	work := ProjectHandoff{Checkout: bound, Files: []ProjectEdit{one, two}}
+	if !work.Valid() || work.Digest() == "" {
+		t.Fatal("same relative path in different repositories rejected")
+	}
+	for _, id := range []string{"", "a", "unknown"} {
+		work.Files[1].ResourceID = id
+		if work.Valid() {
+			t.Fatalf("accepted ambiguous file owner %q", id)
+		}
+	}
+	work.Files[1] = two
+	work.Files[1].Path = "other/note.txt"
+	if work.Valid() {
+		t.Fatal("accepted path outside second repository cone")
+	}
+	work.Files[1] = two
+	work.Files[0].Content = []byte(strings.Repeat("a", MaxProjectEditBytes/2))
+	work.Files[1].Content = work.Files[0].Content
+	if work.Valid() {
+		t.Fatal("file budget multiplied by repositories")
+	}
+}
