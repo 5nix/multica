@@ -53,6 +53,11 @@ func TestTaskFailureReasonForAutopilotRun(t *testing.T) {
 			want: "codex_semantic_inactivity",
 		},
 		{
+			name: "stopped by a member",
+			task: db.AgentTaskQueue{Status: "cancelled"},
+			want: "task cancelled",
+		},
+		{
 			name: "generic default when nothing is set",
 			task: db.AgentTaskQueue{},
 			want: "task failed",
@@ -470,5 +475,31 @@ func TestValidateIssueTitleTemplate(t *testing.T) {
 				t.Fatalf("error should name the offending token %q: %v", tc.nameInError, err)
 			}
 		})
+	}
+}
+
+func TestAutopilotDispatchTransfer(t *testing.T) {
+	root := util.MustParseUUID("00000000-0000-4000-a000-000000000001")
+	target := util.MustParseUUID("00000000-0000-4000-a000-000000000002")
+	agent := util.MustParseUUID("00000000-0000-4000-a000-000000000003")
+	retry := util.MustParseUUID("00000000-0000-4000-a000-000000000004")
+	transfer := func(source, to, assignee pgtype.UUID) []byte {
+		return []byte(fmt.Sprintf(`{"reassigned_cancelled_task_id":"%s","reassigned_to_task_id":"%s","reassigned_to_agent_id":"%s"}`, util.UUIDToString(source), util.UUIDToString(to), util.UUIDToString(assignee)))
+	}
+	// The merged task predates the source. Its retry still follows both.
+	rows := []db.AgentTaskQueue{
+		{ID: retry, RetryOfTaskID: target, AgentID: agent, Status: "completed"},
+		{ID: root, Status: "cancelled", Context: transfer(root, target, agent)},
+		{ID: target, AgentID: agent, Status: "failed"},
+	}
+	chain := dispatchChainFromTasks(root, rows)
+	if len(chain.tasks) != 3 || chain.tasks[1].ID != target || chain.tasks[2].ID != retry {
+		t.Fatal("lost transfer to an older task")
+	}
+	for _, invalid := range [][]byte{transfer(retry, target, agent), transfer(root, target, retry), transfer(root, root, agent), nil} {
+		rows[1].Context = invalid
+		if len(dispatchChainFromTasks(root, rows).tasks) != 1 {
+			t.Fatal("followed stale or unmatched transfer")
+		}
 	}
 }

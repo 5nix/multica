@@ -1493,7 +1493,7 @@ func (s *AutopilotService) SyncRunFromTask(ctx context.Context, task db.AgentTas
 // auto-pause monitor excludes issue_created/running runs, a consistently
 // failing autopilot would never trip the auto-pause either.
 //
-// "Terminal" means no task is still active for the issue. FailTask enqueues an
+// "Terminal" means no attempt in the dispatch chain is active. FailTask enqueues an
 // auto-retry for infra-shaped failures (timeout, runtime offline/recovery,
 // codex no-progress) BEFORE it broadcasts the failure event, so an active task
 // here means another attempt is already in flight — we wait for it instead of
@@ -1514,7 +1514,7 @@ func (s *AutopilotService) SyncRunFromLinkedIssueTask(ctx context.Context, task 
 	if err != nil {
 		return // no active run linked to this issue
 	}
-	// Only the autopilot's own dispatch (and its auto-retries) settles the
+	// Only the autopilot's own dispatch, transfers and retries settle the
 	// run. Other tasks on the issue — an @mention, a comment reply — say
 	// nothing about whether the autopilot's execution succeeded.
 	chain, err := s.loadDispatchChain(ctx, run)
@@ -1526,18 +1526,13 @@ func (s *AutopilotService) SyncRunFromLinkedIssueTask(ctx context.Context, task 
 		)
 		return
 	}
-	if !chain.contains(task.ID) {
+	// A late failure must not settle a replacement, including a stopped
+	// retry whose outcome now depends on delivery of the issue itself.
+	latest, ok := chain.last()
+	if !ok || latest.ID != task.ID || latest.Status != task.Status || chain.active() {
 		return
 	}
-	if task.Status == "failed" {
-		// A newer attempt may have committed success before its completion
-		// event arrives. A delayed failure cannot settle that attempt.
-		latest, ok := chain.last()
-		if chain.active() || (ok && latest.ID != task.ID && latest.Status != "cancelled") {
-			return
-		}
-	}
-	s.settleRunFromDispatchTask(ctx, run, task)
+	s.settleRunFromDispatchTask(ctx, run, latest)
 }
 
 // settleRunFromDispatchTask completes or fails an active create_issue run from
@@ -1598,19 +1593,10 @@ func (s *AutopilotService) completeRunFromLinkedIssueTask(ctx context.Context, r
 }
 
 // autopilotDispatchChain is the create_issue run's own dispatch: the task
-// recorded in autopilot_run.task_id at dispatch time plus its auto-retry
-// descendants (retry_of_task_id lineage), oldest first.
+// recorded in autopilot_run.task_id followed by retries and explicit
+// queued-task transfers, in dispatch order.
 type autopilotDispatchChain struct {
 	tasks []db.AgentTaskQueue
-}
-
-func (c autopilotDispatchChain) contains(id pgtype.UUID) bool {
-	for _, t := range c.tasks {
-		if t.ID == id {
-			return true
-		}
-	}
-	return false
 }
 
 // active reports whether any attempt in the chain is not yet terminal.
@@ -1675,18 +1661,52 @@ func (s *AutopilotService) loadDispatchChain(ctx context.Context, run db.Autopil
 			)
 		}
 	}
-	// Walk oldest first so each retry's parent is seen before the retry.
-	inChain := map[pgtype.UUID]bool{}
-	var chain autopilotDispatchChain
+	return dispatchChainFromTasks(rootID, tasks), nil
+}
+
+// An explicit transfer can merge into an older queued task. Follow the
+// recorded edges instead of assuming the replacement has a later timestamp.
+// ListTasksByIssue limits both ends of every edge to this issue.
+func dispatchChainFromTasks(rootID pgtype.UUID, tasks []db.AgentTaskQueue) autopilotDispatchChain {
+	byID := make(map[pgtype.UUID]int, len(tasks))
+	retries := make(map[pgtype.UUID][]pgtype.UUID)
 	for i := len(tasks) - 1; i >= 0; i-- {
-		t := tasks[i]
-		if t.ID != rootID && !(t.RetryOfTaskID.Valid && inChain[t.RetryOfTaskID]) {
+		task := &tasks[i]
+		byID[task.ID] = i
+		if parent := task.RetryOfTaskID; parent.Valid {
+			retries[parent] = append(retries[parent], task.ID)
+		}
+	}
+	var chain autopilotDispatchChain
+	for pending := []pgtype.UUID{rootID}; len(pending) > 0; {
+		id := pending[0]
+		pending = pending[1:]
+		i, ok := byID[id]
+		if !ok {
 			continue
 		}
-		inChain[t.ID] = true
-		chain.tasks = append(chain.tasks, t)
+		delete(byID, id)
+		task := &tasks[i]
+		chain.tasks = append(chain.tasks, *task)
+		pending = append(pending, retries[id]...)
+		if task.Status != "cancelled" {
+			continue
+		}
+		var transfer struct {
+			Source string `json:"reassigned_cancelled_task_id"`
+			Target string `json:"reassigned_to_task_id"`
+			Agent  string `json:"reassigned_to_agent_id"`
+		}
+		// A copied context on a retry or rerun is not a new transfer.
+		if json.Unmarshal(task.Context, &transfer) != nil || transfer.Source != util.UUIDToString(id) {
+			continue
+		}
+		target, err := util.ParseUUID(transfer.Target)
+		if j, exists := byID[target]; err == nil && exists && transfer.Agent == util.UUIDToString(tasks[j].AgentID) {
+			pending = append(pending, target)
+		}
 	}
-	return chain, nil
+	return chain
 }
 
 // issueAwaitsAgentDispatch reports whether the linked issue is still assigned
@@ -1723,6 +1743,9 @@ func taskFailureReasonForAutopilotRun(task db.AgentTaskQueue) string {
 	}
 	if task.FailureReason.Valid && strings.TrimSpace(task.FailureReason.String) != "" {
 		return task.FailureReason.String
+	}
+	if task.Status == "cancelled" {
+		return "task cancelled"
 	}
 	return "task failed"
 }
