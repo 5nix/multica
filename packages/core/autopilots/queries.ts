@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 
 export const autopilotKeys = {
   all: (wsId: string) => ["autopilots", wsId] as const,
@@ -37,18 +37,25 @@ export function autopilotListOptions(wsId: string) {
   });
 }
 
+// A failed background refetch keeps the last successful value. Replace it
+// only on a definitive denial, so transient failures preserve open dialogs.
+function unavailableAutopilot(error: unknown): null {
+  if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+  throw error;
+}
+
 export function autopilotDetailOptions(wsId: string, id: string) {
   return queryOptions({
     queryKey: autopilotKeys.detail(wsId, id),
-    queryFn: () => api.getAutopilot(id),
+    queryFn: () => api.getAutopilot(id).catch(unavailableAutopilot),
   });
 }
 
 export function autopilotRunsOptions(wsId: string, id: string) {
   return queryOptions({
     queryKey: autopilotKeys.runs(wsId, id),
-    queryFn: () => api.listAutopilotRuns(id),
-    select: (data) => data.runs,
+    queryFn: () => api.listAutopilotRuns(id).catch(unavailableAutopilot),
+    select: (data) => data?.runs ?? [],
   });
 }
 
@@ -64,7 +71,7 @@ export function autopilotRunOptions(
 ) {
   return queryOptions({
     queryKey: autopilotKeys.run(wsId, autopilotId, runId),
-    queryFn: () => api.getAutopilotRun(autopilotId, runId),
+    queryFn: () => api.getAutopilotRun(autopilotId, runId).catch(unavailableAutopilot),
     enabled: options?.enabled ?? true,
   });
 }
@@ -80,8 +87,8 @@ export function autopilotDeliveriesOptions(
 ) {
   return queryOptions({
     queryKey: autopilotKeys.deliveries(wsId, autopilotId),
-    queryFn: () => api.listAutopilotDeliveries(autopilotId),
-    select: (data) => data.deliveries,
+    queryFn: () => api.listAutopilotDeliveries(autopilotId).catch(unavailableAutopilot),
+    select: (data) => data?.deliveries ?? [],
     enabled: options?.enabled ?? true,
   });
 }
@@ -96,7 +103,7 @@ export function autopilotDeliveryOptions(
 ) {
   return queryOptions({
     queryKey: autopilotKeys.delivery(wsId, autopilotId, deliveryId),
-    queryFn: () => api.getAutopilotDelivery(autopilotId, deliveryId),
+    queryFn: () => api.getAutopilotDelivery(autopilotId, deliveryId).catch(unavailableAutopilot),
     enabled: options?.enabled ?? true,
   });
 }

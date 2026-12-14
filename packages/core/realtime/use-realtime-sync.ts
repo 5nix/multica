@@ -715,6 +715,26 @@ export function createChatReplyNotifier(
   };
 }
 
+function refreshProjectAccess(qc: QueryClient, wsId: string): void {
+  // Invalidation alone reuses an unfinished first load, which may predate
+  // the membership change. Keep mounted data while checking access again.
+  for (const queryKey of [projectKeys.all(wsId), issueKeys.all(wsId), autopilotKeys.all(wsId)]) {
+    void qc.cancelQueries({ queryKey, predicate: (query) => query.state.data === undefined });
+    void qc.invalidateQueries({ queryKey });
+  }
+  // Inactive queries (including disabled tab titles) won't refetch on
+  // invalidation. Don't surface their old payloads on the next mount.
+  void qc.resetQueries({
+    queryKey: autopilotKeys.all(wsId),
+    predicate: (query) => !query.isActive() && query.queryKey[2] !== "cron-preview" && query.queryKey[2] !== "usage",
+  });
+  void qc.invalidateQueries({ queryKey: issueWorkflowKeys.all(wsId) });
+  void qc.invalidateQueries({ queryKey: issueViewKeys.all(wsId) });
+  void qc.invalidateQueries({ queryKey: subscribedIssueKeys.all(wsId) });
+  void refreshIssueUnread(qc, wsId);
+  void onInboxInvalidate(qc, wsId);
+}
+
 /**
  * Invalidates workspace and account caches. Used after reconnect and when a
  * new WSClient instance is detected (workspace switch) to recover events
@@ -723,19 +743,12 @@ export function createChatReplyNotifier(
 function invalidateWorkspaceScopedQueries(qc: QueryClient, userId?: string): void {
   const wsId = getCurrentWsId();
   if (wsId) {
-    qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
-    void refreshIssueUnread(qc, wsId);
-    qc.invalidateQueries({ queryKey: subscribedIssueKeys.all(wsId) });
-    // Through the inbox's own entry point, not a plain invalidate: a reconnect
-    // can land during the list's first load, and a plain invalidate would be
-    // answered by the request already on the wire (see refreshInboxQuery).
-    void onInboxInvalidate(qc, wsId);
+    refreshProjectAccess(qc, wsId);
     qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.members(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.squads(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.skills(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.invitations(wsId) });
-    qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
     if (userId) {
       // Don't let a first load started before disconnect answer the refresh.
       // Usage is separate from runtime liveness to avoid polling on daemon events.
@@ -743,7 +756,6 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient, userId?: string): voi
       void qc.resetQueries({ queryKey: teamQuotaUsageOptions(wsId, userId).queryKey, exact: true });
     }
     qc.invalidateQueries({ queryKey: runtimeKeys.all(wsId) });
-    qc.invalidateQueries({ queryKey: autopilotKeys.all(wsId) });
     // Every open tab reconnects, and these two stay mounted for the whole
     // workspace session. A hidden page only marks them; both refetch on window
     // focus once it is shown, and neither refetches on `online` while hidden.
@@ -762,8 +774,6 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient, userId?: string): voi
     // 5-minute staleTime — long enough to offer a status the server already
     // archived, or to keep painting its old name.
     qc.invalidateQueries({ queryKey: issueStatusKeys.all(wsId) });
-    qc.invalidateQueries({ queryKey: issueWorkflowKeys.all(wsId) });
-    qc.invalidateQueries({ queryKey: issueViewKeys.all(wsId) });
     qc.invalidateQueries({ queryKey: issueViewPrefKeys.all(wsId) });
     qc.invalidateQueries({ queryKey: docKeys.all(wsId) });
   }
@@ -1352,6 +1362,12 @@ export function useRealtimeSync(
 
     const unsubAny = ws.onAny((msg) => {
       if (specificEvents.has(msg.type)) return;
+      if (msg.type === "project:access_changed") {
+        const wsId = getCurrentWsId();
+        if (wsId) refreshProjectAccess(qc, wsId);
+        void onInboxSummaryInvalidate(qc);
+        return;
+      }
       const prefix = msg.type.split(":")[0] ?? "";
       if (prefix === "task" && msg.type !== "task:progress") {
         const payload = msg.payload as { task_id?: unknown; issue_id?: unknown; doc_id?: unknown; chat_session_id?: unknown; issue_revision?: unknown };

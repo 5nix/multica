@@ -7,6 +7,8 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { WSClient } from "../api/ws-client";
 import { replayRealtimeEvent } from "../api/realtime-observer";
+import { projectKeys } from "../projects/queries";
+import { inboxKeys } from "../inbox/queries";
 import { projectResourceKeys, projectResourcesOptions } from "../projects/resource-queries";
 import type { ProjectResource } from "../types/project";
 import { COALESCED_REFRESH_WINDOW_MS } from "./coalesced-refresh";
@@ -27,7 +29,8 @@ import {
   markWorkspaceDeletePending,
   unmarkWorkspaceDeletePending,
 } from "../workspace/pending-delete";
-import { setApiInstance } from "../api";
+import { autopilotDetailOptions, autopilotKeys, autopilotListOptions, autopilotRunsOptions } from "../autopilots/queries";
+import { ApiError, setApiInstance } from "../api";
 import type { ApiClient } from "../api/client";
 import type { AgentTask, Invitation, IssueTableQuerySpec } from "../types";
 import { getCurrentWsId } from "../platform/workspace-storage";
@@ -430,6 +433,97 @@ describe("useRealtimeSync — ws instance change", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it.each(["reconnect", "project:access_changed"] as const)(
+    "rechecks automation access on %s without unmounting authorized details",
+    async (event) => {
+      const ws = createMockWs();
+      const refresh = () => act(async () => {
+        if (event === "reconnect") vi.mocked(ws.onReconnect).mock.calls[0]![0]();
+        else vi.mocked(ws.onAny).mock.calls[0]![0]({ type: event, payload: {} });
+      });
+      let allowed = true;
+      const visible = { id: "shared" };
+      const denied = new ApiError("Not found", 404, "Not Found");
+      const late = Promise.withResolvers<unknown>();
+      const permanent = Promise.withResolvers<unknown>();
+      const getAutopilot = vi.fn(async (id: string) => {
+        if (id === "other") return permanent.promise;
+        if (!allowed) throw denied;
+        return { autopilot: visible };
+      });
+      setApiInstance({
+        getAutopilot,
+        listAutopilots: async () => ({ autopilots: allowed ? [visible] : [] }),
+        listAutopilotRuns: vi.fn().mockReturnValueOnce(late.promise).mockImplementation(async () => {
+          if (!allowed) throw denied;
+          return { runs: [{ id: "new" }] };
+        }),
+      } as unknown as ApiClient);
+      const related = [projectKeys.list("ws-1"), issueKeys.list("ws-1"), inboxKeys.list("ws-1")];
+      for (const key of related) qc.setQueryData(key, []);
+      const cachedRun = autopilotKeys.run("ws-1", "shared", "old");
+      qc.setQueryData(cachedRun, { trigger_payload: { message: "old" } });
+      const otherWorkspace = autopilotKeys.detail("ws-2", "shared");
+      qc.setQueryData(otherWorkspace, { autopilot: visible });
+      qc.setQueryData(autopilotKeys.detail("ws-1", "other"), { autopilot: { id: "other" } });
+      const { result, unmount } = renderHook(() => {
+        useRealtimeSync(ws, stores);
+        return {
+          list: useQuery(autopilotListOptions("ws-1")).data,
+          detail: useQuery(autopilotDetailOptions("ws-1", "shared")).data,
+          runs: useQuery(autopilotRunsOptions("ws-1", "shared")).data,
+          other: useQuery(autopilotDetailOptions("ws-1", "other")).data,
+        };
+      }, { wrapper: createWrapper(qc) });
+      await waitFor(() => expect(result.current.detail?.autopilot).toEqual(visible));
+      allowed = false;
+      await refresh();
+      await act(async () => { late.resolve({ runs: [{ id: "old" }] }); });
+      await waitFor(() => expect(result.current.list).toEqual([]));
+      expect(result.current.detail).toBeFalsy();
+      expect(result.current.runs ?? []).toEqual([]);
+      expect(result.current.other?.autopilot.id).toBe("other");
+      expect(qc.getQueryData(cachedRun)).toBeUndefined();
+      for (const key of related) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(qc.getQueryData(otherWorkspace)).toEqual({ autopilot: visible });
+      expect(qc.getQueryState(otherWorkspace)?.isInvalidated).toBe(false);
+      allowed = true;
+      await refresh();
+      await waitFor(() => expect(result.current.runs).toEqual([{ id: "new" }]));
+      expect(result.current.detail?.autopilot).toEqual(visible);
+      expect(result.current.list).toEqual([visible]);
+      allowed = false;
+      await refresh();
+      await waitFor(() => expect(result.current.runs).toEqual([]));
+      expect(result.current.detail).toBeFalsy();
+      permanent.resolve({ autopilot: { id: "other" } });
+      unmount();
+      qc.clear();
+    },
+  );
+
+  it("keeps the open automation on transient errors and clears it on forbidden", async () => {
+    const ws = createMockWs();
+    const detail = { autopilot: { id: "shared" } };
+    const getAutopilot = vi.fn().mockResolvedValueOnce(detail)
+      .mockRejectedValueOnce(new ApiError("Unavailable", 503, "Service Unavailable"))
+      .mockRejectedValueOnce(new ApiError("Forbidden", 403, "Forbidden"));
+    setApiInstance({ getAutopilot } as unknown as ApiClient);
+    const { result, unmount } = renderHook(() => {
+      useRealtimeSync(ws, stores);
+      const { data, isRefetchError } = useQuery(autopilotDetailOptions("ws-1", "shared"));
+      return { data, isRefetchError };
+    }, { wrapper: createWrapper(qc) });
+    await waitFor(() => expect(result.current.data).toEqual(detail));
+    const reconnect = vi.mocked(ws.onReconnect).mock.calls[0]![0];
+    await act(async () => { reconnect(); });
+    await waitFor(() => expect(result.current.isRefetchError).toBe(true));
+    expect(result.current.data).toEqual(detail);
+    await act(async () => { reconnect(); });
+    await waitFor(() => expect(result.current.data).toBeFalsy());
+    unmount();
   });
 
   it("refreshes the current viewer's open usage report after reconnect", async () => {
