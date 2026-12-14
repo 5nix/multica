@@ -10219,25 +10219,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			execOpts.RecordProjectPlan = projectEditor.RecordPlan
 		}
 	}
-	d.registerActiveRepoCheckoutTask(agentToken, activeRepoCheckoutTask{
-		ProjectTask:          projectTask,
-		WorkspaceID:          task.WorkspaceID,
-		TaskID:               task.ID,
-		IssueID:              task.IssueID,
-		AgentID:              task.AgentID,
-		AgentName:            task.Agent.Name,
-		WorkDir:              env.WorkDir,
-		RuntimeOwnerID:       task.RuntimeOwnerID,
-		AccountableUserID:    task.AccountableUserID,
-		InitiatorID:          task.InitiatorID,
-		InitiatorName:        task.InitiatorName,
-		InitiatorGitHubLogin: task.InitiatorGitHubLogin,
-		InitiatorGitName:     task.InitiatorGitName,
-		InitiatorGitEmail:    task.InitiatorGitEmail,
-		AgentGitIdentityMode: task.AgentGitIdentityMode,
-		GitHubBotName:        task.GitHubBotName,
-		GitHubBotEmail:       task.GitHubBotEmail,
-	})
+	d.registerActiveRepoCheckoutTask(agentToken, task.checkoutIdentity(env.WorkDir, projectTask))
 	defer d.clearActiveRepoCheckoutTask(agentToken)
 	defer d.environments.trackTask(env.RootDir, localenv.Task{
 		TaskID: task.ID, IssueID: task.IssueID, WorkspaceID: task.WorkspaceID,

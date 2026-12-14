@@ -87,6 +87,10 @@ done
 		{"project start denied", nil},
 		{"project handoff", nil},
 		{"project claude quota", nil},
+		{"project unconnected bot", func(task *Task) {
+			task.AgentGitIdentityMode = "bot"
+			task.InitiatorID, task.RuntimeOwnerID = "member", "owner"
+		}},
 		{"project default branch", nil},
 		{"project named branch", nil},
 		{"legacy", func(task *Task) { task.ExecutionReleaseSupported = false }},
@@ -108,7 +112,7 @@ done
 			handoff := tc.name == "project handoff" || strings.HasSuffix(tc.name, " branch")
 			executable := fake
 			provider := "traecli"
-			if tc.name == "project claude quota" {
+			if tc.name == "project claude quota" || tc.name == "project unconnected bot" {
 				provider = "claude"
 				executable = filepath.Join(t.TempDir(), "claude")
 				const limit = `#!/bin/sh
@@ -243,6 +247,15 @@ exit 1
 				}
 				if err != nil {
 					t.Fatal(err)
+				}
+				if tc.name == "project unconnected bot" {
+					if result.Status != "blocked" || result.executionRelease != nil || result.WorkDir == "" {
+						t.Fatal("unconnected member task received a checkout grant")
+					}
+					if _, err := os.Stat(filepath.Join(result.WorkDir, "repo")); !os.IsNotExist(err) {
+						t.Fatal("automatic checkout exposed an unconnected repository")
+					}
+					return
 				}
 				if provider == "claude" {
 					if result.Status != "blocked" || result.executionRelease == nil || !result.NoToolCallsStarted || result.executionRelease.ProjectHandoff.Digest() != initial.Digest() {

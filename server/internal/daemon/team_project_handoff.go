@@ -73,6 +73,15 @@ func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *exec
 	// to the release path only after all repositories have been restored.
 	members := slices.Clone(work.Checkout.Members())
 	trees := make([]repocache.ProjectTree, len(members))
+	identity := task.checkoutIdentity(env.WorkDir, true)
+	gitIDs := make([]*repocache.GitIdentityConfig, len(members))
+	for i, member := range members {
+		gitID, _, err := d.checkoutGitIdentity(ctx, identity, member.URL)
+		if err != nil {
+			return nil, err
+		}
+		gitIDs[i] = gitID
+	}
 	for i, member := range members {
 		repo, err := d.ensureRepoReady(ctx, task.WorkspaceID, task.ID, member.URL)
 		if err != nil || repo != member.URL {
@@ -80,7 +89,7 @@ func (d *Daemon) prepareProjectHandoff(ctx context.Context, task Task, env *exec
 		}
 		checkout, err := cache.CreateWorktreeContext(ctx, repocache.WorktreeParams{
 			WorkspaceID: task.WorkspaceID, RepoURL: repo, Ref: member.Base(), WorkDir: env.WorkDir, TaskID: task.ID,
-			SparsePaths: member.SparsePaths, AgentName: task.Agent.Name, IsolatedGitMetadata: true, IsolateDependencies: true,
+			SparsePaths: member.SparsePaths, AgentName: task.Agent.Name, GitIdentity: gitIDs[i], IsolatedGitMetadata: true, IsolateDependencies: true,
 			CoAuthoredByEnabled: d.workspaceCoAuthoredByEnabled(task.WorkspaceID),
 		})
 		if err != nil || filepath.Dir(checkout.Path) != env.WorkDir || filepath.Base(checkout.Path) != protocol.ProjectRepoDirectory(repo) {

@@ -829,104 +829,10 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 			}
 		}
 
-		var gitIdentity *repocache.GitIdentityConfig
-		effectiveGitMode := d.workspaceAgentGitIdentityMode(req.WorkspaceID)
-		if effectiveGitMode == "host" && activeTask.AgentGitIdentityMode == "bot" {
-			// When the workspace settings cache has not refreshed yet, honor the
-			// claim-time mode from the server.
-			d.mu.Lock()
-			wsCached := d.workspaces[req.WorkspaceID]
-			hasCachedSettings := wsCached != nil && len(wsCached.settings) > 0
-			d.mu.Unlock()
-			if !hasCachedSettings {
-				effectiveGitMode = "bot"
-			}
-		}
-		if effectiveGitMode == "bot" && d.client != nil {
-			tokenResp, tokenErr := d.client.IssueGitHubRepoToken(r.Context(), req.WorkspaceID, req.URL)
-			if tokenErr != nil {
-				d.logger.Warn("repo checkout: failed to resolve managed GitHub App token",
-					"workspace_id", req.WorkspaceID,
-					"task_id", activeTask.TaskID,
-					"error", tokenErr,
-				)
-				http.Error(w, "failed to verify workspace GitHub App repository access: "+tokenErr.Error(), http.StatusBadGateway)
-				return
-			}
-			if tokenResp != nil && tokenResp.Managed {
-				authorName := strings.TrimSpace(req.AgentName)
-				if authorName == "" {
-					authorName = "Multica Agent"
-				} else {
-					authorName = authorName + " (Multica)"
-				}
-				botLogin := strings.TrimSpace(tokenResp.BotLogin)
-				if botLogin == "" {
-					botLogin = strings.TrimSpace(activeTask.GitHubBotName)
-				}
-				if botLogin == "" {
-					botLogin = "multica[bot]"
-				}
-				botEmail := strings.TrimSpace(tokenResp.BotEmail)
-				if botEmail == "" {
-					botEmail = strings.TrimSpace(activeTask.GitHubBotEmail)
-				}
-				if botEmail == "" {
-					botEmail = "github@multica.ai"
-				}
-				trailer := repocache.CoAuthorTrailerNone
-				if email := strings.TrimSpace(activeTask.InitiatorGitEmail); email != "" {
-					coName := strings.TrimSpace(activeTask.InitiatorGitName)
-					if coName == "" {
-						coName = strings.TrimSpace(activeTask.InitiatorName)
-					}
-					if coName == "" {
-						coName = strings.TrimSpace(activeTask.InitiatorGitHubLogin)
-					}
-					if coName != "" {
-						trailer = fmt.Sprintf("Co-authored-by: %s <%s>", coName, email)
-					}
-				}
-				var credHelperURL string
-				if d.cfg.HealthPort > 0 && tokenResp.Owner != "" && tokenResp.Repo != "" {
-					credHelperURL = fmt.Sprintf("http://127.0.0.1:%d/repo/git-credential", d.cfg.HealthPort)
-				}
-				var remoteHTTPS string
-				if tokenResp.Owner != "" && tokenResp.Repo != "" {
-					remoteHTTPS = fmt.Sprintf("https://github.com/%s/%s.git", tokenResp.Owner, tokenResp.Repo)
-				}
-				gitIdentity = &repocache.GitIdentityConfig{
-					AuthorName:          authorName,
-					AuthorEmail:         botEmail,
-					CommitterName:       botLogin,
-					CommitterEmail:      botEmail,
-					DisableSigning:      true,
-					SourceRepoURL:       req.URL,
-					RemoteHTTPSURL:      remoteHTTPS,
-					GitHubOwner:         tokenResp.Owner,
-					GitHubRepo:          tokenResp.Repo,
-					CredentialHelperURL: credHelperURL,
-					CoAuthorTrailer:     trailer,
-				}
-			} else if isCrossUserUnconnectedTrigger(activeTask) {
-				// Hard security guard (MUL-10855): in Managed Bot mode, never
-				// silently borrow the local runtime owner's personal SSH/Git
-				// credentials for an unconnected repository triggered by
-				// another user or an unattended autopilot owned by someone else.
-				reason := "git checkout blocked: repository is not connected to the workspace GitHub App, and this task was not triggered by the local runtime owner. Connect the repository in Workspace Settings -> Code to avoid borrowing host personal Git credentials."
-				if tokenResp != nil && tokenResp.PermissionsMissing {
-					reason = "git checkout blocked: the workspace GitHub App installation is missing required write permissions (Contents / Pull requests) for this repository. Update the GitHub App permissions in Workspace Settings -> Code."
-				}
-				d.logger.Warn("repo checkout blocked by cross-user git identity guard",
-					"workspace_id", req.WorkspaceID,
-					"task_id", activeTask.TaskID,
-					"initiator_id", activeTask.InitiatorID,
-					"accountable_user_id", activeTask.AccountableUserID,
-					"runtime_owner_id", activeTask.RuntimeOwnerID,
-				)
-				http.Error(w, reason, http.StatusForbidden)
-				return
-			}
+		gitIdentity, status, err := d.checkoutGitIdentity(r.Context(), activeTask, req.URL)
+		if err != nil {
+			http.Error(w, err.Error(), status)
+			return
 		}
 
 		params := repocache.WorktreeParams{
@@ -1046,6 +952,131 @@ func (d *Daemon) gitCredentialHandler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		fmt.Fprintf(w, "username=x-access-token\npassword=%s\n", tokenResp.Token)
 	}
+}
+
+func (task Task) checkoutIdentity(workDir string, projectTask bool) activeRepoCheckoutTask {
+	return activeRepoCheckoutTask{
+		ProjectTask:          projectTask,
+		WorkspaceID:          task.WorkspaceID,
+		TaskID:               task.ID,
+		IssueID:              task.IssueID,
+		AgentID:              task.AgentID,
+		AgentName:            task.Agent.Name,
+		WorkDir:              workDir,
+		RuntimeOwnerID:       task.RuntimeOwnerID,
+		AccountableUserID:    task.AccountableUserID,
+		InitiatorID:          task.InitiatorID,
+		InitiatorName:        task.InitiatorName,
+		InitiatorGitHubLogin: task.InitiatorGitHubLogin,
+		InitiatorGitName:     task.InitiatorGitName,
+		InitiatorGitEmail:    task.InitiatorGitEmail,
+		AgentGitIdentityMode: task.AgentGitIdentityMode,
+		GitHubBotName:        task.GitHubBotName,
+		GitHubBotEmail:       task.GitHubBotEmail,
+	}
+}
+
+// Both explicit checkout and project restoration must use the workspace's
+// Git identity policy before making repository contents available to a task.
+func (d *Daemon) checkoutGitIdentity(ctx context.Context, activeTask activeRepoCheckoutTask, repoURL string) (*repocache.GitIdentityConfig, int, error) {
+	var gitIdentity *repocache.GitIdentityConfig
+	effectiveGitMode := d.workspaceAgentGitIdentityMode(activeTask.WorkspaceID)
+	if effectiveGitMode == "host" && activeTask.AgentGitIdentityMode == "bot" {
+		// When the workspace settings cache has not refreshed yet, honor the
+		// claim-time mode from the server.
+		d.mu.Lock()
+		wsCached := d.workspaces[activeTask.WorkspaceID]
+		hasCachedSettings := wsCached != nil && len(wsCached.settings) > 0
+		d.mu.Unlock()
+		if !hasCachedSettings {
+			effectiveGitMode = "bot"
+		}
+	}
+	if effectiveGitMode == "bot" && d.client != nil {
+		tokenResp, tokenErr := d.client.IssueGitHubRepoToken(ctx, activeTask.WorkspaceID, repoURL)
+		if tokenErr != nil {
+			d.logger.Warn("repo checkout: failed to resolve managed GitHub App token",
+				"workspace_id", activeTask.WorkspaceID,
+				"task_id", activeTask.TaskID,
+				"error", tokenErr,
+			)
+			return nil, http.StatusBadGateway, fmt.Errorf("failed to verify workspace GitHub App repository access: %w", tokenErr)
+		}
+		if tokenResp != nil && tokenResp.Managed {
+			authorName := strings.TrimSpace(activeTask.AgentName)
+			if authorName == "" {
+				authorName = "Multica Agent"
+			} else {
+				authorName = authorName + " (Multica)"
+			}
+			botLogin := strings.TrimSpace(tokenResp.BotLogin)
+			if botLogin == "" {
+				botLogin = strings.TrimSpace(activeTask.GitHubBotName)
+			}
+			if botLogin == "" {
+				botLogin = "multica[bot]"
+			}
+			botEmail := strings.TrimSpace(tokenResp.BotEmail)
+			if botEmail == "" {
+				botEmail = strings.TrimSpace(activeTask.GitHubBotEmail)
+			}
+			if botEmail == "" {
+				botEmail = "github@multica.ai"
+			}
+			trailer := repocache.CoAuthorTrailerNone
+			if email := strings.TrimSpace(activeTask.InitiatorGitEmail); email != "" {
+				coName := strings.TrimSpace(activeTask.InitiatorGitName)
+				if coName == "" {
+					coName = strings.TrimSpace(activeTask.InitiatorName)
+				}
+				if coName == "" {
+					coName = strings.TrimSpace(activeTask.InitiatorGitHubLogin)
+				}
+				if coName != "" {
+					trailer = fmt.Sprintf("Co-authored-by: %s <%s>", coName, email)
+				}
+			}
+			var credHelperURL string
+			if d.cfg.HealthPort > 0 && tokenResp.Owner != "" && tokenResp.Repo != "" {
+				credHelperURL = fmt.Sprintf("http://127.0.0.1:%d/repo/git-credential", d.cfg.HealthPort)
+			}
+			var remoteHTTPS string
+			if tokenResp.Owner != "" && tokenResp.Repo != "" {
+				remoteHTTPS = fmt.Sprintf("https://github.com/%s/%s.git", tokenResp.Owner, tokenResp.Repo)
+			}
+			gitIdentity = &repocache.GitIdentityConfig{
+				AuthorName:          authorName,
+				AuthorEmail:         botEmail,
+				CommitterName:       botLogin,
+				CommitterEmail:      botEmail,
+				DisableSigning:      true,
+				SourceRepoURL:       repoURL,
+				RemoteHTTPSURL:      remoteHTTPS,
+				GitHubOwner:         tokenResp.Owner,
+				GitHubRepo:          tokenResp.Repo,
+				CredentialHelperURL: credHelperURL,
+				CoAuthorTrailer:     trailer,
+			}
+		} else if isCrossUserUnconnectedTrigger(activeTask) {
+			// Hard security guard (MUL-10855): in Managed Bot mode, never
+			// silently borrow the local runtime owner's personal SSH/Git
+			// credentials for an unconnected repository triggered by
+			// another user or an unattended autopilot owned by someone else.
+			reason := "git checkout blocked: repository is not connected to the workspace GitHub App, and this task was not triggered by the local runtime owner. Connect the repository in Workspace Settings -> Code to avoid borrowing host personal Git credentials."
+			if tokenResp != nil && tokenResp.PermissionsMissing {
+				reason = "git checkout blocked: the workspace GitHub App installation is missing required write permissions (Contents / Pull requests) for this repository. Update the GitHub App permissions in Workspace Settings -> Code."
+			}
+			d.logger.Warn("repo checkout blocked by cross-user git identity guard",
+				"workspace_id", activeTask.WorkspaceID,
+				"task_id", activeTask.TaskID,
+				"initiator_id", activeTask.InitiatorID,
+				"accountable_user_id", activeTask.AccountableUserID,
+				"runtime_owner_id", activeTask.RuntimeOwnerID,
+			)
+			return nil, http.StatusForbidden, errors.New(reason)
+		}
+	}
+	return gitIdentity, http.StatusOK, nil
 }
 
 func isCrossUserTask(initiatorID, accountableUserID, runtimeOwnerID string) bool {
