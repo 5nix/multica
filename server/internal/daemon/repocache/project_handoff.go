@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -119,6 +120,7 @@ func projectFile(ctx context.Context, root *os.Root, bare, ref, name string, all
 		return out, errProjectHandoff
 	}
 	out.Path = name
+	executable := false
 	if len(entry) == 0 {
 		if !allowCreate || strings.HasPrefix(name, ":") {
 			return out, errProjectHandoff
@@ -144,12 +146,19 @@ func projectFile(ctx context.Context, root *os.Root, bare, ref, name string, all
 			return out, errProjectHandoff
 		}
 		out.BaseBlob = parts[2]
+		executable = parts[0] == "100755"
 	}
 	info, err := root.Lstat(local)
 	if out.Created && errors.Is(err, os.ErrNotExist) {
 		return out, os.ErrNotExist
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() > protocol.MaxProjectEditBytes || (out.Created && !recorded) {
+		return out, errProjectHandoff
+	}
+	// The editor transfers text only. An executable-bit change belongs to
+	// another writer, even if it affects a file we already edited. Windows
+	// checkouts do not expose Git's owner-execute bit.
+	if runtime.GOOS != "windows" && (info.Mode()&0100 != 0) != executable {
 		return out, errProjectHandoff
 	}
 	f, err := root.Open(local)

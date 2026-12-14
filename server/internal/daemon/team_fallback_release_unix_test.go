@@ -347,7 +347,11 @@ func TestTeamProjectNewFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(repo, "run.sh"), []byte("echo base"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	runDaemonTestGit(t, "-C", repo, "add", ".")
+	runDaemonTestGit(t, "-C", repo, "update-index", "--chmod=+x", "run.sh")
 	runDaemonTestGit(t, "-C", repo, "commit", "-m", "Ignore private notes")
 	base := runDaemonTestGit(t, "-C", repo, "rev-parse", "HEAD")
 	input := &protocol.ProjectHandoff{Checkout: protocol.ProjectCheckout{ProjectID: "project", ResourceID: "resource", URL: repo, Ref: base}}
@@ -370,6 +374,51 @@ func TestTeamProjectNewFiles(t *testing.T) {
 		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	t.Run("preserve executable", func(t *testing.T) {
+		source := checkout()
+		writer := repocache.NewProjectEditor(bare, source, input, true)
+		if err := writer.Write(ctx, filepath.Join(source, "run.sh"), []byte("echo changed")); err != nil {
+			t.Fatal(err)
+		}
+		work, err := writer.Finish(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dest := checkout()
+		path := filepath.Join(dest, "run.sh")
+		if err := repocache.RestoreProjectWork(ctx, bare, dest, work); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode()&0100 == 0 {
+			t.Fatal("lost executable bit")
+		}
+		if err := os.Chmod(path, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if repocache.RestoreProjectWork(ctx, bare, dest, work) == nil {
+			t.Fatal("accepted a changed executable bit at restore")
+		}
+	})
+	for _, name := range []string{"identity.txt", "draft.md", "run.sh"} {
+		t.Run("mode drift "+name, func(t *testing.T) {
+			source := checkout()
+			path := filepath.Join(source, name)
+			writer := repocache.NewProjectEditor(bare, source, input, true)
+			if err := writer.Write(ctx, path, []byte("pending")); err != nil {
+				t.Fatal(err)
+			}
+			mode := os.FileMode(0700)
+			if name == "run.sh" {
+				mode = 0600
+			}
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+			if work, err := writer.Finish(ctx); err == nil || work != nil {
+				t.Error("released edits after an unrecorded executable bit change")
+			}
+		})
 	}
 	src := checkout()
 	if repocache.NewProjectEditor(bare, src, input, false).Write(ctx, filepath.Join(src, "legacy.txt"), []byte("unsupported")) == nil {
