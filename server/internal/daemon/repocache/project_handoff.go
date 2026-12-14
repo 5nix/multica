@@ -301,7 +301,7 @@ func restoreProjectWork(ctx context.Context, bare, dir string, h *protocol.Proje
 		if bytes.Equal(old.Content, edit.Content) {
 			continue
 		}
-		if edit.Created || !originalBlob(old) {
+		if edit.Created || !matchesProjectBase(ctx, dir, h.Checkout.Base(), old) {
 			return errProjectHandoff
 		}
 		pending = append(pending, edit)
@@ -365,7 +365,7 @@ func (e *ProjectEditor) current(ctx context.Context, path string, allowCreate bo
 	if allowCreate && index < 0 && old.Created && errors.Is(err, os.ErrNotExist) {
 		return root, old, index, nil
 	}
-	if err != nil || (index >= 0 && !bytes.Equal(old.Content, files[index].Content)) || (index < 0 && !originalBlob(old)) {
+	if err != nil || (index >= 0 && !bytes.Equal(old.Content, files[index].Content)) || (index < 0 && !matchesProjectBase(ctx, e.dir, e.expected.Checkout.Base(), old)) {
 		root.Close()
 		return nil, empty, -1, errProjectHandoff
 	}
@@ -413,7 +413,7 @@ func (e *ProjectEditor) write(ctx context.Context, path string, content []byte, 
 	if !(&protocol.ProjectHandoff{Checkout: next.Checkout, Files: []protocol.ProjectEdit{old}}).Valid() {
 		return errProjectHandoff
 	}
-	if !originalBlob(old) {
+	if !matchesProjectBase(ctx, e.dir, e.expected.Checkout.Base(), old) {
 		next.Files = append(next.Files, old)
 	}
 	slices.SortFunc(next.Files, func(a, b protocol.ProjectEdit) int { return strings.Compare(a.Path, b.Path) })
@@ -425,6 +425,60 @@ func (e *ProjectEditor) write(ctx context.Context, path string, content []byte, 
 	}
 	e.expected = next
 	return nil
+}
+
+// Compare the pinned blob directly unless Git expanded LF to CRLF at
+// checkout. Only that reversible conversion is permitted. Never run a
+// repository's clean filter to decide whether local changes can be replaced.
+func matchesProjectBase(ctx context.Context, dir, ref string, edit protocol.ProjectEdit) bool {
+	if edit.Created {
+		return false
+	}
+	if originalBlob(edit) {
+		return true
+	}
+	if !bytes.Contains(edit.Content, []byte("\r\n")) {
+		return false
+	}
+	lf := bytes.ReplaceAll(edit.Content, []byte("\r\n"), []byte("\n"))
+	// Reject mixed endings and lone carriage returns.
+	if bytes.IndexByte(lf, '\r') >= 0 || len(lf)+bytes.Count(lf, []byte("\n")) != len(edit.Content) {
+		return false
+	}
+	edit.Content = lf
+	if !originalBlob(edit) {
+		return false
+	}
+	// Consult the pinned attributes, never a worktree edit to .gitattributes.
+	out, err := runGitOutputContext(ctx, "-C", dir, "check-attr", "--source="+ref, "-z", "text", "eol", "crlf", "--", edit.Path)
+	fields := bytes.Split(out, []byte{0})
+	if err != nil || len(fields) != 10 {
+		return false
+	}
+	text, eol, legacy := string(fields[2]), string(fields[5]), string(fields[8])
+	if text == "unset" || (text == "unspecified" && legacy != "unspecified") {
+		return false
+	}
+	switch eol {
+	case "crlf":
+		return true
+	case "unspecified":
+		// An explicit checkout setting wins over core.eol. In particular,
+		// autocrlf=input is not a Boolean and must never expand line feeds.
+		auto, err := runGitOutputContext(ctx, "-C", dir, "config", "--default=false", "--bool", "--get", "core.autocrlf")
+		if err != nil {
+			return false
+		}
+		if strings.TrimSpace(string(auto)) == "true" {
+			return true
+		}
+		if text == "set" || text == "auto" {
+			value, err := runGitOutputContext(ctx, "-C", dir, "config", "--default=native", "--get", "core.eol")
+			style := strings.ToLower(strings.TrimSpace(string(value)))
+			return err == nil && (style == "crlf" || (style == "native" && runtime.GOOS == "windows"))
+		}
+	}
+	return false
 }
 
 func originalBlob(edit protocol.ProjectEdit) bool {

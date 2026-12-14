@@ -350,6 +350,18 @@ func TestTeamProjectNewFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "run.sh"), []byte("echo base"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	for name, content := range map[string]string{
+		".gitattributes": "windows.txt text eol=crlf\nunix.txt text eol=lf\nraw.txt -text\ntext.txt text\n",
+		"windows.txt":    "one\ntwo\n",
+		"unix.txt":       "one\ntwo\n",
+		"raw.txt":        "one\ntwo\n",
+		"auto.txt":       "one\ntwo\n",
+		"text.txt":       "one\ntwo\n",
+	} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	runDaemonTestGit(t, "-C", repo, "add", ".")
 	runDaemonTestGit(t, "-C", repo, "update-index", "--chmod=+x", "run.sh")
 	runDaemonTestGit(t, "-C", repo, "commit", "-m", "Ignore private notes")
@@ -375,6 +387,89 @@ func TestTeamProjectNewFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Run("checkout line endings", func(t *testing.T) {
+		const original = "one\r\ntwo\r\n"
+		const pending = original + "three\r\n"
+		src := checkout()
+		editor := repocache.NewProjectEditor(bare, src, input, false)
+		win := filepath.Join(src, "windows.txt")
+		if data, err := os.ReadFile(win); err != nil || string(data) != original {
+			t.Fatalf("expected a real CRLF checkout, got %q: %v", data, err)
+		}
+		if data, err := editor.Read(ctx, win); err != nil || string(data) != original {
+			t.Fatalf("read converted base: %q, %v", data, err)
+		}
+		for _, value := range []string{pending, original, pending} {
+			if err := editor.Write(ctx, win, []byte(value)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		work, err := editor.Finish(ctx)
+		if err != nil || len(work.Files) != 1 || string(work.Files[0].Content) != pending {
+			t.Fatalf("lost CRLF edit: %v", err)
+		}
+		dest := checkout()
+		for range 2 {
+			if err := repocache.RestoreProjectWork(ctx, bare, dest, work); err != nil {
+				t.Fatal(err)
+			}
+		}
+		target := filepath.Join(dest, "windows.txt")
+		if data, err := os.ReadFile(target); err != nil || string(data) != pending {
+			t.Fatalf("restored bytes: %q, %v", data, err)
+		}
+		put(target, "one\ntwo\r\n")
+		if repocache.RestoreProjectWork(ctx, bare, dest, work) == nil {
+			t.Fatal("overwrote an unrecorded mixed-ending change")
+		}
+	})
+	for _, tc := range []struct{ name, option, value string }{
+		{"auto.txt", "core.autocrlf", "true"},
+		{"text.txt", "core.eol", "crlf"},
+	} {
+		t.Run(tc.option+" line endings", func(t *testing.T) {
+			src := checkout()
+			runDaemonTestGit(t, "-C", src, "config", tc.option, tc.value)
+			auto := filepath.Join(src, tc.name)
+			if err := os.Remove(auto); err != nil {
+				t.Fatal(err)
+			}
+			runDaemonTestGit(t, "-C", src, "checkout", "--", tc.name)
+			editor := repocache.NewProjectEditor(bare, src, input, false)
+			data, err := editor.Read(ctx, auto)
+			if err != nil || string(data) != "one\r\ntwo\r\n" {
+				t.Fatalf("automatic conversion: %q, %v", data, err)
+			}
+			if err := editor.Write(ctx, auto, data); err != nil {
+				t.Fatal(err)
+			}
+			if result, err := editor.Finish(ctx); err != nil || len(result.Files) != 0 {
+				t.Fatalf("unchanged checkout emitted an edit: %v", err)
+			}
+		})
+	}
+	t.Run("unrecorded line endings", func(t *testing.T) {
+		src := checkout()
+		editor := repocache.NewProjectEditor(bare, src, input, false)
+		put(filepath.Join(src, ".gitattributes"), "*.txt text eol=crlf\n")
+		for _, tc := range []struct{ name, auto, data string }{
+			{"auto.txt", "false", "one\r\ntwo\r\n"},
+			{"unix.txt", "true", "one\r\ntwo\r\n"},
+			{"raw.txt", "true", "one\r\ntwo\r\n"},
+			{"text.txt", "input", "one\r\ntwo\r\n"},
+			{"windows.txt", "true", "one\r\ntwo changed\r\n"},
+		} {
+			runDaemonTestGit(t, "-C", src, "config", "core.autocrlf", tc.auto)
+			file := filepath.Join(src, tc.name)
+			put(file, tc.data)
+			if _, err := editor.Read(ctx, file); err == nil {
+				t.Fatalf("read unobserved %s", tc.name)
+			}
+			if editor.Write(ctx, file, []byte("overwrite")) == nil {
+				t.Fatalf("overwrote unobserved %s", tc.name)
+			}
+		}
+	})
 	t.Run("diff order", func(t *testing.T) {
 		src := checkout()
 		editor := repocache.NewProjectEditor(bare, src, input, false)
