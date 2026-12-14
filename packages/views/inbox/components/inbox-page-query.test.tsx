@@ -451,3 +451,50 @@ it.each([
   await act(async () => { await onInboxAccessChanged(qc, workspaceId); });
   expect(await screen.findByTestId("detail")).toHaveTextContent("issue-a");
 });
+
+it.each([true, false])("keeps the newly opened notification when previous access returns (compact=%s)", async (narrow) => {
+  compact = narrow;
+  useInboxFilterStore.setState({ filtersByWorkspace: {} });
+  searchParams.set("issue", "issue-a");
+  const a = item({ read: true });
+  const b = item({ id: "inbox-b", issue_id: "issue-b", read: true });
+  let rows = [a, b];
+  const restored = deferred<InboxItem[]>();
+  const listInbox = vi.fn(async () => rows);
+  setApiInstance({
+    listInbox,
+    listSnoozedInbox: async () => [],
+    markInboxRead: async (id: string) => rows.find((row) => row.id === id)!,
+    getInboxUnreadSummary: async () => [],
+  } as unknown as ApiClient);
+  const view = renderPage();
+  expect(await screen.findByTestId("detail")).toHaveTextContent("issue-a");
+  await waitFor(() => expect(qc.isMutating()).toBe(0));
+
+  rows = [b];
+  await act(async () => { await onInboxAccessChanged(qc, workspaceId); });
+  await waitFor(() => expect(screen.queryByTestId("detail")).toBeNull());
+  expect(screen.queryByText("inbox-a")).toBeNull();
+  if (narrow) {
+    fireEvent.click(await screen.findByText("inbox-b"));
+    expect(push).toHaveBeenLastCalledWith("/acme/inbox?issue=issue-b");
+  }
+  // On wide screens the list lives in the sidebar and navigates by URL.
+  searchParams = new URLSearchParams("issue=issue-b");
+  view.rerender(<QueryClientProvider client={qc}><InboxPage /></QueryClientProvider>);
+  expect(await screen.findByTestId("detail")).toHaveTextContent("issue-b");
+  await waitFor(() => expect(qc.isMutating()).toBe(0));
+
+  listInbox.mockReturnValueOnce(restored.promise);
+  let refresh!: Promise<void>;
+  act(() => { refresh = onInboxAccessChanged(qc, workspaceId); });
+  await waitFor(() => expect(screen.queryByTestId("detail")).toBeNull());
+  await act(async () => {
+    rows = [a, b];
+    restored.resolve(rows);
+    await refresh;
+  });
+  expect(await screen.findByTestId("detail")).toHaveTextContent("issue-b");
+  expect(push).toHaveBeenCalledTimes(narrow ? 1 : 0);
+  expect(replace).not.toHaveBeenCalled();
+});
