@@ -1,5 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { inboxKeys, mapArchivedInboxCache, type ArchivedInboxCache } from "./queries";
+import { advanceProjectAccessVersion } from "../projects/access-version";
 import { useInboxSelectionStore } from "./selection-store";
 import type { InboxItem, InboxWorkspaceUnread, IssueAssigneeType, IssuePriority, IssueStatus } from "../types";
 
@@ -251,6 +252,7 @@ export async function onInboxAccessChanged(qc: QueryClient, wsId: string) {
   const queryKey = inboxKeys.all(wsId);
   const refresh = qc.resetQueries({ queryKey });
   void qc.invalidateQueries({ queryKey, type: "inactive", refetchType: "none" });
+  advanceProjectAccessVersion(wsId);
   useInboxSelectionStore.getState().resetAccess(wsId);
   // Realtime refreshes the account summary separately, even without an
   // active workspace. Leave other workspaces' badges intact while it loads.

@@ -33,7 +33,7 @@ import {
   archivedInboxPagesOptions,
   archivedInboxLookupOptions,
 } from "@multica/core/inbox/queries";
-import { useInboxSelectionStore } from "@multica/core/inbox/selection-store";
+import { useProjectAccessVersion } from "@multica/core/projects/access-version";
 import { useInboxFilters } from "@multica/core/inbox/filter-store";
 import { cn } from "@multica/ui/lib/utils";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -96,9 +96,7 @@ function useTabEntityData(subject: TabSubject, wsId: string, fetch: boolean): Re
   // selection is the snoozed issue itself.
   const inboxList = useQuery({ ...inboxListOptions(wsId), enabled: false }).data;
   const inboxFilters = useInboxFilters(wsId);
-  const accessRefreshed = useInboxSelectionStore(
-    (state) => subject.kind === "inbox" && !!state.accessVersionByWorkspace[wsId],
-  );
+  const accessRefreshed = useProjectAccessVersion(subject.kind === "inbox" ? wsId : "") > 0;
   const archivedPages = useInfiniteQuery({ ...archivedInboxPagesOptions(wsId, inboxFilters), enabled: false }).data;
   const archivedLookup = useQuery({
     ...archivedInboxLookupOptions(wsId, subject.kind === "inbox" ? subject.selectedKey ?? "" : ""),

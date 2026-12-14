@@ -1,5 +1,6 @@
 "use client";
 
+import { useRowPlaceholders } from "../surface/use-row-placeholders";
 import { subIssueCreateDefaults } from "@multica/core/issues";
 import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { useStatusLabel } from "../utils/status-label";
@@ -1565,9 +1566,7 @@ export function TableView({
   }, [rebasedServerBranchState, serverBranchState]);
 
   const activeServerBranches = rebasedServerBranchState.branches;
-  const serverBranchPlaceholderRef = useRef(
-    new Map<string, IssueTableRowsResponse>(),
-  );
+  const serverBranchPlaceholderRef = useRowPlaceholders<string>(wsId);
   const serverBranchPageTargets = useMemo<ServerBranchPageTarget[]>(
     () =>
       [...activeServerBranches.values()].flatMap((branch) =>
@@ -1621,6 +1620,7 @@ export function TableView({
       collapsedGroupSet,
       collapsedParentSet,
       serverBranchPageTargets,
+      serverBranchPlaceholderRef,
       serverGroupSpec,
       serverQuery,
       serverStructureIdentity,
@@ -1699,6 +1699,7 @@ export function TableView({
   }, [
     activeServerBranches,
     serverBranchData,
+    serverBranchPlaceholderRef,
     serverStructureIdentity,
   ]);
 

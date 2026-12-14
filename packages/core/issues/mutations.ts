@@ -9,7 +9,7 @@ import {
 import { api } from "../api";
 import { issueKeys } from "./queries";
 import { projectKeys } from "../projects/queries";
-import { useInboxSelectionStore } from "../inbox/selection-store";
+import { projectAccessVersion } from "../projects/access-version";
 import { inboxKeys, type ArchivedInboxCache } from "../inbox/queries";
 import {
   cancelInboxLists,
@@ -234,12 +234,6 @@ function owedInboxRereads(qc: QueryClient): Set<string> {
 // `cancelInboxLists`), a failure restored their rollback snapshot, or a list
 // request is still out and may have read the server before this write
 // committed. Otherwise the patch was the whole change, and no request is added.
-// Project access refreshes replace both issue and inbox projections. A
-// response from an earlier membership must not reinstall their snapshots.
-function accessVersion(wsId: string) {
-  return useInboxSelectionStore.getState().accessVersionByWorkspace[wsId] ?? 0;
-}
-
 function settleInboxAfterIssueWrite(
   qc: QueryClient,
   wsId: string,
@@ -398,10 +392,10 @@ export function useUpdateIssue() {
               : old?.map((c) => (c.id === id ? { ...c, ...normalizeStatusPatch(patch) } : c)),
         );
       }
-      return { change, prevChildren, parentId, id, inboxWrite, accessVersion: accessVersion(wsId) };
+      return { change, prevChildren, parentId, id, inboxWrite, accessVersion: projectAccessVersion(wsId) };
     },
     onError: (_err, vars, ctx) => {
-      if (ctx && ctx.accessVersion !== accessVersion(wsId)) return;
+      if (ctx && ctx.accessVersion !== projectAccessVersion(wsId)) return;
       if (ctx) {
         rollbackIssueChange(qc, wsId, ctx.id, ctx.change);
       }
@@ -423,7 +417,7 @@ export function useUpdateIssue() {
       qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
     },
     onSuccess: (serverIssue, vars, ctx) => {
-      if (ctx && ctx.accessVersion !== accessVersion(wsId)) return;
+      if (ctx && ctx.accessVersion !== projectAccessVersion(wsId)) return;
       // Reconcile with the authoritative server entity by patching the one card
       // in place — NOT by invalidating + refetching the list. The list refetch
       // is what made a successful move flicker: the optimistic card was already
@@ -488,7 +482,7 @@ export function useUpdateIssue() {
       }
     },
     onSettled: (_data, err, vars, ctx) => {
-      if (ctx && ctx.accessVersion !== accessVersion(wsId)) {
+      if (ctx && ctx.accessVersion !== projectAccessVersion(wsId)) {
         void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
         void onInboxInvalidate(qc, wsId);
         return;
@@ -557,6 +551,29 @@ export function useUpdateIssue() {
   });
 }
 
+function restoreDeletedIssueLists(
+  qc: QueryClient,
+  wsId: string,
+  snapshot: {
+    accessVersion: number;
+    prevLists: [QueryKey, ListIssuesCache | undefined][];
+    prevMyLists: [QueryKey, ListIssuesCache | undefined][];
+    prevFlatLists: [QueryKey, IssueFlatCache | undefined][];
+    prevChildren: Map<string, Issue[] | undefined>;
+    id?: string;
+    prevDetail?: Issue;
+  },
+) {
+  if (snapshot.accessVersion !== projectAccessVersion(wsId)) return;
+  if (snapshot.id && snapshot.prevDetail) qc.setQueryData(issueKeys.detail(wsId, snapshot.id), snapshot.prevDetail);
+  for (const entries of [snapshot.prevLists, snapshot.prevMyLists, snapshot.prevFlatLists]) {
+    for (const [key, data] of entries) qc.setQueryData(key, data);
+  }
+  for (const [parentId, data] of snapshot.prevChildren) {
+    qc.setQueryData(issueKeys.children(wsId, parentId), data);
+  }
+}
+
 export function useDeleteIssue() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
@@ -596,6 +613,7 @@ export function useDeleteIssue() {
       return {
         id,
         metadata,
+        accessVersion: projectAccessVersion(wsId),
         prevLists,
         prevMyLists,
         prevFlatLists,
@@ -604,29 +622,7 @@ export function useDeleteIssue() {
       };
     },
     onError: (_err, _id, ctx) => {
-      if (ctx?.prevLists) {
-        for (const [key, snapshot] of ctx.prevLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevMyLists) {
-        for (const [key, snapshot] of ctx.prevMyLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevFlatLists) {
-        for (const [key, snapshot] of ctx.prevFlatLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevDetail) {
-        qc.setQueryData(issueKeys.detail(wsId, ctx.id), ctx.prevDetail);
-      }
-      if (ctx?.prevChildren) {
-        for (const [parentId, snapshot] of ctx.prevChildren) {
-          qc.setQueryData(issueKeys.children(wsId, parentId), snapshot);
-        }
-      }
+      if (ctx) restoreDeletedIssueLists(qc, wsId, ctx);
     },
     onSuccess: (_data, id, ctx) => {
       useRecentContextStore.getState().forgetContext(wsId, { type: "issue", id });
@@ -664,7 +660,7 @@ export function useBatchUpdateIssues() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
   const rollback = (ctx: BatchUpdateSnapshots | undefined) => {
-    if (ctx && ctx.accessVersion !== accessVersion(wsId)) return;
+    if (ctx && ctx.accessVersion !== projectAccessVersion(wsId)) return;
     for (const [key, snapshot] of ctx?.prevLists ?? []) qc.setQueryData(key, snapshot);
     for (const [key, snapshot] of ctx?.prevFlatLists ?? []) qc.setQueryData(key, snapshot);
     for (const [key, snapshot] of ctx?.prevTableRows ?? []) qc.setQueryData(key, snapshot);
@@ -794,7 +790,7 @@ export function useBatchUpdateIssues() {
       }
 
       return {
-        accessVersion: accessVersion(wsId),
+        accessVersion: projectAccessVersion(wsId),
         prevLists: [...prevListByHash.values()],
         prevFlatLists: [...prevFlatListByHash.values()],
         prevTableRows: [...prevTableRowByHash.values()],
@@ -822,7 +818,7 @@ export function useBatchUpdateIssues() {
       for (const id of ids) qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, id) });
     },
     onSettled: (_data, err, _vars, ctx) => {
-      if (ctx && ctx.accessVersion !== accessVersion(wsId)) {
+      if (ctx && ctx.accessVersion !== projectAccessVersion(wsId)) {
         void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
         void onInboxInvalidate(qc, wsId);
         return;
@@ -917,6 +913,7 @@ export function useBatchDeleteIssues() {
         }
       }
       return {
+        accessVersion: projectAccessVersion(wsId),
         prevLists,
         prevMyLists,
         prevFlatLists,
@@ -926,26 +923,7 @@ export function useBatchDeleteIssues() {
       };
     },
     onError: (_err, _ids, ctx) => {
-      if (ctx?.prevLists) {
-        for (const [key, snapshot] of ctx.prevLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevMyLists) {
-        for (const [key, snapshot] of ctx.prevMyLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevFlatLists) {
-        for (const [key, snapshot] of ctx.prevFlatLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevChildren) {
-        for (const [parentId, snapshot] of ctx.prevChildren) {
-          qc.setQueryData(issueKeys.children(wsId, parentId), snapshot);
-        }
-      }
+      if (ctx) restoreDeletedIssueLists(qc, wsId, ctx);
     },
     onSuccess: (data, ids, ctx) => {
       if (data.deleted === ids.length) {
@@ -960,26 +938,7 @@ export function useBatchDeleteIssues() {
         return;
       }
 
-      if (ctx?.prevLists) {
-        for (const [key, snapshot] of ctx.prevLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevMyLists) {
-        for (const [key, snapshot] of ctx.prevMyLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevFlatLists) {
-        for (const [key, snapshot] of ctx.prevFlatLists) {
-          qc.setQueryData(key, snapshot);
-        }
-      }
-      if (ctx?.prevChildren) {
-        for (const [parentId, snapshot] of ctx.prevChildren) {
-          qc.setQueryData(issueKeys.children(wsId, parentId), snapshot);
-        }
-      }
+      if (ctx) restoreDeletedIssueLists(qc, wsId, ctx);
       for (const id of ids) {
         invalidateIssueScopedCaches(qc, wsId, id);
       }

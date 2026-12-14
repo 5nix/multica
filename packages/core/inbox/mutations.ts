@@ -8,7 +8,7 @@ import {
   patchArchivedInboxCaches,
   type ArchivedInboxCache,
 } from "./queries";
-import { useInboxSelectionStore } from "./selection-store";
+import { projectAccessVersion } from "../projects/access-version";
 import { isInboxItemSnoozed } from "./snooze";
 import { onInboxInvalidate, onInboxSummaryInvalidate } from "./ws-updaters";
 import { useWorkspaceId } from "../hooks";
@@ -110,9 +110,9 @@ function inboxRollback(
     prevSummary?: InboxWorkspaceUnread[];
   },
 ) {
-  const version = useInboxSelectionStore.getState().accessVersionByWorkspace[wsId];
+  const version = projectAccessVersion(wsId);
   return () => {
-    if (version !== useInboxSelectionStore.getState().accessVersionByWorkspace[wsId]) return;
+    if (version !== projectAccessVersion(wsId)) return;
     const { prev, prevArchived, prevSnoozed, prevSummary } = snapshot;
     if (prev) qc.setQueryData(inboxKeys.list(wsId), prev);
     for (const [key, data] of prevArchived ?? []) qc.setQueryData(key, data);

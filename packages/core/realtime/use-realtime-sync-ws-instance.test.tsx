@@ -468,6 +468,9 @@ describe("useRealtimeSync — ws instance change", () => {
       const related = [projectKeys.list("ws-1"), issueKeys.list("ws-1"), inboxKeys.list("ws-1")];
       for (const key of related) qc.setQueryData(key, []);
       const idleKeys = [
+        issueKeys.listSorted("ws-1"), issueKeys.myListSorted("ws-1", "project:p1", { project_id: "p1" }),
+        [...issueKeys.tableAll("ws-1"), "rows", "filtered"], [...issueKeys.flatAll("ws-1"), "filtered"],
+        [...issueKeys.sidebarAll("ws-1"), "project:p1"], issueKeys.projectGantt("ws-1", "p1"),
         issueKeys.detail("ws-1", "cached"), issueKeys.detail("ws-1", "TEST-7"),
         issueKeys.identifier("ws-1", "TEST-7"), projectKeys.detail("ws-1", "cached"),
       ];

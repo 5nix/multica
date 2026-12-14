@@ -10,15 +10,15 @@ export function createQueryClient(): QueryClient {
     onError(error, query) {
       // An ordinary failed refresh keeps the last successful data. After
       // access is refused, keep the terminal error for the route but drop
-      // the old detail, including any copy under another issue reference.
+      // the previous response, including any copy under another issue reference.
       if (!(error instanceof ApiError) || (error.status !== 403 && error.status !== 404)) return;
       const [domain, wsId, kind] = query.queryKey;
-      if (kind !== "detail" || (domain !== "projects" && domain !== "issues")) return;
+      if (domain !== "projects" && domain !== "issues") return;
       const previous = query.state.data;
       if (previous === undefined) return;
       const cleared = { data: undefined, dataUpdatedAt: 0, error, status: "error" as const };
       query.setState(cleared);
-      if (domain !== "issues" || !previous || typeof previous !== "object" || !("id" in previous)) return;
+      if (domain !== "issues" || kind !== "detail" || !previous || typeof previous !== "object" || !("id" in previous)) return;
       for (const alias of cache.findAll({ queryKey: [domain, wsId, kind] })) {
         const row = alias.state.data;
         if (row && typeof row === "object" && "id" in row && row.id === previous.id) {

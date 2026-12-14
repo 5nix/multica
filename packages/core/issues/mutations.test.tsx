@@ -982,6 +982,36 @@ describe("deleting issues prunes the deleting client's Inbox list", () => {
     ).toEqual(archivedAfter);
   });
 
+  it.each(["single", "batch", "partial"])("does not put revoked cards back after a late %s deletion", async (kind) => {
+    const pending = Promise.withResolvers<{ deleted: number }>();
+    const request = vi.fn(() => pending.promise);
+    setApiInstance({ deleteIssue: request, batchDeleteIssues: request } as unknown as ApiClient);
+    const hooks = renderDeleteHooks();
+    const list = issueKeys.listSorted(WS_ID);
+    const detail = issueKeys.detail(WS_ID, "issue-1");
+    const card = makeIssue(1);
+    qc.setQueryData(list, { byStatus: { unstarted: { issues: [card], total: 1 } } });
+    qc.setQueryData(detail, card);
+    await act(async () => {
+      const write = kind === "single"
+        ? hooks.current.single.mutateAsync("issue-1")
+        : hooks.current.batch.mutateAsync(["issue-1", "issue-2"]);
+      await waitFor(() => expect(request).toHaveBeenCalledOnce());
+      await onInboxAccessChanged(qc, WS_ID);
+      qc.removeQueries({ queryKey: issueKeys.all(WS_ID) });
+      qc.setQueryData(list, { byStatus: {} });
+      if (kind === "partial") {
+        pending.resolve({ deleted: 1 });
+        await write;
+      } else {
+        pending.reject(new Error("Denied"));
+        await expect(write).rejects.toThrow("Denied");
+      }
+    });
+    expect(qc.getQueryData(list)).toEqual({ byStatus: {} });
+    expect(qc.getQueryData(detail)).toBeUndefined();
+  });
+
   it("useBatchDeleteIssues re-reads the whole inbox when the server skipped part of the batch", async () => {
     mockDeleteApi({ deleted: 1 });
     seedInbox();
