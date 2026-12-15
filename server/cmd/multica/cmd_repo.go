@@ -15,6 +15,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/util"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/spf13/cobra"
 )
 
@@ -92,6 +93,8 @@ func init() {
 	repoCmd.AddCommand(repoAddCmd)
 	repoCmd.AddCommand(repoRemoveCmd)
 	repoCmd.AddCommand(repoCheckoutCmd)
+	repoPushCmd.Flags().String("mode", "branch", "Publish to the task branch (branch), open a PR to main (pr), fast-forward main (main), or open and merge this task's PR (merge)")
+	repoPushCmd.Flags().String("title", "", "Pull request title for pr or merge")
 	repoCmd.AddCommand(repoPushCmd)
 }
 
@@ -613,7 +616,7 @@ func repoCheckoutRetryDelay(value string, now time.Time) time.Duration {
 
 var repoPushCmd = &cobra.Command{
 	Use:   "push <url>",
-	Short: "Publish committed HEAD from a selected GitHub checkout to this task's independent branch",
+	Short: "Publish a committed GitHub checkout using the authorized workflow",
 	Args:  exactArgs(1),
 	RunE:  runRepoPush,
 }
@@ -628,7 +631,21 @@ func runRepoPush(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(map[string]string{"url": args[0], "workdir": dir})
+	input := map[string]string{"url": args[0], "workdir": dir}
+	mode, _ := cmd.Flags().GetString("mode")
+	if !protocol.PublishMain.Allows(protocol.PublishMode(mode)) {
+		return fmt.Errorf("invalid publish mode: use branch, pr, main or merge")
+	}
+	if mode != "" && mode != "branch" {
+		input["mode"] = mode
+	}
+	if title, _ := cmd.Flags().GetString("title"); title != "" {
+		if !protocol.PublishMode(mode).NeedsPR() {
+			return fmt.Errorf("--title requires --mode pr or merge")
+		}
+		input["title"] = title
+	}
+	body, err := json.Marshal(input)
 	if err != nil {
 		return err
 	}

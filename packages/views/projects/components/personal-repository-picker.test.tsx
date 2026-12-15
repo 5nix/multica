@@ -8,12 +8,13 @@ import { ProjectResourcesSection } from "./project-resources-section";
 
 const state = vi.hoisted(() => ({
   enabled: true, desktop: false, user: "u1", workspace: "w1", project: "p1",
-  accounts: vi.fn(), page: vi.fn(), create: vi.fn(), error: vi.fn(),
+  resources: vi.fn(), update: vi.fn(), accounts: vi.fn(), page: vi.fn(), create: vi.fn(), error: vi.fn(),
 }));
 vi.mock("@multica/core/api", async (original) => ({
   ...await original<typeof import("@multica/core/api")>(),
   api: {
-    listProjectResources: async () => ({ resources: [], total: 0 }),
+    listProjectResources: state.resources,
+    updateProjectResource: state.update,
     listTeamInstallations: state.accounts,
     listTeamRepositories: state.page,
     createProjectResource: state.create,
@@ -56,6 +57,7 @@ beforeEach(() => {
     account, { ...account, id: 43, account: "org", source: "organization" },
     { ...account, id: 44, account: "other", github_installation: undefined },
   ] });
+  state.resources.mockResolvedValue({ resources: [], total: 0 });
   state.page.mockResolvedValue(page);
   state.create.mockResolvedValue({ id: "new", resource_type: "github_repo", resource_ref: { url } });
 });
@@ -100,7 +102,7 @@ it("enables separate branch pushes by default only on personal repository confir
   await screen.findByText("My GitHub repositories · octo");
   expect(screen.getAllByText(/My GitHub repositories/)).toHaveLength(1);
   expect(state.page).not.toHaveBeenCalled();
-  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("combobox")).toBeNull();
   await openAccount();
   await screen.findByText("octo/first");
   expect(screen.queryByText(/second|missing/)).toBeNull();
@@ -108,9 +110,9 @@ it("enables separate branch pushes by default only on personal repository confir
   expect(screen.getByText(url)).toBeTruthy();
   const scope = screen.getByText(/project members.*check out.*GitHub App/i);
   expect(scope).toHaveTextContent(/remove.*project resources/i);
-  const push = screen.getByRole("checkbox", { name: /push to separate branches/i });
-  expect(push).toBeChecked();
-  expect(push).toHaveAccessibleDescription(/permission.*default branch.*local edits/i);
+  const mode = screen.getByRole("combobox", { name: "Publish mode" });
+  expect(mode).toHaveValue("branch");
+  expect(mode).toHaveAccessibleDescription(/authorized.*separate branch.*main unchanged/i);
   const branch = screen.getByLabelText("Starting branch");
   fireEvent.change(branch, { target: { value: "bad..branch" } });
   expect(screen.getByText("Link to project")).toBeDisabled();
@@ -118,7 +120,7 @@ it("enables separate branch pushes by default only on personal repository confir
   expect(state.create).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Link to project"));
   await waitFor(() => expect(state.create).toHaveBeenCalledWith("p1", {
-    resource_type: "github_repo", personal_repository_id: 1, personal_branch_push: true, resource_ref: { url, ref: "release/next" },
+    resource_type: "github_repo", personal_repository_id: 1, personal_branch_push: true, personal_publish_mode: "branch", resource_ref: { url, ref: "release/next" },
   }));
   expect(state.create).toHaveBeenCalledTimes(1);
 });
@@ -130,19 +132,19 @@ it("paginates past unusable results, cancels, and omits an empty branch even wit
   await openAccount();
   fireEvent.click(await screen.findByText("Load more"));
   fireEvent.click(await screen.findByText("octo/second"));
-  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "main" } });
   fireEvent.click(screen.getByText("Cancel"));
   expect(state.create).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("octo/first"));
-  const push = screen.getByRole("checkbox");
-  expect(push).toBeChecked();
-  fireEvent.click(push);
+  const mode = screen.getByRole("combobox");
+  expect(mode).toHaveValue("branch");
+  fireEvent.change(mode, { target: { value: "local" } });
   state.create.mockRejectedValueOnce(new Error("Denied"));
   fireEvent.click(screen.getByText("Link to project"));
   await waitFor(() => expect(state.error).toHaveBeenCalledWith("Denied"));
-  expect(push).not.toBeChecked();
+  expect(mode).toHaveValue("local");
   expect(state.create.mock.calls).toStrictEqual([["p1", {
-    resource_type: "github_repo", personal_repository_id: 1, resource_ref: { url },
+    resource_type: "github_repo", personal_repository_id: 1, personal_publish_mode: "local", resource_ref: { url },
   }]]);
   expect(screen.getByText(url)).toBeTruthy();
 });
@@ -213,4 +215,89 @@ it("submits only once when confirmation is clicked twice before the request sett
   await waitFor(() => expect(confirm).toBeDisabled());
   expect(state.create).toHaveBeenCalledTimes(1);
   await act(async () => { finish(); });
+});
+
+it.each(["pr", "main"])("links a personal repository with %s and the legacy push flag", async (mode) => {
+  await openPanel();
+  await openAccount();
+  fireEvent.click(await screen.findByText("octo/first"));
+  const select = screen.getByRole("combobox", { name: "Publish mode" });
+  fireEvent.change(select, { target: { value: mode } });
+  expect(select).toHaveAccessibleDescription(mode === "main"
+    ? /all authorized project issues.*main directly.*branch protection/i
+    : /PR to main.*not merged automatically/i);
+  fireEvent.click(screen.getByText("Link to project"));
+  await waitFor(() => expect(state.create.mock.calls).toStrictEqual([["p1", {
+    resource_type: "github_repo", personal_repository_id: 1, personal_branch_push: true,
+    personal_publish_mode: mode, resource_ref: { url },
+  }]]));
+});
+
+function showResource(fields: Record<string, unknown>, readOnly = false) {
+  const row = {
+    id: "r1", project_id: "p1", workspace_id: "w1", created_by: "u1",
+    resource_type: "github_repo", resource_ref: { url, ...fields },
+  };
+  state.resources.mockResolvedValue({ resources: [row], total: 1 });
+  renderWithI18n(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProjectResourcesSection projectId="p1" readOnly={readOnly} />
+    </QueryClientProvider>,
+  );
+  return row;
+}
+
+it.each([
+  [{}, "local"],
+  [{ shared_branch_push: true }, "branch"],
+  [{ shared_branch_push: true, shared_publish_mode: "pr" }, "pr"],
+] as const)("updates only the mode from %o", async (fields, expected) => {
+  const row = showResource({ shared_repository_id: 1, ...fields });
+  fireEvent.click(await screen.findByRole("button", { name: "Publish mode" }));
+  const select = screen.getByRole("combobox");
+  expect(select).toHaveValue(expected);
+  expect(screen.getByText("Save")).toBeDisabled();
+  fireEvent.change(select, { target: { value: "main" } });
+  const updated = { ...row, resource_ref: { ...row.resource_ref, shared_publish_mode: "main" } };
+  state.update.mockResolvedValue(updated);
+  state.resources.mockResolvedValue({ resources: [updated], total: 1 });
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(state.update.mock.calls).toStrictEqual([["p1", "r1", { personal_publish_mode: "main" }]]));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Publish mode" })).toHaveTextContent("Update main directly"));
+});
+
+it.each([{ user: "other" }, { readOnly: true }])("shows the mode without edit access for %o", async (override) => {
+  if (override.user) state.user = override.user;
+  showResource({ shared_repository_id: 1, shared_publish_mode: "pr" }, "readOnly" in override);
+  expect(await screen.findByText("Open a PR to main")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Publish mode" })).toBeNull();
+});
+
+it.each([{ enabled: false }, { desktop: true }, { id: 0 }, { id: undefined }, { id: 1.5 }])(
+  "hides sharing controls for %o", async (override) => {
+    if ("desktop" in override) state.desktop = true;
+    if ("enabled" in override) state.enabled = false;
+    showResource({ shared_repository_id: "id" in override ? override.id : 1 });
+    await screen.findByText("octo/first");
+    expect(screen.queryByText("Local only")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Publish mode" })).toBeNull();
+  },
+);
+
+it("keeps the saved mode after a denied update and discards the draft on cancel", async () => {
+  showResource({ shared_repository_id: 1, shared_publish_mode: "local" });
+  state.update.mockRejectedValueOnce(new Error("Denied"));
+  const trigger = await screen.findByRole("button", { name: "Publish mode" });
+  fireEvent.click(trigger);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "main" } });
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(state.error).toHaveBeenCalledWith("Denied"));
+  expect(trigger).toHaveTextContent("Local only");
+  expect(screen.getByRole("combobox")).toHaveValue("main");
+  await waitFor(() => expect(screen.getByText("Cancel")).toBeEnabled());
+  fireEvent.click(screen.getByText("Cancel"));
+  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+  fireEvent.click(trigger);
+  expect(screen.getByRole("combobox")).toHaveValue("local");
+  expect(state.update).toHaveBeenCalledTimes(1);
 });

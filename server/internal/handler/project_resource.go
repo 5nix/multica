@@ -56,21 +56,23 @@ func projectResourceToResponse(r db.ProjectResource) ProjectResourceResponse {
 
 // CreateProjectResourceRequest is the body for POST /api/projects/{id}/resources.
 type CreateProjectResourceRequest struct {
-	PersonalBranchPush   bool            `json:"personal_branch_push"`
-	PersonalRepositoryID *int64          `json:"personal_repository_id"`
-	ResourceType         string          `json:"resource_type"`
-	ResourceRef          json.RawMessage `json:"resource_ref"`
-	Label                *string         `json:"label"`
-	Position             *int32          `json:"position"`
+	PersonalPublishMode  protocol.PublishMode `json:"personal_publish_mode,omitempty"`
+	PersonalBranchPush   bool                 `json:"personal_branch_push"`
+	PersonalRepositoryID *int64               `json:"personal_repository_id"`
+	ResourceType         string               `json:"resource_type"`
+	ResourceRef          json.RawMessage      `json:"resource_ref"`
+	Label                *string              `json:"label"`
+	Position             *int32               `json:"position"`
 }
 
 // UpdateProjectResourceRequest is the body for PUT /api/projects/{id}/resources/{resourceId}.
 // resource_type cannot change after creation — pick a new type by deleting and
 // re-adding. Every field is optional; omitted fields keep their current value.
 type UpdateProjectResourceRequest struct {
-	ResourceRef json.RawMessage `json:"resource_ref"`
-	Label       *string         `json:"label"`
-	Position    *int32          `json:"position"`
+	PersonalPublishMode *protocol.PublishMode `json:"personal_publish_mode,omitempty"`
+	ResourceRef         json.RawMessage       `json:"resource_ref"`
+	Label               *string               `json:"label"`
+	Position            *int32                `json:"position"`
 }
 
 // validateAndNormalizeResourceRef checks the payload for a known resource_type.
@@ -544,12 +546,23 @@ func (h *Handler) CreateProjectResource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if req.PersonalPublishMode != "" && (req.PersonalRepositoryID == nil || !req.PersonalPublishMode.IsPolicy()) {
+		writeError(w, 400, "invalid personal publish mode")
+		return
+	}
 	if req.PersonalRepositoryID != nil {
 		if req.ResourceType != "github_repo" || *req.PersonalRepositoryID <= 0 {
 			writeError(w, 400, "invalid personal repository")
 			return
 		}
-		normalizedRef, err = h.shareSelectedRepository(r, project.WorkspaceID, normalizedRef, *req.PersonalRepositoryID, req.PersonalBranchPush)
+		mode := req.PersonalPublishMode
+		if mode == "" {
+			mode = protocol.PublishLocal
+			if req.PersonalBranchPush {
+				mode = protocol.PublishBranch
+			}
+		}
+		normalizedRef, err = h.shareSelectedRepository(r, project.WorkspaceID, normalizedRef, *req.PersonalRepositoryID, mode)
 		if err != nil {
 			teamRepoError(w, err)
 			return
@@ -683,9 +696,29 @@ func (h *Handler) UpdateProjectResource(w http.ResponseWriter, r *http.Request) 
 					writeError(w, 400, "remove the shared repository before linking a different one")
 					return
 				}
-				nextRef, _ = json.Marshal(sharedGitHubRef{next, old.RepositoryID, old.BranchPush})
+				old.githubRepoRef = next
+				nextRef, _ = json.Marshal(old)
 			}
 		}
+	}
+
+	if data, provided := raw["personal_publish_mode"]; provided {
+		var mode protocol.PublishMode
+		if json.Unmarshal(data, &mode) != nil || !mode.IsPolicy() {
+			writeError(w, 400, "invalid personal publish mode")
+			return
+		}
+		// A project editor may change the checkout ref, but only the member
+		// who shared the repository can change its publication permissions.
+		sub, _, session := authenticatedTeamSession(r)
+		var ref sharedGitHubRef
+		if !session || sub != uuidToString(existing.CreatedBy) || !h.teamCheckoutEnabled(r.Context()) ||
+			existing.ResourceType != "github_repo" || json.Unmarshal(nextRef, &ref) != nil || ref.RepositoryID <= 0 {
+			writeError(w, 403, "only the original sharer can change publication permissions")
+			return
+		}
+		ref.PublishMode, ref.BranchPush = mode, mode.Allows(protocol.PublishBranch)
+		nextRef, _ = json.Marshal(ref)
 	}
 
 	// Both checks read through the transaction (qtx) rather than the handler's

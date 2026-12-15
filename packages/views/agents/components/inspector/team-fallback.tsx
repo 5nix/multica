@@ -89,7 +89,6 @@ function FallbackFields({
   }
   const config = query.data;
   const single = config.rows.length === 1 && !config.unavailable_rows;
-  if (settings) return single ? children : null;
   if (!draft && single) {
     return (
       <>
@@ -97,6 +96,7 @@ function FallbackFields({
         <Button
           size="sm"
           variant="ghost"
+          className={settings ? "mx-4 my-2" : undefined}
           disabled={query.isFetching}
           onClick={() => setDraft({
             version: config.version,
@@ -119,7 +119,7 @@ function FallbackFields({
   }
 
   return (
-    <div className="min-w-0 py-1">
+    <div className={settings ? "min-w-0 px-4 py-3.5" : "min-w-0 py-1"}>
       <FallbackEditor
         key={current.version}
         maxRows={MAX_AGENT_FALLBACK_ROWS}

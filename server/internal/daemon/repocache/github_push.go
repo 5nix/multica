@@ -19,8 +19,21 @@ var taskBranch = regexp.MustCompile(`^multica/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4
 // process must never run with hooks, remotes or configuration from the
 // editable checkout. Only the object database is shared with the publisher.
 func PushTaskBranch(ctx context.Context, dir, url, branch, token string) (string, error) {
-	if !taskBranch.MatchString(branch) || token == "" || !isIsolatedCheckoutContext(ctx, dir) {
-		return "", errors.New("expected an isolated task checkout and a task branch")
+	if !taskBranch.MatchString(branch) {
+		return "", errors.New("expected a task branch")
+	}
+	return pushCommit(ctx, dir, url, branch, token)
+}
+
+// PushMain updates only an existing main branch, using a normal fast-forward
+// push. Never replace a teammate's commit or bypass repository rules.
+func PushMain(ctx context.Context, dir, url, token string) (string, error) {
+	return pushCommit(ctx, dir, url, "main", token)
+}
+
+func pushCommit(ctx context.Context, dir, url, branch, token string) (string, error) {
+	if token == "" || !isIsolatedCheckoutContext(ctx, dir) {
+		return "", errors.New("expected an isolated task checkout")
 	}
 	raw, err := runGitOutputContext(ctx, "-C", dir, "rev-parse", "--verify", "HEAD^{commit}")
 	sha := strings.TrimSpace(string(raw))
@@ -59,12 +72,19 @@ func PushTaskBranch(ctx context.Context, dir, url, branch, token string) (string
 		env = append(env, "GIT_SHALLOW_FILE="+filepath.Join(dir, ".git", "shallow"))
 	}
 	target := "refs/heads/" + branch
-	refs, err := git(true, "ls-remote", "--symref", url, "HEAD")
+	refs, err := git(true, "ls-remote", "--symref", url, "HEAD", "refs/heads/main")
 	head, _, ok := strings.Cut(string(refs), "\tHEAD\n")
-	if err != nil || !ok || !strings.HasPrefix(head, "ref: refs/heads/") || head == "ref: "+target {
+	if branch == "main" {
+		if err != nil || !strings.Contains(string(refs), "\trefs/heads/main\n") {
+			return "", errors.New("cannot verify the existing main branch")
+		}
+	} else if err != nil || !ok || !strings.HasPrefix(head, "ref: refs/heads/") || head == "ref: "+target {
 		return "", errors.New("cannot verify a non-default destination branch")
 	}
 	if _, err := git(true, "push", "--no-follow-tags", "--recurse-submodules=no", url, sha+":"+target); err != nil {
+		if branch == "main" {
+			return "", errors.New("main push not confirmed; check the remote commit, concurrent updates and branch protection before retrying or proposing a PR")
+		}
 		return "", errors.New("push not confirmed; check the task branch and GitHub permissions before retrying")
 	}
 	return sha, nil

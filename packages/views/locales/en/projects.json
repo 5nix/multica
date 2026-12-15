@@ -4,8 +4,17 @@
       "choose": "My GitHub repositories · {{account}}",
       "confirm": "Link to project",
       "scope": "Project members can see the URL and starting branch. Their issues can check out this repository while the GitHub App has access. Your GitHub account stays private. Remove the repository from project resources to unlink it.",
-      "branch_push": "Allow project issues to push to separate branches",
-      "branch_push_hint": "Only members with permission can request a push. The default branch stays unchanged. Uncheck to allow only checkout and local edits."
+      "publish_mode": "Publish mode",
+      "local": "Local only",
+      "branch": "Separate branch",
+      "pr": "Open a PR to main",
+      "main": "Update main directly",
+      "local_hint": "Project issues can only check out code, edit it and commit locally.",
+      "branch_hint": "Authorized project issues can push to a separate branch on request. This leaves main unchanged.",
+      "pr_hint": "Authorized project issues can push a branch and open a PR to main on request. The PR is not merged automatically.",
+      "main_hint": "All authorized project issues can update main directly on request. GitHub branch protection rules still apply.",
+      "ref_hint": "Check out this branch. Leave blank to use the default branch.",
+      "save_failed": "Could not save publish mode"
     }
   },
   "page": {

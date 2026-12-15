@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { configStore } from "@multica/core/config";
 import type {
   Agent,
@@ -11,13 +11,16 @@ import type {
 } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
 
+const updateTeamFallback = vi.hoisted(() => vi.fn());
 const getTeamFallback = vi.hoisted(() => vi.fn());
 const mockInitiateListModels = vi.hoisted(() => vi.fn());
 const mockGetListModelsResult = vi.hoisted(() => vi.fn());
 
-vi.mock("@multica/core/api", () => ({
+vi.mock("@multica/core/api", async (importOriginal) => ({
+  ApiError: (await importOriginal<typeof import("@multica/core/api")>()).ApiError,
   api: {
     getTeamFallback,
+    updateTeamFallback,
     initiateListModels: (...args: unknown[]) =>
       mockInitiateListModels(...args),
     getListModelsResult: (...args: unknown[]) =>
@@ -29,9 +32,7 @@ vi.mock("../../common/avatar-upload-control", () => ({
   AvatarUploadControl: () => <div data-testid="avatar-upload" />,
 }));
 
-vi.mock("./inspector/runtime-picker", () => ({
-  RuntimePicker: () => <div data-testid="runtime-picker" />,
-}));
+vi.mock("../../runtimes/components/provider-logo", () => ({ ProviderLogo: () => null }));
 
 import { AgentDetailInspector } from "./agent-detail-inspector";
 
@@ -73,13 +74,13 @@ const completedModelsRequest = {
 
 let queryClient: QueryClient;
 
-function renderInspector(currentUserId: string) {
+function renderInspector(currentUserId: string, runtimes: AgentRuntime[] = [privateRuntime]) {
   renderWithI18n(
     <QueryClientProvider client={queryClient}>
       <AgentDetailInspector
         agent={agent}
         runtime={privateRuntime}
-        runtimes={[privateRuntime]}
+        runtimes={runtimes}
         members={[]}
         currentUserId={currentUserId}
         canEdit
@@ -105,14 +106,43 @@ describe("AgentDetailInspector runtime access", () => {
     configStore.getState().setFeatureFlags({});
   });
 
-  it("keeps profile editing without a second execution form for multiple rows", async () => {
+  it("adds and saves the first fallback through General settings", async () => {
+    configStore.getState().setFeatureFlags({ team_fallback: true });
+    const primary = { runtime_id: privateRuntime.id, model: "", thinking_level: "" };
+    const backup = { ...privateRuntime, id: "backup", provider: "claude", name: "Claude (host)" };
+    const rows = [primary, { ...primary, runtime_id: backup.id, model: "alternate" }];
+    getTeamFallback.mockResolvedValue({ version: 0, rows: [primary] });
+    updateTeamFallback.mockResolvedValue({ version: 1, rows });
+    mockInitiateListModels.mockResolvedValue({
+      ...completedModelsRequest,
+      models: [{ id: "alternate", label: "Alternate model" }],
+    });
+    renderInspector(privateRuntime.owner_id, [
+      privateRuntime,
+      { ...privateRuntime, id: "other", provider: "gemini", name: "Gemini (host)" },
+      backup,
+    ]);
+    fireEvent.click(await screen.findByRole("button", { name: "Add fallback" }));
+    const row = within(screen.getByRole("listitem"));
+    fireEvent.click(row.getByRole("button", { name: /^Runtime/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Claude/ }));
+    fireEvent.click(row.getByRole("button", { name: "Model · Default" }));
+    fireEvent.click(await screen.findByText("Alternate model"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateTeamFallback).toHaveBeenCalledWith(
+      agent.workspace_id, agent.id, { version: 0, rows },
+    ));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Model · alternate" })).toBeEnabled();
+  });
+
+  it("shows saved fallback rows alongside profile editing", async () => {
     configStore.getState().setFeatureFlags({ team_fallback: true });
     const row = { runtime_id: privateRuntime.id, model: "", thinking_level: "" };
     getTeamFallback.mockResolvedValue({ version: 2, rows: [row, { ...row, model: "other" }] });
-    renderInspector("admin-1");
+    renderInspector(privateRuntime.owner_id);
     await waitFor(() => expect(getTeamFallback).toHaveBeenCalledWith("workspace-1", "agent-1"));
-    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
-    expect(screen.queryByTestId("runtime-picker")).toBeNull();
+    expect(await screen.findByRole("button", { name: "Remove row 2" })).toBeEnabled();
     expect(screen.getByLabelText("Name")).toBeEnabled();
     expect(screen.getByLabelText("Description")).toBeEnabled();
   });

@@ -34,24 +34,39 @@ func (d *Daemon) registerPersonalRepositories(ctx context.Context, task Task) st
 	return "\n\nPersonal GitHub repositories selected for this private conversation, current turn only. Use `multica repo checkout <url>` on demand. Keep them private.\n" + strings.Join(list.URLs, "\n") + taskPushPrompt
 }
 
-const taskPushPrompt = "\nEdit in the checkout and commit the intended files with git. Only when the user asks to push, run `multica repo push <url>` from that checkout root instead of git push. This publishes committed HEAD to the independent multica/<task-id> branch. Report the returned branch and commit. Never merge into the default branch."
+const publishInstructions = "\nEdit the checkout and commit intended files with git. Only when the user asks to publish, run `multica repo push <url> --mode <mode>` from that checkout root instead of git push. Use the listed default unless the user specifies a permitted mode. branch publishes an independent task branch. pr opens or updates a PR into main. main directly fast-forwards main. merge opens and merges this task's PR into main only on explicit request. For pr or merge add --title with a short summary. Report the returned link and commit. If declined, report why without trying a different destination."
+
+const taskPushPrompt = publishInstructions + "\nPrivate chat default: branch. Allowed: branch, pr, main, merge. Never publish directly to main or merge without an explicit request."
 
 func projectPushPrompt(task Task) string {
 	var urls []string
 	for _, resource := range task.ProjectResources {
 		var ref struct {
-			URL        string `json:"url"`
-			SharedID   int64  `json:"shared_repository_id"`
-			BranchPush bool   `json:"shared_branch_push"`
+			URL        string               `json:"url"`
+			SharedID   int64                `json:"shared_repository_id"`
+			BranchPush bool                 `json:"shared_branch_push"`
+			Mode       protocol.PublishMode `json:"shared_publish_mode"`
 		}
-		if resource.ResourceType == "github_repo" && json.Unmarshal(resource.ResourceRef, &ref) == nil && ref.SharedID > 0 && ref.BranchPush {
-			urls = append(urls, ref.URL)
+		if resource.ResourceType != "github_repo" || json.Unmarshal(resource.ResourceRef, &ref) != nil || ref.SharedID <= 0 {
+			continue
+		}
+		if ref.Mode == "" && ref.BranchPush {
+			ref.Mode = protocol.PublishBranch
+		}
+		var modes []string
+		for _, action := range []protocol.PublishMode{protocol.PublishBranch, protocol.PublishPR, protocol.PublishMain, protocol.PublishMerge} {
+			if ref.Mode.Allows(action) {
+				modes = append(modes, string(action))
+			}
+		}
+		if len(modes) > 0 {
+			urls = append(urls, fmt.Sprintf("%s (default: %s; allowed: %s)", ref.URL, ref.Mode, strings.Join(modes, ", ")))
 		}
 	}
 	if len(urls) == 0 {
 		return ""
 	}
-	return "\n\nProject repositories with task branch access:\n" + strings.Join(urls, "\n") + taskPushPrompt
+	return "\n\nProject GitHub publishing:\n" + strings.Join(urls, "\n") + publishInstructions
 }
 
 func (d *Daemon) taskCheckoutGrant(workspace, taskID, url string) protocol.TaskCheckoutRequest {
@@ -107,11 +122,18 @@ func (d *Daemon) repoPushHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		URL     string `json:"url"`
-		WorkDir string `json:"workdir"`
+		URL     string               `json:"url"`
+		WorkDir string               `json:"workdir"`
+		Mode    protocol.PublishMode `json:"mode"`
+		Title   string               `json:"title"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&input) != nil || input.WorkDir == "" || input.URL == "" {
 		http.Error(w, "repository URL and checkout path required", 400)
+		return
+	}
+	input.Title = strings.TrimSpace(input.Title)
+	if !protocol.PublishMain.Allows(input.Mode) || (input.Title != "" && (!input.Mode.NeedsPR() || strings.ContainsAny(input.Title, "\r\n") || len([]rune(input.Title)) > 256)) {
+		http.Error(w, "invalid publishing mode or PR title", 400)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
@@ -128,22 +150,43 @@ func (d *Daemon) repoPushHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Push = true
+	req.PublishMode = input.Mode
+	expected := "multica/" + task.TaskID
+	if input.Mode == protocol.PublishMain {
+		expected = "main"
+	}
 	var grant protocol.TaskCheckoutResponse
 	err = d.client.postJSON(ctx, "/api/daemon/tasks/"+task.TaskID+"/github-checkout", req, &grant)
-	if err != nil || grant.Token == "" || grant.Branch != "multica/"+task.TaskID {
-		http.Error(w, "branch push unavailable; check repository selection, project sharing and GitHub App write access", 403)
-		return
-	}
-	if strings.HasPrefix(req.URL, "https://github.com/") {
+	if grant.Token != "" && strings.HasPrefix(req.URL, "https://github.com/") {
 		defer revokeTaskPushGrant(grant.Token)
 	}
-	sha, err := repocache.PushTaskBranch(ctx, dir, req.URL, grant.Branch, grant.Token)
+	if err != nil || grant.Token == "" || grant.Branch != expected || grant.PublishMode != input.Mode {
+		http.Error(w, "publication unavailable; check the project's publish mode, repository selection and GitHub App permissions", 403)
+		return
+	}
+	var sha string
+	if input.Mode == protocol.PublishMain {
+		sha, err = repocache.PushMain(ctx, dir, req.URL, grant.Token)
+	} else {
+		sha, err = repocache.PushTaskBranch(ctx, dir, req.URL, grant.Branch, grant.Token)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), 502)
 		return
 	}
+	link := req.URL + "/tree/" + grant.Branch
+	if input.Mode.NeedsPR() {
+		pr, err := publishTaskPR(ctx, nil, req.URL, grant.Branch, sha, grant.Token, input.Title, input.Mode == protocol.PublishMerge)
+		if pr != "" {
+			link = pr
+		}
+		if err != nil {
+			http.Error(w, fmt.Sprintf("pushed %s to %s; %s", sha, link, err), 502)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"branch": grant.Branch, "commit": sha, "url": req.URL + "/tree/" + grant.Branch})
+	json.NewEncoder(w).Encode(map[string]any{"branch": grant.Branch, "commit": sha, "url": link, "merged": input.Mode == protocol.PublishMerge})
 }
 
 // Revoke a single-use grant even on cancellation. GitHub also expires the

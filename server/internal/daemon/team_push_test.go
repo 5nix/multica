@@ -66,6 +66,10 @@ func TestTeamBranchPush(t *testing.T) {
 				case req.URL == url && req.Push:
 					out.Token = "fixture-write"
 					out.Branch = branch
+					out.PublishMode = req.PublishMode
+					if req.PublishMode == protocol.PublishMain {
+						out.Branch = "main"
+					}
 				case req.URL == url:
 					out.Token = "fixture-read"
 				default:
@@ -94,8 +98,9 @@ func TestTeamBranchPush(t *testing.T) {
 			}
 			work := t.TempDir()
 			d.registerActiveRepoCheckoutTask("mat_repo_checkout_test", activeRepoCheckoutTask{WorkspaceID: "ws", TaskID: id, AgentName: "reviewer", WorkDir: work, ProjectTask: source == "project"})
+			mode := ""
 			request := func(dir string) *http.Request {
-				data, _ := json.Marshal(map[string]string{"url": url, "workdir": dir, "task_id": id, "workspace_id": "ws"})
+				data, _ := json.Marshal(map[string]string{"url": url, "workdir": dir, "mode": mode, "task_id": id, "workspace_id": "ws"})
 				return authorizedRepoCheckoutRequest(strings.NewReader(string(data)))
 			}
 			rec := httptest.NewRecorder()
@@ -140,8 +145,101 @@ func TestTeamBranchPush(t *testing.T) {
 			if runDaemonTestGit(t, "-C", bare, "show", "main:identity.txt") != "before" {
 				t.Fatal("changed main")
 			}
+			if source == "project" {
+				mode = "other"
+				push(dir, 400)
+				mode = "main"
+				saved := runDaemonTestGit(t, "-C", dir, "rev-parse", "HEAD")
+				if result := push(dir, 200); !strings.Contains(result, `"branch":"main"`) || runDaemonTestGit(t, "-C", bare, "rev-parse", "main") != saved {
+					t.Fatal("direct main did not publish the reviewed commit")
+				}
+				push(dir, 200)
+				// A stale checkout must never move main backwards.
+				runDaemonTestGit(t, "-C", dir, "reset", "--hard", "HEAD~1")
+				push(dir, 502)
+				if runDaemonTestGit(t, "-C", bare, "rev-parse", "main") != saved {
+					t.Fatal("overwrote newer commit")
+				}
+			}
 			revoked.Store(true)
 			push(dir, 403)
 		})
+	}
+}
+
+func TestTeamPublishPR(t *testing.T) {
+	const repo = "https://github.com/sample/First"
+	const branch = "multica/01234567-89ab-4cde-9012-3456789abcde"
+	const commit = "1111111111111111111111111111111111111111"
+	const link = repo + "/pull/42"
+	pr := taskPull{Number: 42, State: "open"}
+	pr.Head.Ref, pr.Head.SHA, pr.Base.Ref = branch, commit, "main"
+	pr.Head.Repo.FullName, pr.Base.Repo.FullName = "sample/First", "sample/First"
+	created, merged := 0, 0
+	blocked := false
+	transport := startTaskTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme != "https" || r.URL.Host != "api.github.com" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Fatal("unexpected API target")
+		}
+		rec := httptest.NewRecorder()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/sample/First/pulls":
+			q := r.URL.Query()
+			if q.Get("head") != "sample:"+branch || q.Get("base") != "main" || q.Get("state") != "open" {
+				t.Fatal("incorrect PR lookup")
+			}
+			list := []taskPull{}
+			if created > 0 {
+				list = append(list, pr)
+			}
+			json.NewEncoder(rec).Encode(list)
+		case "POST /repos/sample/First/pulls":
+			var input map[string]string
+			if json.NewDecoder(r.Body).Decode(&input) != nil || input["head"] != branch || input["base"] != "main" || input["title"] != "Correct the counter" {
+				t.Fatal("incorrect PR submission")
+			}
+			created++
+			rec.WriteHeader(201)
+			json.NewEncoder(rec).Encode(pr)
+		case "PUT /repos/sample/First/pulls/42/merge":
+			var input map[string]string
+			if json.NewDecoder(r.Body).Decode(&input) != nil || input["sha"] != commit {
+				t.Fatal("merge not pinned to pushed commit")
+			}
+			if blocked {
+				rec.WriteHeader(405)
+				break
+			}
+			merged++
+			rec.WriteString(`{"merged":true}`)
+		default:
+			t.Fatalf("unexpected operation: %s %s", r.Method, r.URL)
+		}
+		return rec.Result(), nil
+	})
+	run := func(merge bool, wantLink string, wantErr bool) {
+		t.Helper()
+		got, err := publishTaskPR(t.Context(), transport, repo, branch, commit, "fixture", "Correct the counter", merge)
+		if got != wantLink || (err != nil) != wantErr {
+			t.Fatalf("got %q %v", got, err)
+		}
+	}
+	run(false, link, false)
+	run(false, link, false)
+	if created != 1 || merged != 0 {
+		t.Fatal("duplicate PR or unexpected merge")
+	}
+	pr.Head.SHA = "changed"
+	run(true, "", true)
+	pr.Head.SHA = commit
+	pr.Base.Ref = "other"
+	run(true, "", true)
+	pr.Base.Ref = "main"
+	blocked = true
+	run(true, link, true)
+	blocked = false
+	run(true, link, false)
+	if created != 1 || merged != 1 {
+		t.Fatal("incorrect publication counts")
 	}
 }

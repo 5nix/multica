@@ -455,6 +455,8 @@ import {
   ActiveRuntimeUpdateResponseSchema,
   SearchIssuesResponseSchema,
   ProjectSchema,
+  ProjectResourceSchema,
+  ListProjectResourcesResponseSchema,
   ArchiveProjectResponseSchema,
   ProjectProgressDetailSchema,
   EMPTY_PROJECT_PROGRESS_DETAIL,
@@ -5611,17 +5613,24 @@ export class ApiClient {
   async listProjectResources(
     projectId: string,
   ): Promise<ListProjectResourcesResponse> {
-    return this.fetch(`/api/projects/${projectId}/resources`);
+    const raw = await this.fetch<unknown>(`/api/projects/${projectId}/resources`);
+    return parseWithFallback(raw, ListProjectResourcesResponseSchema, { resources: [], total: 0 }, {
+      endpoint: "GET /api/projects/:id/resources",
+    });
   }
 
   async createProjectResource(
     projectId: string,
     data: CreateProjectResourceRequest,
   ): Promise<ProjectResource> {
-    return this.fetch(`/api/projects/${projectId}/resources`, {
+    const raw = await this.fetch<unknown>(`/api/projects/${projectId}/resources`, {
       method: "POST",
       body: JSON.stringify(data),
     });
+    const endpoint = "POST /api/projects/:id/resources";
+    const resource = parseWithFallback<ProjectResource | null>(raw, ProjectResourceSchema, null, { endpoint });
+    if (!resource) throw new Error(`Malformed response from ${endpoint}`);
+    return resource;
   }
 
   async updateProjectResource(
@@ -5629,10 +5638,14 @@ export class ApiClient {
     resourceId: string,
     data: UpdateProjectResourceRequest,
   ): Promise<ProjectResource> {
-    return this.fetch(`/api/projects/${projectId}/resources/${resourceId}`, {
+    const raw = await this.fetch<unknown>(`/api/projects/${projectId}/resources/${resourceId}`, {
       method: "PUT",
       body: JSON.stringify(data),
     });
+    const endpoint = "PUT /api/projects/:id/resources/:resourceId";
+    const resource = parseWithFallback<ProjectResource | null>(raw, ProjectResourceSchema, null, { endpoint });
+    if (!resource) throw new Error(`Malformed response from ${endpoint}`);
+    return resource;
   }
 
   async deleteProjectResource(

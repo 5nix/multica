@@ -36,6 +36,7 @@ export function GithubRefField({
   onSubmit,
   autoFocus,
   id: providedId,
+  hint,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -44,6 +45,7 @@ export function GithubRefField({
   autoFocus?: boolean;
   /** Optional stable id; one is generated when omitted. */
   id?: string;
+  hint?: string;
 }) {
   const { t } = useT("projects");
   // Generated rather than required, because a caller that renders one field
@@ -83,7 +85,7 @@ export function GithubRefField({
         id={`${id}-hint`}
         className={`text-micro ${error ? "text-destructive" : "text-muted-foreground"}`}
       >
-        {error ?? t(($) => $.resources.ref_hint)}
+        {error ?? hint ?? t(($) => $.resources.ref_hint)}
       </p>
     </div>
   );

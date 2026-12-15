@@ -24,8 +24,19 @@ import (
 // resource_ref validation drops client-supplied IDs, including on updates.
 type sharedGitHubRef struct {
 	githubRepoRef
-	RepositoryID int64 `json:"shared_repository_id,omitempty"`
-	BranchPush   bool  `json:"shared_branch_push,omitempty"`
+	RepositoryID int64                `json:"shared_repository_id,omitempty"`
+	PublishMode  protocol.PublishMode `json:"shared_publish_mode,omitempty"`
+	BranchPush   bool                 `json:"shared_branch_push,omitempty"`
+}
+
+func (ref sharedGitHubRef) policy() protocol.PublishMode {
+	if ref.PublishMode != "" {
+		return ref.PublishMode
+	}
+	if ref.BranchPush {
+		return protocol.PublishBranch
+	}
+	return protocol.PublishLocal
 }
 
 func (h *Handler) teamCheckoutEnabled(ctx context.Context) bool {
@@ -53,7 +64,7 @@ func (h *Handler) checkoutRegistration(ctx context.Context, workspace, user pgty
 	return denied, teamrepos.ErrDenied
 }
 
-func (h *Handler) shareSelectedRepository(r *http.Request, workspace pgtype.UUID, raw []byte, id int64, branchPush bool) ([]byte, error) {
+func (h *Handler) shareSelectedRepository(r *http.Request, workspace pgtype.UUID, raw []byte, id int64, mode protocol.PublishMode) ([]byte, error) {
 	sub, _, ok := authenticatedTeamSession(r)
 	user, err := parseStrictUUID(sub)
 	if !ok || err != nil {
@@ -78,7 +89,7 @@ func (h *Handler) shareSelectedRepository(r *http.Request, workspace pgtype.UUID
 	}
 	for _, repo := range repos {
 		if repo.ID == id && repo.ProjectURL == ref.URL {
-			return json.Marshal(sharedGitHubRef{ref, id, branchPush})
+			return json.Marshal(sharedGitHubRef{githubRepoRef: ref, RepositoryID: id, BranchPush: mode.Allows(protocol.PublishBranch), PublishMode: mode})
 		}
 	}
 	return nil, teamrepos.ErrDenied
@@ -139,7 +150,7 @@ func (h *Handler) checkoutSource(ctx context.Context, t db.AgentTaskQueue, ws pg
 	}
 	for _, row := range rows {
 		var ref sharedGitHubRef
-		if row.ResourceType == "github_repo" && uuidToString(row.ID) == req.ResourceID && json.Unmarshal(row.ResourceRef, &ref) == nil && ref.RepositoryID > 0 && ref.URL == req.URL && (!req.Push || ref.BranchPush) {
+		if row.ResourceType == "github_repo" && uuidToString(row.ID) == req.ResourceID && json.Unmarshal(row.ResourceRef, &ref) == nil && ref.RepositoryID > 0 && ref.URL == req.URL && (!req.Push || ref.policy().Allows(req.PublishMode)) {
 			return row.CreatedBy, ref.RepositoryID, nil
 		}
 	}
@@ -160,6 +171,10 @@ func (h *Handler) TaskGitHubCheckout(w http.ResponseWriter, r *http.Request) {
 	var req protocol.TaskCheckoutRequest
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req) != nil {
 		writeError(w, 400, "invalid checkout request")
+		return
+	}
+	if req.PublishMode != "" && (!req.Push || !protocol.PublishMain.Allows(req.PublishMode)) {
+		writeError(w, 400, "invalid publish operation")
 		return
 	}
 	if req.Push && req.URL == "" {
@@ -212,12 +227,19 @@ func (h *Handler) TaskGitHubCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	// Write access is requested by the daemon only for a separate push
 	// operation. Never upgrade a clone, fetch or discovery request.
-	access := "read"
+	permissions := map[string]string{"contents": "read", "metadata": "read"}
 	if req.Push {
-		access = "write"
+		permissions["contents"] = "write"
+		result.PublishMode = req.PublishMode
+		if req.PublishMode.NeedsPR() {
+			permissions["pull_requests"] = "write"
+		}
 		result.Branch = "multica/" + uuidToString(task.ID)
+		if req.PublishMode == protocol.PublishMain {
+			result.Branch = "main"
+		}
 	}
-	result.Token, err = requestBoundRepositoryToken(ctx, jwt, reg.InstallationID, owner, name, map[string]string{"contents": access, "metadata": "read"}, repoID)
+	result.Token, err = requestBoundRepositoryToken(ctx, jwt, reg.InstallationID, owner, name, permissions, repoID)
 	if err != nil {
 		teamRepoError(w, teamrepos.ErrUnavailable)
 		return

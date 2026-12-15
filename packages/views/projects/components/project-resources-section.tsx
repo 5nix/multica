@@ -38,6 +38,8 @@ import {
   runtimeAdvertisesLocalWorktree,
   runtimeListOptions,
 } from "@multica/core/runtimes";
+import type { PersonalPublishMode } from "@multica/core/types/project";
+import { useAuthStore } from "@multica/core/auth";
 import { useConfigStore } from "@multica/core/config";
 import { Button } from "@multica/ui/components/ui/button";
 import { Spinner } from "@multica/ui/components/ui/spinner";
@@ -89,6 +91,7 @@ import {
   type RuntimeMachine,
 } from "../../runtimes/components/runtime-machines";
 import { useT } from "../../i18n";
+import { PublishModeField, usePublishModeLabels } from "./publish-mode-field";
 import { PersonalRepositoryPicker } from "./personal-repository-picker";
 import { repoShortLabel } from "../../common/github-url";
 import {
@@ -352,12 +355,15 @@ function AddResourceMenu({
         ? t(($) => $.resources.add_local_exists)
         : null;
 
-  const attachRepo = async (url: string, ref?: string, repositoryId?: number, branchPush = false) => {
+  const attachRepo = async (url: string, ref?: string, repositoryId?: number, mode?: PersonalPublishMode) => {
     try {
       await createResource.mutateAsync({
         resource_type: "github_repo",
-        ...(repositoryId ? { personal_repository_id: repositoryId } : {}),
-        ...(repositoryId && branchPush ? { personal_branch_push: true } : {}),
+        ...(repositoryId && mode ? {
+          personal_repository_id: repositoryId,
+          personal_publish_mode: mode,
+          ...(mode !== "local" ? { personal_branch_push: true } : {}),
+        } : {}),
         // Omit the key entirely when empty rather than sending "": an absent
         // ref is what "use the default branch" looks like on the wire.
         resource_ref: ref ? { url, ref } : { url },
@@ -699,6 +705,9 @@ function GithubRepoRow({
   const { t } = useT("projects");
   const ref = resource.resource_ref;
   const display = resource.label || repoShortLabel(ref.url);
+  const enabled = useConfigStore((state) => state.featureFlags?.team_repos);
+  const shared = Boolean(enabled && !isDesktopShell() && Number.isSafeInteger(ref.shared_repository_id)
+    && (ref.shared_repository_id ?? 0) > 0);
   // Workspace repository descriptions are source-of-truth metadata. They stay
   // live here rather than being copied into the resource label, while an
   // explicit resource label remains the user's preferred primary text.
@@ -724,7 +733,14 @@ function GithubRepoRow({
           <TooltipContent side="top">{ref.url}</TooltipContent>
         </Tooltip>
       }
-      chip={<GithubRefChip resource={resource} readOnly={readOnly} />}
+      chip={
+        shared ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            <GithubRefChip resource={resource} readOnly={readOnly} shared />
+            <PublishModeChip resource={resource} readOnly={readOnly} />
+          </div>
+        ) : <GithubRefChip resource={resource} readOnly={readOnly} />
+      }
       aside={liveDescription ? <span className="truncate">{liveDescription}</span> : undefined}
       menu={
         readOnly ? undefined : (
@@ -1032,6 +1048,52 @@ function AddRepositoryPanel({
 }
 
 
+function PublishModeChip({ resource, readOnly }: { resource: GithubResource; readOnly: boolean }) {
+  const { t } = useT("projects");
+  const labels = usePublishModeLabels();
+  const userId = useAuthStore((state) => state.user?.id);
+  const wsId = useWorkspaceId();
+  const ref = resource.resource_ref;
+  const mode = ref.shared_publish_mode ?? (ref.shared_branch_push === true ? "branch" : "local");
+  const [draft, setDraft] = useState<PersonalPublishMode>();
+  const update = useUpdateProjectResource(resource.workspace_id, resource.project_id);
+  const title = t(($) => $.web.personal_repo.publish_mode);
+  if (readOnly || !userId || userId !== resource.created_by || wsId !== resource.workspace_id) {
+    return <span className={readOnlyChipClassName} title={title}>{labels[mode]}</span>;
+  }
+
+  const save = async () => {
+    if (!draft || draft === mode || update.isPending) return;
+    try {
+      await update.mutateAsync({ resourceId: resource.id, data: { personal_publish_mode: draft } });
+      setDraft(undefined);
+    } catch (err) {
+      toast.error(errorMessage(err, t(($) => $.web.personal_repo.save_failed)));
+    }
+  };
+
+  return (
+    <Popover open={draft !== undefined} onOpenChange={(open) => {
+      if (!update.isPending) setDraft(open ? mode : undefined);
+    }}>
+      <PopoverTrigger render={<button type="button" aria-label={title} className={chipClassName} />}>
+        {labels[mode]}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 gap-3 p-3">
+        <PublishModeField value={draft ?? mode} disabled={update.isPending} onChange={setDraft} />
+        <div className="flex justify-end gap-1.5">
+          <Button variant="ghost" size="sm" disabled={update.isPending} onClick={() => setDraft(undefined)}>
+            {t(($) => $.resources.ref_cancel)}
+          </Button>
+          <Button size="sm" disabled={update.isPending || draft === mode} onClick={() => void save()}>
+            {t(($) => $.resources.ref_save)}
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 /**
  * The branch a repository's tasks start from, editable in place.
  *
@@ -1039,7 +1101,7 @@ function AddRepositoryPanel({
  * it, clearing a branch makes the line vanish, which reads the same as the
  * setting never having existed.
  */
-function GithubRefChip({ resource, readOnly }: { resource: GithubResource; readOnly: boolean }) {
+function GithubRefChip({ resource, readOnly, shared }: { resource: GithubResource; readOnly: boolean; shared?: boolean }) {
   const { t } = useT("projects");
   const updateResource = useUpdateProjectResource(
     resource.workspace_id,
@@ -1125,6 +1187,7 @@ function GithubRefChip({ resource, readOnly }: { resource: GithubResource; readO
       </TooltipHint>
       <PopoverContent align="start" className="w-72 gap-3 p-3">
         <GithubRefField
+          hint={shared ? t(($) => $.web.personal_repo.ref_hint) : undefined}
           value={draft}
           onChange={setDraft}
           onSubmit={() => void save()}

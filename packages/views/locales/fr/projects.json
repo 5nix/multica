@@ -4,8 +4,17 @@
       "choose": "Mes dépôts GitHub · {{account}}",
       "confirm": "Lier au projet",
       "scope": "Les membres voient l’URL et la branche de départ. Leurs tâches peuvent récupérer le code tant que la GitHub App y a accès. Votre compte GitHub reste privé. Retirez le dépôt des ressources du projet pour le dissocier.",
-      "branch_push": "Autoriser les tâches du projet à pousser vers des branches distinctes",
-      "branch_push_hint": "Seuls les membres autorisés peuvent demander un envoi. La branche par défaut reste intacte. Décochez pour limiter l’accès à la récupération du code et aux modifications locales."
+      "publish_mode": "Mode de publication",
+      "local": "En local uniquement",
+      "branch": "Branche distincte",
+      "pr": "Ouvrir une PR vers main",
+      "main": "Mettre à jour main directement",
+      "local_hint": "Les tâches du projet peuvent uniquement récupérer le code, le modifier et créer des commits locaux.",
+      "branch_hint": "Sur demande, les tâches autorisées du projet peuvent publier une branche distincte sans modifier main.",
+      "pr_hint": "Sur demande, les tâches autorisées du projet peuvent publier une branche et ouvrir une PR vers main sans fusion automatique.",
+      "main_hint": "Toutes les tâches autorisées du projet peuvent mettre à jour main directement sur demande. Les règles de protection des branches GitHub restent en vigueur.",
+      "ref_hint": "Le code sera récupéré depuis cette branche. Laissez vide pour utiliser la branche par défaut.",
+      "save_failed": "Impossible d’enregistrer le mode de publication"
     }
   },
   "page": {

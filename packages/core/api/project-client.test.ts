@@ -40,3 +40,38 @@ describe("project API response boundaries", () => {
     }
   });
 });
+
+describe("project resource responses", () => {
+  const url = "https://github.com/example/repo";
+  const resource = {
+    id: "r", project_id: "p", workspace_id: "w", resource_type: "github_repo",
+    resource_ref: { url, shared_repository_id: 42, shared_publish_mode: "main" },
+  };
+
+  function clientFor(body: unknown) {
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }),
+    ));
+    return new ApiClient("https://api.example.test");
+  }
+
+  it("keeps valid rows and legacy flags when optional sharing fields drift", async () => {
+    const client = clientFor({ resources: [
+      resource, null, { ...resource, resource_ref: {} },
+      { ...resource, resource_ref: { url, shared_repository_id: -1, shared_publish_mode: "later", shared_branch_push: true } },
+      { ...resource, resource_ref: { url, shared_branch_push: "true" } },
+    ] });
+    const { resources } = await client.listProjectResources("p");
+    expect(resources.map((row) => row.resource_ref)).toEqual([
+      resource.resource_ref, { url, shared_branch_push: true }, { url },
+    ]);
+  });
+
+  it("rejects malformed mutation responses before caching", async () => {
+    const client = clientFor({ id: 42 });
+    await expect(client.createProjectResource("p", { resource_type: "github_repo", resource_ref: { url } }))
+      .rejects.toThrow(/Malformed response/);
+    await expect(client.updateProjectResource("p", "r", { personal_publish_mode: "pr" }))
+      .rejects.toThrow(/Malformed response/);
+  });
+});

@@ -1,13 +1,14 @@
 "use client";
 
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api, type TeamInstallation } from "@multica/core/api";
 import { useAuthStore } from "@multica/core/auth";
 import { useConfigStore } from "@multica/core/config";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import { Button } from "@multica/ui/components/ui/button";
-import { Checkbox } from "@multica/ui/components/ui/checkbox";
+import type { PersonalPublishMode } from "@multica/core/types/project";
+import { PublishModeField } from "./publish-mode-field";
 import { Input } from "@multica/ui/components/ui/input";
 import { repoShortLabel } from "../../common/github-url";
 import { useDebouncedValue } from "../../common/use-debounced-value";
@@ -19,7 +20,7 @@ type PickerProps = {
   wsId: string;
   attachedUrls: Set<string>;
   busy: boolean;
-  onAttach: (url: string, ref: string | undefined, repositoryId: number, branchPush: boolean) => Promise<void>;
+  onAttach: (url: string, ref: string | undefined, repositoryId: number, mode: PersonalPublishMode) => Promise<void>;
   children: ReactNode;
 };
 
@@ -88,8 +89,7 @@ function Repositories({ wsId, attachedUrls, busy, onAttach, item, queryKey, onCa
   const { t: common } = useT("common");
   const [search, setSearch] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const pushHintId = useId();
-  const [selection, setSelection] = useState<{ id: number; url: string; ref: string; branchPush: boolean }>();
+  const [selection, setSelection] = useState<{ id: number; url: string; ref: string; mode: PersonalPublishMode }>();
   const q = useDebouncedValue(search.trim(), 250);
   const query = useInfiniteQuery({
     queryKey: [...queryKey, item.id, item.account, item.version, q],
@@ -109,20 +109,15 @@ function Repositories({ wsId, attachedUrls, busy, onAttach, item, queryKey, onCa
   if (selection && query.isSuccess && rows.some(({ id, url }) => id === selection.id && url === selection.url)) {
     const disabled = busy || submitting || loading || attachedUrls.has(selection.url) || githubRefHasError(selection.ref);
     return (
-      <div className="animate-inbox-enter-fade space-y-2 text-caption">
+      <div className="animate-inbox-enter-fade max-h-[calc(var(--available-height)-1rem)] space-y-2 overflow-y-auto text-caption">
         <p className="break-all font-medium">{selection.url}</p>
-        <GithubRefField autoFocus value={selection.ref} onChange={(ref) => setSelection({ ...selection, ref })} />
+        <GithubRefField hint={t(($) => $.web.personal_repo.ref_hint)} autoFocus value={selection.ref} onChange={(ref) => setSelection({ ...selection, ref })} />
         <p className="text-muted-foreground">{t(($) => $.web.personal_repo.scope)}</p>
-        <label className="flex items-start gap-2 font-medium">
-          <Checkbox
-            checked={selection.branchPush}
-            disabled={busy || submitting}
-            aria-describedby={pushHintId}
-            onCheckedChange={(branchPush) => setSelection({ ...selection, branchPush })}
-          />
-          {t(($) => $.web.personal_repo.branch_push)}
-        </label>
-        <p id={pushHintId} className="text-muted-foreground">{t(($) => $.web.personal_repo.branch_push_hint)}</p>
+        <PublishModeField
+          value={selection.mode}
+          disabled={busy || submitting}
+          onChange={(mode) => setSelection({ ...selection, mode })}
+        />
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="ghost" size="sm" disabled={busy || submitting} onClick={() => setSelection(undefined)}>
             {common(($) => $.cancel)}
@@ -132,7 +127,7 @@ function Repositories({ wsId, attachedUrls, busy, onAttach, item, queryKey, onCa
             disabled={disabled}
             onClick={() => {
               setSubmitting(true);
-              void onAttach(selection.url, selection.ref.trim() || undefined, selection.id, selection.branchPush)
+              void onAttach(selection.url, selection.ref.trim() || undefined, selection.id, selection.mode)
                 .finally(() => setSubmitting(false));
             }}
           >
@@ -163,7 +158,7 @@ function Repositories({ wsId, attachedUrls, busy, onAttach, item, queryKey, onCa
             {rows.map(({ id, url }) => (
               <Button key={id} variant="ghost" size="sm" className="w-full justify-start"
                 disabled={busy || attachedUrls.has(url)}
-                onClick={() => setSelection({ id, url, ref: "", branchPush: true })}>
+                onClick={() => setSelection({ id, url, ref: "", mode: "branch" })}>
                 <span className="truncate">{repoShortLabel(url)}</span>
                 {attachedUrls.has(url) && t(($) => $.resources.attached_badge)}
               </Button>

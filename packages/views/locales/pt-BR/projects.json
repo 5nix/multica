@@ -4,8 +4,17 @@
       "choose": "Meus repositórios do GitHub · {{account}}",
       "confirm": "Vincular ao projeto",
       "scope": "Os membros veem a URL e a branch inicial. As tarefas deles podem baixar o código enquanto o GitHub App tiver acesso. Sua conta do GitHub continua privada. Remova o repositório dos recursos do projeto para desvinculá-lo.",
-      "branch_push": "Permitir que tarefas do projeto enviem alterações para branches separadas",
-      "branch_push_hint": "Somente membros com permissão podem solicitar o envio. A branch padrão permanece intacta. Desmarque para permitir apenas o checkout e a edição local."
+      "publish_mode": "Modo de publicação",
+      "local": "Somente local",
+      "branch": "Branch separada",
+      "pr": "Abrir PR para main",
+      "main": "Atualizar main diretamente",
+      "local_hint": "As tarefas do projeto só podem baixar o código, editá-lo e fazer commits locais.",
+      "branch_hint": "As tarefas autorizadas do projeto podem enviar alterações para uma branch separada a pedido, sem alterar main.",
+      "pr_hint": "As tarefas autorizadas do projeto podem publicar uma branch e abrir um PR para main a pedido. Não há merge automático.",
+      "main_hint": "Todas as tarefas autorizadas do projeto podem atualizar main diretamente a pedido. As regras de proteção de branches do GitHub continuam valendo.",
+      "ref_hint": "O código virá desta branch. Deixe em branco para usar a branch padrão.",
+      "save_failed": "Não foi possível salvar o modo de publicação"
     }
   },
   "page": {

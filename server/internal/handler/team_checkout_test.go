@@ -45,12 +45,16 @@ func TestTeamCheckout(t *testing.T) {
 			Repositories []string
 			Permissions  map[string]string
 		}
-		if r.Method != "POST" || r.URL.Path != "/app/installations/1/access_tokens" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Repositories) != 1 || body.Repositories[0] != "first" || (body.Permissions["contents"] != "read" && body.Permissions["contents"] != "write") || body.Permissions["metadata"] != "read" || len(body.Permissions) != 2 {
+		if r.Method != "POST" || r.URL.Path != "/app/installations/1/access_tokens" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Repositories) != 1 || body.Repositories[0] != "first" || (body.Permissions["contents"] != "read" && body.Permissions["contents"] != "write") || body.Permissions["metadata"] != "read" || (len(body.Permissions) != 2 && (len(body.Permissions) != 3 || body.Permissions["pull_requests"] != "write" || body.Permissions["contents"] != "write")) {
 			t.Error("expected single repository access")
 			http.Error(w, "denied", 403)
 			return
 		}
 		w.WriteHeader(201)
+		if body.Permissions["pull_requests"] == "write" {
+			w.Write([]byte(`{"token":"task-pr","repositories":[` + personalRepoJSON + `]}`))
+			return
+		}
 		if body.Permissions["contents"] == "write" {
 			w.Write([]byte(`{"token":"branch-only","repositories":[` + personalRepoJSON + `]}`))
 			return
@@ -121,6 +125,21 @@ func TestTeamCheckout(t *testing.T) {
 			t.Fatal("missing task branch")
 		}
 	}
+	publish := func(task string, req protocol.TaskCheckoutRequest, mode protocol.PublishMode, status int) {
+		t.Helper()
+		req.Push, req.PublishMode = true, mode
+		out := read(task, req, status)
+		branch, token := "multica/"+task, "branch-only"
+		if mode == protocol.PublishMain {
+			branch = "main"
+		}
+		if mode.NeedsPR() {
+			token = "task-pr"
+		}
+		if status == 200 && (out.Token != token || out.Branch != branch || out.PublishMode != mode) {
+			t.Fatalf("wrong destination or permissions for %s", mode)
+		}
+	}
 	peer, peerReq := run(other, "")
 	read(peer, peerReq, 404)
 	peerReq.URL = url
@@ -139,6 +158,10 @@ func TestTeamCheckout(t *testing.T) {
 		t.Fatal("missing read grant")
 	}
 	push(dm, dmReq, 200)
+	publish(dm, dmReq, "pr", 200)
+	publish(dm, dmReq, "main", 200)
+	publish(dm, dmReq, "merge", 200)
+	publish(dm, dmReq, "other", 400)
 	stale := dmReq
 	stale.DispatchedAt = "old"
 	push(dm, stale, 404)
@@ -178,6 +201,34 @@ func TestTeamCheckout(t *testing.T) {
 		t.Fatal("board read access missing")
 	}
 	push(task.id, boardReq, 200)
+	update := func(user string, input map[string]any, status int) {
+		t.Helper()
+		r := teamRepoRequestAs(t, user, "", "", input)
+		r.Method = "PUT"
+		testutil.Call(t, testHandler.UpdateProjectResource, withURLParams(r, "id", project, "resourceId", resource.ID)).Want(status)
+	}
+	change := func(user, mode string, status int) {
+		t.Helper()
+		update(user, map[string]any{"personal_publish_mode": mode}, status)
+	}
+	member := uuidToString(board.member.UserID)
+	change(member, "main", 403)
+	change(owner, "merge", 400)
+	update(member, map[string]any{"resource_ref": map[string]any{"url": url, "shared_publish_mode": "main"}}, 200)
+	publish(task.id, boardReq, "main", 404)
+	publish(task.id, boardReq, "pr", 404)
+	change(owner, "pr", 200)
+	publish(task.id, boardReq, "pr", 200)
+	publish(task.id, boardReq, "main", 404)
+	publish(task.id, boardReq, "merge", 404)
+	change(owner, "main", 200)
+	publish(task.id, boardReq, "main", 200)
+	publish(task.id, boardReq, "merge", 200)
+	publish(task.id, boardReq, "pr", 200)
+	change(owner, "local", 200)
+	publish(task.id, boardReq, "main", 404)
+	push(task.id, boardReq, 404)
+	read(task.id, boardReq, 200)
 	dbfx.Exec(t, "DELETE FROM project_resource WHERE id=$1", resource.ID)
 	push(task.id, boardReq, 404)
 	push(shared, projectReq, 404)

@@ -260,7 +260,7 @@ describe("personal repository task access", () => {
     expect(screen.getByText("0 selected")).toBeTruthy();
     expect(screen.queryByText(action)).toBeNull();
     await open();
-    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/GitHub App.*direct chats on your own node.*edit.*commit locally.*on request.*push.*separate branch.*private/i);
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/GitHub App.*direct chats on your own node.*edit.*commit locally.*on request.*push.*separate branch.*PR to main.*update main directly.*private/i);
     expect(mocks.tasks).not.toHaveBeenCalled();
   });
 

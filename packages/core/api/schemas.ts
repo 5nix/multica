@@ -1861,6 +1861,30 @@ const ProjectProgressSchema = z.object({
   percent: z.number().default(0),
 }).loose();
 
+export const ProjectResourceSchema = z.object({
+  id: z.string(),
+  project_id: z.string(),
+  workspace_id: z.string(),
+  resource_type: z.string(),
+  resource_ref: z.object({
+    shared_repository_id: z.number().int().positive().optional().catch(undefined),
+    shared_branch_push: z.boolean().optional().catch(undefined),
+    shared_publish_mode: z.enum(["local", "branch", "pr", "main"]).optional().catch(undefined),
+  }).loose(),
+  label: z.string().nullable().catch(null),
+  position: z.number().catch(0),
+  created_at: z.string().catch(""),
+  created_by: z.string().nullable().catch(null),
+}).refine(({ resource_type, resource_ref }) =>
+  resource_type !== "github_repo" || typeof resource_ref.url === "string",
+);
+
+export const ListProjectResourcesResponseSchema = z.object({
+  resources: z.array(ProjectResourceSchema.nullable().catch(null))
+    .transform((rows) => rows.filter((row) => row !== null)),
+  total: z.number().catch(0),
+});
+
 export const ProjectSchema = z.object({
   id: z.string(),
   workspace_id: z.string(),

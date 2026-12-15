@@ -531,7 +531,7 @@ func TestRunRepoPush(t *testing.T) {
 	const repo = "https://github.com/sample/First"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
-		if r.URL.Path != "/repo/push" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer mat_repo_test" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 2 || body["url"] != repo || body["workdir"] == "" {
+		if r.URL.Path != "/repo/push" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer mat_repo_test" || json.NewDecoder(r.Body).Decode(&body) != nil || (len(body) != 2 && (len(body) != 4 || body["mode"] != "pr" || body["title"] != "Publish test")) || body["url"] != repo || body["workdir"] == "" {
 			t.Error("unexpected branch request")
 			http.Error(w, "bad request", 400)
 			return
@@ -547,5 +547,14 @@ func TestRunRepoPush(t *testing.T) {
 	cmd.SetOut(&out)
 	if err := runRepoPush(cmd, []string{repo}); err != nil || !strings.Contains(out.String(), "multica/test") {
 		t.Fatalf("repo push: %v, %s", err, out.String())
+	}
+	cmd.Flags().String("mode", "pr", "")
+	cmd.Flags().String("title", "Publish test", "")
+	if err := runRepoPush(cmd, []string{repo}); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Flags().Set("mode", "other")
+	if err := runRepoPush(cmd, []string{repo}); err == nil {
+		t.Fatal("accepted unknown destination")
 	}
 }

@@ -219,7 +219,12 @@ export interface ListProjectsResponse {
 //     ref = { local_path, daemon_id, label?, execution_mode? }
 export type ProjectResourceType = "github_repo" | "local_directory";
 
+export type PersonalPublishMode = "local" | "branch" | "pr" | "main";
+
 export interface GithubRepoResourceRef {
+  shared_repository_id?: number;
+  shared_branch_push?: boolean;
+  shared_publish_mode?: PersonalPublishMode;
   url: string;
   ref?: string;
   default_branch_hint?: string;
@@ -273,6 +278,7 @@ export interface ProjectResource {
 export interface CreateProjectResourceRequest {
   personal_repository_id?: number;
   personal_branch_push?: boolean;
+  personal_publish_mode?: PersonalPublishMode;
   resource_type: ProjectResourceType;
   resource_ref: ProjectResourceRef;
   label?: string;
@@ -283,6 +289,7 @@ export interface CreateProjectResourceRequest {
 // Sending only the field(s) you want to change is fine — the server merges
 // the request body with the existing row, including resource_ref shortcuts.
 export interface UpdateProjectResourceRequest {
+  personal_publish_mode?: PersonalPublishMode;
   resource_ref?: ProjectResourceRef;
   label?: string | null;
   position?: number;

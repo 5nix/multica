@@ -4,8 +4,17 @@
       "choose": "Mis repositorios de GitHub · {{account}}",
       "confirm": "Vincular al proyecto",
       "scope": "Los miembros ven la URL y la rama inicial. Sus tareas pueden descargar el código mientras la GitHub App tenga acceso. Tu cuenta de GitHub sigue siendo privada. Quita el repositorio de los recursos del proyecto para desvincularlo.",
-      "branch_push": "Permitir que las tareas del proyecto envíen cambios a ramas independientes",
-      "branch_push_hint": "Solo los miembros con permiso pueden solicitar el envío. La rama predeterminada no cambia. Desmarca la opción para permitir solo la descarga del código y la edición local."
+      "publish_mode": "Modo de publicación",
+      "local": "Solo local",
+      "branch": "Rama independiente",
+      "pr": "Abrir un PR a main",
+      "main": "Actualizar main directamente",
+      "local_hint": "Las tareas del proyecto solo pueden descargar el código, editarlo y hacer commits locales.",
+      "branch_hint": "Las tareas autorizadas del proyecto pueden enviar cambios a una rama independiente si se solicita. main no cambia.",
+      "pr_hint": "Las tareas autorizadas del proyecto pueden publicar una rama y abrir un PR a main si se solicita. No se fusiona automáticamente.",
+      "main_hint": "Todas las tareas autorizadas del proyecto pueden actualizar main directamente si se solicita. Se siguen aplicando las reglas de protección de ramas de GitHub.",
+      "ref_hint": "Se descargará esta rama. Deja el campo vacío para usar la predeterminada.",
+      "save_failed": "No se pudo guardar el modo de publicación"
     }
   },
   "page": {
