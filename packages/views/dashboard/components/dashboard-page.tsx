@@ -638,14 +638,14 @@ export function DashboardPage() {
     <Tabs
       value={tab}
       onValueChange={handleTabChange}
-      className="flex h-full min-h-0 flex-col gap-0"
+      className="@container/dashboard flex h-full min-h-0 min-w-0 flex-col gap-0"
     >
       {/* The two tabs are views of the same data, so they sit beside the
           title; both share the range and project filter, which is why the
           filters live in the header and not inside a tab. */}
-      <PageHeader>
-        <div className="flex min-w-0 flex-1 items-center gap-2 self-stretch">
-          <h1 className="flex min-w-0 items-center gap-2 px-2 text-body font-medium">
+      <PageHeader className="@max-4xl/dashboard:h-auto @max-4xl/dashboard:flex-wrap @max-4xl/dashboard:gap-y-0">
+        <div className="flex min-w-0 flex-1 items-center gap-2 self-stretch @max-4xl/dashboard:h-12 @4xl/dashboard:min-w-max">
+          <h1 className="flex min-w-0 items-center gap-2 px-2 text-body font-medium @max-xs/dashboard:sr-only">
             <BarChart3 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             <span className="truncate">{t(($) => $.title)}</span>
           </h1>
@@ -664,9 +664,9 @@ export function DashboardPage() {
             </TabsTrigger>
           </TabsList>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1 @max-4xl/dashboard:order-last @max-4xl/dashboard:basis-full @max-4xl/dashboard:pb-2">
           {tzLabel ? (
-            <span className="mr-1 hidden text-caption text-muted-foreground lg:inline">
+            <span className="mr-1 hidden truncate text-caption text-muted-foreground @5xl/dashboard:inline">
               {updatedLabel
                 ? t(($) => $.header.timezone_and_updated, {
                     tz: tzLabel,
@@ -695,16 +695,16 @@ export function DashboardPage() {
               onSquadChange={setSquadValue}
             />
           ) : null}
-          <IconButton
-            label={t(($) => $.header.refresh)}
-            tooltipSide="bottom"
-            className="text-muted-foreground"
-            onClick={handleRefresh}
-            disabled={isRefreshing}
-          >
-            <RefreshCw className={isRefreshing ? "animate-spin motion-reduce:animate-none" : undefined} />
-          </IconButton>
         </div>
+        <IconButton
+          label={t(($) => $.header.refresh)}
+          tooltipSide="bottom"
+          className="text-muted-foreground"
+          onClick={handleRefresh}
+          disabled={isRefreshing}
+        >
+          <RefreshCw className={isRefreshing ? "animate-spin motion-reduce:animate-none" : undefined} />
+        </IconButton>
       </PageHeader>
 
       <div

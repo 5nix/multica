@@ -26,6 +26,9 @@ import {
 } from "./dashboard-shared";
 import { isRangeAllowed, type UpgradePlan } from "../history-range";
 
+const FILTER_TRIGGER =
+  "h-7 gap-1.5 px-2 text-body @max-4xl/dashboard:h-9 @max-sm/dashboard:gap-1 @max-sm/dashboard:px-1";
+
 type DashboardProject = { id: string; title: string; icon: string | null };
 type DashboardSquad = { id: string; name: string; avatar_url: string | null; archived_at?: string | null };
 
@@ -73,7 +76,7 @@ export function TimeRangeFilter({
             variant="ghost"
             size="sm"
             aria-label={t(($) => $.filter.period_label)}
-            className="h-7 gap-1.5 px-2 text-body"
+            className={FILTER_TRIGGER}
           >
             <CalendarDays className="size-3.5 text-muted-foreground" />
             <span className="tabular-nums">{current.label}</span>
@@ -170,7 +173,7 @@ export function ProjectFilter({
             variant="ghost"
             size="sm"
             aria-label={t(($) => $.filter.project_label)}
-            className="h-7 gap-1.5 px-2 text-body"
+            className={`${FILTER_TRIGGER} min-w-0 shrink`}
           >
             {selected ? (
               <ProjectIcon project={selected} size="sm" />
@@ -236,7 +239,7 @@ export function SquadFilter({
             variant="ghost"
             size="sm"
             aria-label={t(($) => $.filter.attribution_label)}
-            className="h-7 gap-1.5 px-2 text-body"
+            className={`${FILTER_TRIGGER} min-w-0 shrink`}
           >
             {selected ? (
               <ActorAvatarBase
